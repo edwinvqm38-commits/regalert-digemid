@@ -207,6 +207,89 @@ class TestVentanaEstructural(unittest.TestCase):
         self.assertEqual(D.seleccionar_texto_relevante(texto, "CORTA"), texto)
 
 
+class TestNormalizacionGuionCortadoPorLinea(unittest.TestCase):
+    """Bug real detectado al inventariar las 5 relaciones confirmadas con
+    fragmento_verificado=false: el PDF corta un numero/codigo justo en el
+    salto de linea ("159-\\n2022"), y el colapso generico de espacios lo
+    convertia en "159- 2022" (con espacio) en vez de "159-2022" (como lo
+    cita, limpio, el fragmento) -un caracter de diferencia bastaba para que
+    fragmento_aparece_en_texto fallara con relaciones correctas."""
+
+    def test_rm_267_2025_numero_cortado_por_linea(self):
+        texto_real = "Artículo 4.- Derogar la Resolución Ministerial N° 159-\n2022/MINSA."
+        fragmento = "Artículo 4.- Derogar la Resolución Ministerial N° 159-2022/MINSA."
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_rm_899_2025_numero_cortado_por_linea(self):
+        texto_real = "aprobada por Resolución Ministerial N° 737-\n2010/MINSA"
+        fragmento = "aprobada por Resolución Ministerial N° 737-2010/MINSA"
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_rm_545_2019_numero_cortado_por_linea(self):
+        # Caso que diagnostique mal una vez (inspeccione la pagina equivocada
+        # del PDF real): el fragmento SI es cita literal del articulo
+        # operativo, solo que el numero esta cortado por el salto de linea
+        # igual que los otros casos.
+        texto_real = "aprobado con Resolución Ministerial N° 1361-\n2018/MINSA"
+        fragmento = "aprobado con Resolución Ministerial N° 1361-2018/MINSA"
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_ds_23_2005_sin_pdf_sigue_sin_poder_verificarse(self):
+        # Caso #1 del inventario: no hay texto real contra el cual comparar
+        # (el PDF nunca se pudo descargar), asi que NINGUNA normalizacion
+        # puede "arreglar" esto -debe seguir dando False hasta que exista
+        # el texto real.
+        self.assertFalse(D.fragmento_aparece_en_texto("Decreto Supremo N° 014-2002-SA", ""))
+
+    def test_guion_seguido_de_espacio_real_no_se_toca(self):
+        # Una lista con guiones ("- item") NO tiene un salto de linea PEGADO
+        # al guion (el guion esta al INICIO de la linea siguiente, no al
+        # final de la anterior): esta regla no debe fusionar nada aqui.
+        texto = "Deróguense las siguientes normas:\n- DS 001-2020\n- DS 002-2021"
+        normalizado = D.normalizar_para_comparar(texto)
+        self.assertIn("- ds 001-2020", normalizado)
+        self.assertIn("- ds 002-2021", normalizado)
+
+
+class TestNormalizacionComillasTipograficas(unittest.TestCase):
+    """Caso real RM-339-2024: el PDF usa comillas curvas ("Gestión...") y
+    el fragmento guardado usa comillas rectas ("Gestión..."). Es tipografia,
+    no contenido -se normaliza SOLO para comparar, nunca se reescribe la
+    evidencia original (fragmento_fuente) guardada en la base."""
+
+    def test_comillas_dobles_curvas_equivalen_a_rectas(self):
+        texto_real = "la Directiva “Gestión del Sistema Integrado”, aprobada por..."
+        fragmento = 'la Directiva "Gestión del Sistema Integrado", aprobada por...'
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_comillas_simples_curvas_equivalen_a_rectas(self):
+        texto_real = "conocida como ‘Directiva SISMED’ en el sector"
+        fragmento = "conocida como 'Directiva SISMED' en el sector"
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_no_altera_el_fragmento_fuente_original(self):
+        # normalizar_para_comparar() es puramente para LA COMPARACION: no
+        # debe haber ningun camino en el que el valor normalizado se guarde
+        # de vuelta como si fuera el fragmento_fuente real.
+        original = "la Directiva “Gestión del Sistema”"
+        normalizado = D.normalizar_para_comparar(original)
+        self.assertNotEqual(original, normalizado)
+        self.assertEqual(original, "la Directiva “Gestión del Sistema”")
+
+    def test_rm_339_2024_caso_real_combina_guion_y_comillas(self):
+        # El caso real tenia AMBOS problemas en el mismo fragmento: un
+        # codigo cortado por salto de linea Y una comilla tipografica.
+        texto_real = (
+            "de la Directiva Administrativa N° \n249-MINSA/2018/DIGEMID, "
+            "“Gestión del Sistema Integrado de Suministro Público”"
+        )
+        fragmento = (
+            'de la Directiva Administrativa N° 249-MINSA/2018/DIGEMID, '
+            '"Gestión del Sistema Integrado de Suministro Público"'
+        )
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+
 class TestEstadosDeepSeek(unittest.TestCase):
     """H-03: un error del modelo nunca puede equivaler a 'cero relaciones'."""
 

@@ -390,11 +390,41 @@ def es_cita_de_linaje(fragmento: str, numero, anio) -> bool:
     return bool(patron.search(fragmento))
 
 
+# Caso real (RM-267-2025, RM-339-2024, RM-899-2025, RM-545-2019): el PDF
+# corta un numero/codigo normativo justo en el salto de linea -"159-\n2022",
+# "737-\n2010", "249-\nMINSA"-. El colapso generico de espacios de abajo
+# convertiria eso en "159- 2022" (con espacio), pero la cita limpia que
+# guarda la IA dice "159-2022" (sin espacio): un caracter de diferencia
+# bastaba para que fragmento_aparece_en_texto fallara con relaciones
+# correctas y ya confirmadas. Se elimina el salto de linea (y espacios
+# alrededor) SOLO cuando esta pegado a un guion, antes del colapso general:
+# un guion seguido de un espacio real en la misma linea (ej. una lista con
+# guiones) no tiene "\n" de por medio y no lo toca esta regla.
+PATRON_GUION_CORTADO_POR_LINEA = re.compile(r"-\s*\n\s*")
+
+# Caso real (RM-339-2024): el PDF usa comillas tipograficas ("curvas",
+# U+201C/U+201D para dobles y U+2018/U+2019 para simples) en "Gestión del
+# Sistema...", pero la cita guardada por la IA usa comillas rectas ("). Es
+# una diferencia de tipografia/OCR, no de contenido: se normalizan ambas
+# formas a la recta ANTES de comparar. Esto es solo para la COMPARACION
+# (fragmento_aparece_en_texto); el fragmento_fuente guardado en la base NUNCA
+# se reescribe -la evidencia original queda intacta, solo cambia como se
+# compara.
+PATRON_COMILLAS_TIPOGRAFICAS = str.maketrans({
+    "“": '"', "”": '"',  # “ ”
+    "‘": "'", "’": "'",  # ‘ ’
+})
+
+
 def normalizar_para_comparar(texto: str) -> str:
     """Colapsa espacios/saltos de linea y pasa a minusculas, para poder
     comparar el fragmento citado por la IA contra el texto extraido sin que
-    diferencias triviales de formato (OCR, saltos de linea) den un falso
-    negativo."""
+    diferencias triviales de formato (OCR, saltos de linea, comillas
+    tipograficas vs. rectas) den un falso negativo. No reescribe el texto
+    original en ningun otro lugar: esta funcion solo alimenta la
+    COMPARACION de fragmento_aparece_en_texto."""
+    texto = texto.translate(PATRON_COMILLAS_TIPOGRAFICAS)
+    texto = PATRON_GUION_CORTADO_POR_LINEA.sub("-", texto)
     return re.sub(r"\s+", " ", texto).strip().lower()
 
 

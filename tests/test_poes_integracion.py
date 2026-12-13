@@ -45,6 +45,19 @@ class MensajeResultadoTest(unittest.TestCase):
         self.assertNotIn("x" * (MAX_TELEGRAM_CHARS + 1), mensaje)
         self.assertIn("truncado", mensaje)
 
+    def test_html_dinamico_se_escapa(self):
+        mensaje = _mensaje_resultado("Procedimiento <area> & orden")
+
+        self.assertIn("Procedimiento &lt;area&gt; &amp; orden", mensaje)
+        self.assertNotIn("<area>", mensaje)
+
+    def test_truncado_no_corta_una_entidad(self):
+        texto = "x" * (MAX_TELEGRAM_CHARS - 2) + "&&&"
+
+        mensaje = _mensaje_resultado(texto)
+
+        self.assertNotRegex(mensaje, r"&[a-z#0-9]{0,8}\.\.\.")
+
 
 if __name__ == "__main__":
     unittest.main()

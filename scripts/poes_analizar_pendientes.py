@@ -29,6 +29,7 @@ from scripts.poes_integracion import (  # noqa: E402
     descargar_poes_pdf,
     enviar_mensaje_telegram_chat,
     ensure_poes_bucket,
+    escapar_html,
     get_supabase,
     load_env,
     tarifa_poes_desde_env,
@@ -50,7 +51,7 @@ def _teclado_confirmacion(poes_id: str) -> list[list[dict]]:
 def _mensaje_resultado(reporte_texto: str, cotizacion) -> str:
     return (
         "<b>Análisis de tu POES</b>\n\n"
-        f"{reporte_texto}\n\n"
+        f"{escapar_html(reporte_texto)}\n\n"
         "<b>Revisión con IA (opcional)</b>\n"
         f"Contrasta cada procedimiento contra las normas vigentes de la base. "
         f"Costo estimado: <b>S/ {cotizacion.precio_pen:.2f}</b> "
@@ -100,11 +101,12 @@ def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }).eq("id", poes_id).execute()
 
-        enviar_mensaje_telegram_chat(
+        if not enviar_mensaje_telegram_chat(
             chat_id,
             _mensaje_resultado(reporte_texto, cotizacion),
             _teclado_confirmacion(poes_id),
-        )
+        ):
+            logger.warning("POES %s: analizado pero NO se pudo avisar al chat %s", poes_id, chat_id)
         logger.info("POES %s (%s) analizado y cotizado: S/ %.2f", poes_id, chat_id, cotizacion.precio_pen)
     except Exception as exc:
         logger.exception("Fallo analizando POES %s", poes_id)

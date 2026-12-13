@@ -1,0 +1,51 @@
+name: DIGEMID - POES impacto de normas nuevas
+
+on:
+  workflow_dispatch:
+    inputs:
+      horas:
+        description: "Ventana de normas 'recientes' a considerar"
+        required: false
+        default: "25"
+        type: string
+
+  # 14:00 UTC = 30 min despues de digemid-normativa-vincular-identidad.yml
+  # (13:30 UTC), para que las relaciones confirmadas del dia ya esten
+  # escritas en digemid_norma_relaciones antes de que este paso las lea.
+  schedule:
+    - cron: "0 14 * * *"
+
+concurrency:
+  group: digemid-poes-impacto-normas-nuevas
+  cancel-in-progress: false
+
+jobs:
+  impacto-normas-nuevas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Detectar impacto de normas nuevas en POES revisados
+        run: |
+          HORAS="${{ github.event_name == 'schedule' && '25' || inputs.horas }}"
+          python scripts/poes_detectar_impacto_normas_nuevas.py --horas "$HORAS"

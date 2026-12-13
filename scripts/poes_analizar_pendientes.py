@@ -1,0 +1,155 @@
+"""Primer paso de la integracion de POES a Telegram: toma cada PDF subido por
+un usuario (estado='pendiente_analisis' en digemid_poes) y corre el analisis
+MECANICO (agents/poes_analisis.py, sin IA, gratis) + la cotizacion de la
+revision con IA (agents/poes_costo.py). Deja el resultado listo y avisa al
+usuario por Telegram con un boton para confirmar o cancelar la revision con
+IA -nunca se gasta en IA sin que el usuario vea el precio primero.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.append(str(PROJECT_ROOT))
+
+from agents.pdf_extract import extract_pdf  # noqa: E402
+from agents.poes_analisis import analizar_poes, formatear_reporte  # noqa: E402
+from agents.poes_costo import cotizar  # noqa: E402
+from agents.poes_revision_ia import texto_de_procedimiento, titulo_de  # noqa: E402
+from scripts.poes_integracion import (  # noqa: E402
+    cargar_catalogo_normas,
+    descargar_poes_pdf,
+    enviar_mensaje_telegram_chat,
+    ensure_poes_bucket,
+    get_supabase,
+    load_env,
+    tarifa_poes_desde_env,
+)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
+logger = logging.getLogger(__name__)
+
+TABLE = "digemid_poes"
+
+
+def _teclado_confirmacion(poes_id: str) -> list[list[dict]]:
+    return [[
+        {"text": "✅ Confirmar revisión con IA", "callback_data": f"poes:confirmar:{poes_id}"},
+        {"text": "❌ Cancelar", "callback_data": f"poes:cancelar:{poes_id}"},
+    ]]
+
+
+def _mensaje_resultado(reporte_texto: str, cotizacion) -> str:
+    return (
+        "<b>Análisis de tu POES</b>\n\n"
+        f"{reporte_texto}\n\n"
+        "<b>Revisión con IA (opcional)</b>\n"
+        f"Contrasta cada procedimiento contra las normas vigentes de la base. "
+        f"Costo estimado: <b>S/ {cotizacion.precio_pen:.2f}</b> "
+        f"({cotizacion.procedimientos} procedimiento(s), {cotizacion.paginas} página(s)).\n\n"
+        "¿Deseas continuar?"
+    )
+
+
+def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
+    poes_id = fila["id"]
+    chat_id = fila["chat_id"]
+    pdf_local = None
+    try:
+        pdf_local = descargar_poes_pdf(supabase, fila["storage_path"])
+        extracciones = extract_pdf(pdf_local)
+        paginas_texto = [p.text for p in extracciones]
+
+        reporte = analizar_poes(paginas_texto, catalogo)
+        reporte_texto = formatear_reporte(reporte)
+        titulos = [
+            titulo_de(texto_de_procedimiento(paginas_texto, p), p.numero)
+            for p in reporte.procedimientos
+        ]
+        cotizacion = cotizar(paginas_texto, len(reporte.procedimientos), tarifa_poes_desde_env())
+
+        procedimientos_meta = [
+            {
+                "numero": p.numero,
+                "pagina_inicio": p.pagina_inicio,
+                "paginas_fisicas": p.paginas_fisicas,
+                "paginas_declaradas": p.paginas_declaradas,
+            }
+            for p in reporte.procedimientos
+        ]
+        reporte_mecanico = asdict(reporte)
+        reporte_mecanico["lectura_pct"] = reporte.lectura_pct
+
+        supabase.table(TABLE).update({
+            "estado": "cotizado",
+            "total_paginas": len(paginas_texto),
+            "procedimiento_titulos": titulos,
+            "paginas_texto": paginas_texto,
+            "procedimientos_meta": procedimientos_meta,
+            "reporte_mecanico": reporte_mecanico,
+            "reporte_mecanico_texto": reporte_texto,
+            "cotizacion": asdict(cotizacion),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }).eq("id", poes_id).execute()
+
+        enviar_mensaje_telegram_chat(
+            chat_id,
+            _mensaje_resultado(reporte_texto, cotizacion),
+            _teclado_confirmacion(poes_id),
+        )
+        logger.info("POES %s (%s) analizado y cotizado: S/ %.2f", poes_id, chat_id, cotizacion.precio_pen)
+    except Exception as exc:
+        logger.exception("Fallo analizando POES %s", poes_id)
+        supabase.table(TABLE).update({
+            "estado": "error",
+            "error_mensaje": f"{type(exc).__name__}: {exc}"[:500],
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }).eq("id", poes_id).execute()
+        enviar_mensaje_telegram_chat(
+            chat_id,
+            "No pudimos analizar tu POES (puede ser un PDF dañado o ilegible). "
+            "Intenta subirlo de nuevo con <code>/poes</code>, o contacta soporte si el problema persiste.",
+        )
+    finally:
+        if pdf_local and os.path.exists(pdf_local):
+            os.unlink(pdf_local)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Analiza mecanicamente y cotiza los POES pendientes de revision.")
+    parser.add_argument("--limite", type=int, default=5, help="Maximo de POES a procesar en esta corrida.")
+    args = parser.parse_args()
+
+    load_env()
+    supabase = get_supabase()
+    ensure_poes_bucket(supabase)
+
+    pendientes = (
+        supabase.table(TABLE)
+        .select("id, chat_id, storage_path")
+        .eq("estado", "pendiente_analisis")
+        .order("created_at")
+        .limit(args.limite)
+        .execute()
+        .data
+        or []
+    )
+    if not pendientes:
+        logger.info("No hay POES pendientes de analisis.")
+        return
+
+    catalogo = cargar_catalogo_normas(supabase)
+    for fila in pendientes:
+        procesar_pendiente(supabase, fila, catalogo)
+
+
+if __name__ == "__main__":
+    main()

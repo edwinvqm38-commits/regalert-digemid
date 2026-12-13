@@ -287,6 +287,7 @@ const COMANDOS_USUARIO: { command: string; description: string }[] = [
   { command: "registrarme", description: "Registrar el nombre de tu cuenta" },
   { command: "miperfil", description: "Ver tu nombre y el estado de tu plan" },
   { command: "detalle", description: "Consultar una alerta por número" },
+  { command: "poes", description: "Subir tu POES para análisis orientativo" },
 ];
 
 const COMANDOS_ADMIN: { command: string; description: string }[] = [
@@ -1947,6 +1948,108 @@ async function enviarInstruccionNormaPdf(chatId: string, documentKey: string): P
   );
 }
 
+const POES_STORAGE_BUCKET = "poes-usuarios";
+const POES_PENDIENTE_MINUTOS = 30;
+
+/** Deja registrado en digemid_poes_pendientes que este chat espera un PDF de
+ * POES (mismo patron que digemid_normapdf_pendientes/enviarInstruccionNormaPdf),
+ * y pide el archivo. A diferencia de /normapdf, esto NO esta restringido a
+ * administradores: cualquier usuario puede registrar su propio POES. */
+async function enviarInstruccionPoes(chatId: string): Promise<Response> {
+  const expiraEn = new Date(Date.now() + POES_PENDIENTE_MINUTOS * 60 * 1000).toISOString();
+  await supabase
+    .from("digemid_poes_pendientes")
+    .upsert({ chat_id: chatId, expira_en: expiraEn }, { onConflict: "chat_id" });
+
+  return await sendMessage(
+    chatId,
+    "📄 Mándame tu POES (manual de procedimientos) en PDF como documento adjunto.\n\n" +
+      `Tienes ${POES_PENDIENTE_MINUTOS} minutos. Primero corro un análisis automático (gratis, sin IA): ` +
+      "completitud de páginas, índice contra el cuerpo, vigencia y normas citadas. Si quieres, después " +
+      "puedes confirmar una revisión más profunda con IA (te muestro el precio antes de cobrar nada).",
+  );
+}
+
+/** Sube el PDF de un POES de usuario a Storage y deja la fila en digemid_poes
+ * en estado 'pendiente_analisis', lista para que scripts/poes_analizar_pendientes.py
+ * (corre cada 15 min) la analice. No se analiza aqui mismo: evita que el
+ * webhook (con timeout corto) tenga que correr OCR/extraccion de PDF. */
+async function registrarPoesSubido(
+  chatId: string,
+  fileId: string,
+  fileName: string,
+): Promise<Response> {
+  const bytes = await descargarArchivoTelegram(fileId);
+  const storagePath = `${chatId}/${Date.now()}_${fileName || "poes.pdf"}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(POES_STORAGE_BUCKET)
+    .upload(storagePath, bytes, { contentType: "application/pdf" });
+
+  if (uploadError) {
+    console.error("POES_UPLOAD_ERROR:", uploadError);
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude guardar tu POES. Intenta de nuevo con /poes en unos minutos.",
+    );
+  }
+
+  const { error: insertError } = await supabase.from("digemid_poes").insert({
+    chat_id: chatId,
+    file_name: fileName || "poes.pdf",
+    storage_path: storagePath,
+    estado: "pendiente_analisis",
+  });
+
+  if (insertError) {
+    console.error("POES_INSERT_ERROR:", insertError);
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude registrar tu POES. Intenta de nuevo con /poes en unos minutos.",
+    );
+  }
+
+  return await sendMessage(
+    chatId,
+    "✅ Recibí tu POES. Lo estoy analizando — te aviso por aquí mismo en unos minutos con el resultado.",
+  );
+}
+
+/** Resuelve el boton "Confirmar revision con IA"/"Cancelar" que se manda
+ * junto al analisis mecanico+cotizacion. El filtro por chat_id (ademas del
+ * id) es defensa en profundidad: estos botones solo los ve el chat del
+ * dueño del POES, pero evita que un id adivinado toque la fila de otro
+ * usuario. El filtro por estado='cotizado' evita una doble confirmacion si
+ * el usuario toca el boton dos veces mientras el primer clic ya se proceso. */
+async function resolverConfirmacionPoes(
+  chatId: string,
+  poesId: string,
+  accion: "confirmar" | "cancelar",
+): Promise<Response> {
+  const nuevoEstado = accion === "confirmar" ? "confirmado_ia" : "cancelado";
+  const { data: filas, error } = await supabase
+    .from("digemid_poes")
+    .update({ estado: nuevoEstado, updated_at: new Date().toISOString() })
+    .eq("id", poesId)
+    .eq("chat_id", chatId)
+    .eq("estado", "cotizado")
+    .select("id");
+
+  if (error || !filas?.length) {
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude procesar esa acción (puede que ya se haya resuelto antes). Escribe /poes para subir uno nuevo.",
+    );
+  }
+
+  return await sendMessage(
+    chatId,
+    accion === "confirmar"
+      ? "✅ Confirmado. Estoy preparando la revisión con IA — te la mando en cuanto esté lista."
+      : "❌ Cancelado. No se hará la revisión con IA de este POES. Puedes subir otro con /poes cuando quieras.",
+  );
+}
+
 // Verbos usados tanto en el mensaje de notificacion/lista de pendientes
 // (presente) como en la confirmacion (pasado, ver VERBOS_CONFIRMACION).
 const VERBOS_RELACION: Record<string, string> = {
@@ -3122,6 +3225,11 @@ function helpText(esAdmin = false) {
     "",
     "<b>/norma RM-1753-2002</b>",
     "Muestra la ficha de una norma y su estado documental.",
+    "",
+    "<b>/poes</b>",
+    "Sube tu POES (manual de procedimientos) en PDF para un análisis orientativo: completitud, vigencia e índice " +
+      "contra el cuerpo, y normas citadas. Luego puedes confirmar una revisión más profunda con IA (tiene costo, " +
+      "se te muestra el precio antes de cobrar nada).",
     "",
     "📌 <b>Opciones del menú</b>",
     "",
@@ -6234,6 +6342,10 @@ async function handleCommand(
     return await enviarInstruccionNormaPdf(chatId, documentKey);
   }
 
+  if (trimmed === "/poes") {
+    return await enviarInstruccionPoes(chatId);
+  }
+
   if (trimmed === "/normaestado" || trimmed.startsWith("/normaestado ")) {
     if (!isAdmin(chatId)) {
       return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
@@ -6883,6 +6995,12 @@ async function handleCallback(update: TelegramUpdate) {
     return;
   }
 
+  if (data.startsWith("poes:confirmar:") || data.startsWith("poes:cancelar:")) {
+    const accion = data.startsWith("poes:confirmar:") ? "confirmar" : "cancelar";
+    const poesId = data.slice(`poes:${accion}:`.length);
+    return await resolverConfirmacionPoes(chatId, poesId, accion);
+  }
+
   if (data.startsWith("tts:")) {
     const consultaId = data.slice(4);
 
@@ -7329,13 +7447,35 @@ const telegramWebhookHandler = createTelegramWebhookHandler({
     }
 
     if (update.message?.document) {
-      if (!isAdmin(chatId)) {
-        return new Response("OK", { status: 200 });
-      }
-
       const documentoRecibido = update.message.document;
       const esPdf = documentoRecibido.mime_type === "application/pdf" ||
         (documentoRecibido.file_name ?? "").toLowerCase().endsWith(".pdf");
+
+      // Carve-out de POES: disponible para CUALQUIER usuario (no solo
+      // admin), porque cada quien registra su propio POES. Se revisa ANTES
+      // del gate de admin de abajo, que sigue aplicando a todo lo demas
+      // (/normapdf, plantillas de revision).
+      const { data: poesPendiente } = await supabase
+        .from("digemid_poes_pendientes")
+        .select("expira_en")
+        .eq("chat_id", chatId)
+        .maybeSingle();
+
+      if (poesPendiente && new Date(poesPendiente.expira_en).getTime() > Date.now()) {
+        await supabase.from("digemid_poes_pendientes").delete().eq("chat_id", chatId);
+
+        if (!esPdf) {
+          await sendMessage(chatId, "⚠️ Ese archivo no es un PDF. Mándame tu POES en PDF, o escribe /poes de nuevo.");
+          return new Response("OK", { status: 200 });
+        }
+
+        await registrarPoesSubido(chatId, documentoRecibido.file_id, documentoRecibido.file_name ?? "");
+        return new Response("OK", { status: 200 });
+      }
+
+      if (!isAdmin(chatId)) {
+        return new Response("OK", { status: 200 });
+      }
 
       if (esPdf) {
         const caption = (update.message.caption ?? "").trim();

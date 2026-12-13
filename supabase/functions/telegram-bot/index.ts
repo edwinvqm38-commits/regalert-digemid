@@ -4856,7 +4856,8 @@ async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent
     const { data, error } = await supabase
       .from("digemid_norma_relaciones")
       .select(
-        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key",
+        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, " +
+          "norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
       )
       .or(`norma_origen_id.eq.${norma.id},norma_afectada_id.eq.${norma.id}`);
 
@@ -4889,10 +4890,27 @@ function paginaComoChunk(pagina: any, norma: any) {
   };
 }
 
+/** Sufijo de confianza/razonamiento de la IA detectora (FASE 1) para una
+ * relacion: ayuda al modelo de /consulta a ponderar cuanto pesa una
+ * relacion AUN PENDIENTE de confirmacion humana (confianza baja + sin
+ * razonamiento es mas facil de descartar que una con confianza alta y
+ * razonamiento explicito citando el fragmento). Nunca se inventa un valor:
+ * si no se guardo, se dice explicitamente que no hay dato. */
+function sufijoConfianzaRelacion(r: any): string {
+  const confianza = typeof r.confidence_score === "number"
+    ? `${Math.round(r.confidence_score * 100)}%`
+    : "no determinada";
+  const razonamiento = (r.ai_reasoning ?? "").trim();
+  return ` Confianza de la IA detectora: ${confianza}.` +
+    (razonamiento ? ` Razonamiento: ${razonamiento}` : " Sin razonamiento registrado.");
+}
+
 /** Convierte las relaciones normativas en un bloque de texto adicional para
  * el modelo: deroga/modifica/prorroga detectados automaticamente, en las dos
  * direcciones. Nunca se presenta como confirmado por un humano — eso lo dice
- * `estado`. */
+ * `estado`. Incluye confidence_score/ai_reasoning (FASE 1) para que el
+ * modelo pueda ponderar una relacion pendiente en vez de tratarla igual que
+ * una ya confirmada por un humano. */
 function formatRelacionesComoContexto(relaciones: any[], norma: any): string {
   if (!relaciones.length) return "";
 
@@ -4906,12 +4924,12 @@ function formatRelacionesComoContexto(relaciones: any[], norma: any): string {
       lineas.push(
         `- ${norma.document_key} ${r.tipo_relacion} a ${r.tipo_norma_afectada ?? "norma"} ` +
           `${r.numero_afectada ?? "?"}-${r.anio_afectada ?? "?"} (${r.descripcion_afectada ?? "sin descripción"}). ` +
-          `Estado: ${r.estado}.`,
+          `Estado: ${r.estado}.` + sufijoConfianzaRelacion(r),
       );
     } else {
       lineas.push(
         `- ${norma.document_key} fue afectada (${r.tipo_relacion}) por ${r.norma_origen_document_key ?? "otra norma"}. ` +
-          `Estado: ${r.estado}.`,
+          `Estado: ${r.estado}.` + sufijoConfianzaRelacion(r),
       );
     }
   }
@@ -5075,6 +5093,52 @@ ${BANNER_MARCA_HTML}
 </html>`;
 }
 
+/** Implementacion real de getRelacionesTematicas (consulta_runtime.ts):
+ * relaciones normativas para la ruta tematica/generica de /consulta, donde
+ * NO hay una sola norma de identidad exacta sino varios document_key
+ * distintos entre los chunks ya permitidos por el gate de seguridad. Antes
+ * de esto, esa ruta nunca consultaba digemid_norma_relaciones: una norma
+ * derogada/modificada podia citarse ahi sin que el modelo (ni el usuario)
+ * se enterara -el mismo riesgo que ya se habia cerrado para la ruta de
+ * identidad exacta en getNormaConContenido. */
+async function getRelacionesTematicas(
+  documentKeys: string[],
+): Promise<{ norma: any; relaciones: any[] }[]> {
+  if (!documentKeys.length) return [];
+
+  const { data: normas, error: errorNormas } = await supabase
+    .from("digemid_normas")
+    .select("id, document_key")
+    .in("document_key", documentKeys);
+
+  if (errorNormas) throw errorNormas;
+  if (!normas?.length) return [];
+
+  const ids = normas.map((n) => n.id);
+  const filtros = ids
+    .flatMap((id) => [`norma_origen_id.eq.${id}`, `norma_afectada_id.eq.${id}`])
+    .join(",");
+  const { data: relaciones, error: errorRelaciones } = await supabase
+    .from("digemid_norma_relaciones")
+    .select(
+      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, " +
+        "norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
+    )
+    .or(filtros);
+
+  if (errorRelaciones) throw errorRelaciones;
+  if (!relaciones?.length) return [];
+
+  return normas
+    .map((norma) => ({
+      norma,
+      relaciones: relaciones.filter(
+        (r) => r.norma_origen_id === norma.id || r.norma_afectada_id === norma.id,
+      ),
+    }))
+    .filter((entry) => entry.relaciones.length > 0);
+}
+
 /** Ambas rutas de /consulta comparten el gate antes de cualquier proveedor. */
 async function answerConsulta(question: string) {
   return await answerConsultaRuntime(question, {
@@ -5092,6 +5156,7 @@ async function answerConsulta(question: string) {
     sources: consultaSources,
     formatRelacionesComoContexto,
     formatRelacionesParaUsuario,
+    getRelacionesTematicas,
     construirReporte: construirReporteEspecialNorma,
     deepseek: DEEPSEEK_API_KEY ? callDeepseek : undefined,
     gemini: GEMINI_API_KEY ? callGemini : undefined,

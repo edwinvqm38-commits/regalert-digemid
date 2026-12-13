@@ -1008,3 +1008,90 @@ for (const failure of ["error", "mismatch"] as const) {
     assert.deepEqual(result.sources, []);
   });
 }
+
+// Antes de cerrar esta brecha, la ruta temática/genérica (sin identidad
+// exacta de una norma) nunca mandaba relaciones normativas al modelo ni al
+// usuario: una norma derogada podía citarse como si siguiera intacta.
+Deno.test("ruta temática: relaciones normativas llegan al modelo y al usuario", async () => {
+  const { deps, calls } = setup([safe], false);
+  const relacionesPorNorma = [
+    { norma: { id: "n1", document_key: safe.document_key }, relaciones: [{ text: "DS-20-2024 fue derogado por DS-99-2025" }] },
+  ];
+  const getCalls: string[][] = [];
+  deps.getRelacionesTematicas = async (keys) => {
+    getCalls.push(keys);
+    return relacionesPorNorma;
+  };
+
+  const result = await answerConsultaRuntime("¿Cuál es el objeto de la norma?", deps);
+
+  assert.equal(result.blocked, false);
+  assert.deepEqual(getCalls, [[safe.document_key]]);
+  assert.match(calls.prompts[0], /DS-20-2024 fue derogado por DS-99-2025/);
+  assert.match(result.answer, /DS-20-2024 fue derogado por DS-99-2025/);
+});
+
+Deno.test("ruta temática: sin getRelacionesTematicas, el comportamiento no cambia (compatibilidad)", async () => {
+  const { deps, calls } = setup([safe], false);
+  // deps.getRelacionesTematicas se deja sin definir a propósito.
+
+  const result = await answerConsultaRuntime("¿Cuál es el objeto de la norma?", deps);
+
+  assert.equal(result.blocked, false);
+  assert.equal(result.answer, "Respuesta sustentada");
+  assert.ok(!calls.prompts[0].includes("Relaciones normativas"));
+});
+
+Deno.test("ruta temática: article_lookup no dispara la búsqueda de relaciones", async () => {
+  const { deps } = setup([safe], false);
+  deps.interpretIntent = async () => ({
+    intent: "article_lookup",
+    document_key: null,
+    article: "5",
+    alert_number: null,
+    product: null,
+    lot: null,
+    search_query: "artículo 5",
+    needs_structured_table: false,
+  });
+  let called = false;
+  deps.getRelacionesTematicas = async () => {
+    called = true;
+    return [];
+  };
+
+  await answerConsultaRuntime("¿Qué dice el artículo 5?", deps);
+
+  assert.equal(called, false);
+});
+
+Deno.test("ruta temática: mezcla insegura (gate filtra algún chunk) no dispara la búsqueda de relaciones", async () => {
+  const { deps } = setup([pending, safe], false);
+  let llamado = false;
+  deps.getRelacionesTematicas = async () => {
+    llamado = true;
+    return [];
+  };
+
+  const result = await answerConsultaRuntime("¿Cuál es el objeto de la norma?", deps);
+
+  // El gate deja pasar `safe` pero filtra `pending`: allPermitted es false,
+  // así que no se consulta relaciones sobre un contexto ya parcial (mismo
+  // criterio que excluye relaciones en la ruta de identidad exacta cuando
+  // allPermitted es false).
+  assert.equal(result.blocked, false);
+  assert.equal(llamado, false);
+});
+
+Deno.test("ruta temática: document_key repetidos entre chunks se deduplican antes de consultar relaciones", async () => {
+  const { deps } = setup([safe, { ...safe, page_number: 2 }], false);
+  let keysRecibidas: string[] = [];
+  deps.getRelacionesTematicas = async (keys) => {
+    keysRecibidas = keys;
+    return [];
+  };
+
+  await answerConsultaRuntime("¿Cuál es el objeto de la norma?", deps);
+
+  assert.deepEqual(keysRecibidas, [safe.document_key]);
+});

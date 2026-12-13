@@ -54,6 +54,7 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
 
     steps:
       - name: Descargar repositorio
@@ -79,25 +80,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Preparar credenciales Google OAuth
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/google"
-
-          cat > "$RUNNER_TEMP/google/google_oauth_client.json" <<'EOF'
-          ${{ secrets.GOOGLE_OAUTH_CLIENT_JSON }}
-          EOF
-
-          cat > "$RUNNER_TEMP/google/google_oauth_token.json" <<'EOF'
-          ${{ secrets.GOOGLE_OAUTH_TOKEN_JSON }}
-          EOF
-
       - name: Ejecutar extraccion de texto normativo
         shell: bash
         env:
-          GOOGLE_OAUTH_CLIENT_JSON_PATH: ${{ runner.temp }}/google/google_oauth_client.json
-          GOOGLE_OAUTH_TOKEN_PATH: ${{ runner.temp }}/google/google_oauth_token.json
           OCR_MAX_PAGES: ${{ inputs.ocr_max_pages }}
           OCR_START_PAGE: ${{ inputs.start_page }}
         run: |

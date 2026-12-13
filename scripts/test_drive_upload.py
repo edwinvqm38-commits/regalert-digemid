@@ -3,33 +3,14 @@ from pathlib import Path
 from datetime import datetime
 
 from dotenv import load_dotenv
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+
+from google_drive_auth import get_drive_service
 
 
 def load_env():
     load_dotenv()
     load_dotenv(Path.cwd().parent / ".env", override=False)
-
-
-def get_drive_service():
-    json_path = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON_PATH")
-
-    if not json_path:
-        raise ValueError("Falta GOOGLE_SERVICE_ACCOUNT_JSON_PATH en .env")
-
-    if not Path(json_path).exists():
-        raise FileNotFoundError(f"No existe el JSON: {json_path}")
-
-    scopes = ["https://www.googleapis.com/auth/drive"]
-
-    credentials = service_account.Credentials.from_service_account_file(
-        json_path,
-        scopes=scopes,
-    )
-
-    return build("drive", "v3", credentials=credentials)
 
 
 def upload_test_file():

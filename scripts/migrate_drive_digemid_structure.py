@@ -4,21 +4,18 @@ import json
 import logging
 import os
 import re
-import tempfile
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 from googleapiclient.http import MediaInMemoryUpload
 import requests
 from supabase import create_client
 
+from google_drive_auth import get_drive_service
 
-SCOPES = ["https://www.googleapis.com/auth/drive"]
+
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
 MIGRATION_VERSION = "drive_structure_v1"
 DIRECT_CUSTODY_MODE = "direct_file_url_upload"
@@ -57,84 +54,12 @@ def load_env():
     load_dotenv(Path.cwd().parent / ".env", override=False)
 
 
-def env_json_to_file(env_name: str, fallback_path_env: str | None = None) -> tuple[Path, bool]:
-    raw_value = os.getenv(env_name)
-    if raw_value:
-        stripped = raw_value.strip()
-        if stripped.startswith("{") or stripped.startswith("["):
-            json.loads(stripped)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                suffix=".json",
-                delete=False,
-            ) as temp_file:
-                temp_file.write(stripped)
-                return Path(temp_file.name), True
-
-        candidate = Path(raw_value)
-        if candidate.exists():
-            return candidate, False
-
-        raise ValueError(f"{env_name} no parece JSON valido ni una ruta existente")
-
-    if fallback_path_env:
-        fallback = os.getenv(fallback_path_env)
-        if fallback:
-            candidate = Path(fallback)
-            if candidate.exists():
-                return candidate, False
-
-    raise ValueError(
-        f"Falta {env_name}" + (f" o {fallback_path_env}" if fallback_path_env else "")
-    )
-
-
-def cleanup_temp_paths(paths: list[Path]):
-    for path in paths:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            logger.warning("No se pudo eliminar archivo temporal: %s", path)
-
-
 def get_supabase():
     url = os.getenv("SUPABASE_URL")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     if not url or not key:
         raise ValueError("Faltan SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY")
     return create_client(url, key)
-
-
-def get_drive_service():
-    client_path, client_is_temp = env_json_to_file(
-        "GOOGLE_OAUTH_CLIENT_JSON",
-        fallback_path_env="GOOGLE_OAUTH_CLIENT_JSON_PATH",
-    )
-    token_path, token_is_temp = env_json_to_file(
-        "GOOGLE_OAUTH_TOKEN_JSON",
-        fallback_path_env="GOOGLE_OAUTH_TOKEN_PATH",
-    )
-
-    if not client_path.exists():
-        raise FileNotFoundError(f"No existe el client json OAuth: {client_path}")
-    if not token_path.exists():
-        raise FileNotFoundError(f"No existe el token OAuth: {token_path}")
-
-    creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            token_path.write_text(creds.to_json(), encoding="utf-8")
-        else:
-            raise ValueError("El token OAuth no es valido o requiere reautorizacion")
-
-    temp_paths = [
-        path
-        for path, is_temp in ((client_path, client_is_temp), (token_path, token_is_temp))
-        if is_temp
-    ]
-    return build("drive", "v3", credentials=creds), temp_paths
 
 
 def parse_args():
@@ -1294,56 +1219,52 @@ def main():
         raise ValueError("Falta GOOGLE_DRIVE_FOLDER_ID")
 
     supabase = get_supabase()
-    drive_service, temp_paths = get_drive_service()
+    drive_service = get_drive_service()
+    rows = get_documents(
+        supabase=supabase,
+        source_type=args.source_type,
+        limit=args.limit,
+        document_key=args.document_key,
+        pending_only=args.pending_only,
+    )
+    logger.info("Documentos encontrados para migracion: %s", len(rows))
 
-    try:
-        rows = get_documents(
-            supabase=supabase,
-            source_type=args.source_type,
-            limit=args.limit,
-            document_key=args.document_key,
-            pending_only=args.pending_only,
-        )
-        logger.info("Documentos encontrados para migracion: %s", len(rows))
+    results = []
+    for row in rows:
+        document_key = row.get("document_key")
+        try:
+            logger.info("Procesando %s", document_key)
+            result = process_document(
+                service=drive_service,
+                supabase=supabase,
+                root_folder_id=root_folder_id,
+                row=row,
+                apply_changes=args.mode == "apply",
+            )
+        except Exception as exc:
+            logger.exception("Error migrando %s", document_key)
+            result = {
+                "document_id": row.get("id"),
+                "document_key": document_key,
+                "status": "error",
+                "error": str(exc),
+                "operations": [],
+            }
+        results.append(result)
 
-        results = []
-        for row in rows:
-            document_key = row.get("document_key")
-            try:
-                logger.info("Procesando %s", document_key)
-                result = process_document(
-                    service=drive_service,
-                    supabase=supabase,
-                    root_folder_id=root_folder_id,
-                    row=row,
-                    apply_changes=args.mode == "apply",
-                )
-            except Exception as exc:
-                logger.exception("Error migrando %s", document_key)
-                result = {
-                    "document_id": row.get("id"),
-                    "document_key": document_key,
-                    "status": "error",
-                    "error": str(exc),
-                    "operations": [],
-                }
-            results.append(result)
-
-        report_payload = {
-            "mode": args.mode,
-            "source_type": args.source_type,
-            "document_key_filter": args.document_key,
-            "pending_only": args.pending_only,
-            "limit": args.limit,
-            "migration_version": MIGRATION_VERSION,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-            "summary": summarize_documents(results),
-            "documents": results,
-        }
-        write_report_files(args.mode, report_payload)
-        logger.info("Reportes generados en %s", REPORTS_DIR)
-    finally:
-        cleanup_temp_paths(temp_paths)
+    report_payload = {
+        "mode": args.mode,
+        "source_type": args.source_type,
+        "document_key_filter": args.document_key,
+        "pending_only": args.pending_only,
+        "limit": args.limit,
+        "migration_version": MIGRATION_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "summary": summarize_documents(results),
+        "documents": results,
+    }
+    write_report_files(args.mode, report_payload)
+    logger.info("Reportes generados en %s", REPORTS_DIR)
 
 
 if __name__ == "__main__":

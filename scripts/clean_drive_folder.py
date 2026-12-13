@@ -3,13 +3,8 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
 
-
-SCOPES = ["https://www.googleapis.com/auth/drive"]
+from google_drive_auth import get_drive_service
 
 
 DEFAULT_SAFE_PREFIXES = (
@@ -23,42 +18,6 @@ DEFAULT_SAFE_PREFIXES = (
 def load_env():
     load_dotenv()
     load_dotenv(Path.cwd().parent / ".env", override=False)
-
-
-def get_credentials():
-    client_json_path = os.getenv("GOOGLE_OAUTH_CLIENT_JSON_PATH")
-    token_path = os.getenv("GOOGLE_OAUTH_TOKEN_PATH")
-
-    if not client_json_path:
-        raise ValueError("Falta GOOGLE_OAUTH_CLIENT_JSON_PATH en .env")
-
-    if not token_path:
-        raise ValueError("Falta GOOGLE_OAUTH_TOKEN_PATH en .env")
-
-    client_json_path = Path(client_json_path)
-    token_path = Path(token_path)
-
-    if not client_json_path.exists():
-        raise FileNotFoundError(f"No existe OAuth client JSON: {client_json_path}")
-
-    creds = None
-
-    if token_path.exists():
-        creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
-
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            raise ValueError(
-                "No hay token OAuth válido. Primero ejecuta test_drive_oauth_upload.py"
-            )
-
-    return creds
-
-
-def get_drive_service():
-    return build("drive", "v3", credentials=get_credentials())
 
 
 def list_files(service, folder_id: str) -> list[dict]:

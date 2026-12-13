@@ -1,0 +1,53 @@
+"""Autenticacion unica para Google Drive, con cuenta de servicio.
+
+Antes, CADA script que subia algo a Drive (9 en total) tenia su propia copia
+de get_drive_service(), cada una con su propio flujo OAuth de usuario
+(GOOGLE_OAUTH_CLIENT_JSON + GOOGLE_OAUTH_TOKEN_JSON). Ese token vencia cada
+~7 dias mientras el proyecto de Google Cloud siguiera en estado "Testing"
+-y dejo de funcionar sin que nadie lo notara durante meses, bloqueando en
+silencio el respaldo de PDFs (y, en el caso de digemid_normas, el puente
+completo de normativa quedo sin poder marcarse como respaldada).
+
+Una cuenta de servicio no tiene ese problema: no vence por tiempo, no
+requiere reautorizacion interactiva. Solo necesita que la carpeta de Drive
+ya este COMPARTIDA con el correo de la cuenta de servicio (igual que se
+comparte con una persona) -eso se hizo una vez, a mano, fuera de este
+repositorio.
+
+Variable de entorno usada: GOOGLE_SERVICE_ACCOUNT_JSON (contenido JSON
+completo de la clave de la cuenta de servicio, tal como se pega en un
+secreto de GitHub Actions). GOOGLE_SERVICE_ACCOUNT_JSON_PATH (ruta a un
+archivo .json local) sirve como alternativa para desarrollo local.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+
+SCOPES = ["https://www.googleapis.com/auth/drive"]
+
+
+def get_drive_service():
+    """Construye el cliente de la API de Drive v3 autenticado con la cuenta
+    de servicio. Lanza ValueError con un mensaje claro si falta la
+    credencial -nunca intenta adivinar ni cae de vuelta al flujo OAuth
+    viejo."""
+    raw_json = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
+    if raw_json:
+        info = json.loads(raw_json)
+        creds = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+        return build("drive", "v3", credentials=creds)
+
+    json_path = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON_PATH")
+    if json_path:
+        creds = service_account.Credentials.from_service_account_file(json_path, scopes=SCOPES)
+        return build("drive", "v3", credentials=creds)
+
+    raise ValueError(
+        "Falta GOOGLE_SERVICE_ACCOUNT_JSON (contenido del JSON de la cuenta de "
+        "servicio) o GOOGLE_SERVICE_ACCOUNT_JSON_PATH (ruta local al archivo)."
+    )

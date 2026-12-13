@@ -152,7 +152,6 @@ def crear_norma_nueva(supabase, doc: dict, identidad: NormaIdentity, document_ke
         "fecha_publicacion": doc.get("published_date"),
         "source_url": doc.get("detail_url"),
         "pdf_url": doc.get("file_url"),
-        "mime_type": "application/pdf" if doc.get("file_url") else None,
         "has_file": False,
         "process_status": "inventory_imported",
         "ocr_required": False,
@@ -165,6 +164,14 @@ def crear_norma_nueva(supabase, doc: dict, identidad: NormaIdentity, document_ke
             "puente_identidad_script": "vincular_normativa_identidad.py",
         },
     }
+    # mime_type es NOT NULL con default 'application/pdf' en digemid_normas.
+    # Antes se forzaba a None cuando todavia no hay file_url, lo cual pisa el
+    # default de la columna con un NULL explicito (23502): el bloqueo real
+    # que dejo sin vincular ninguna norma nueva por meses. Si no hay PDF
+    # todavia, se omite la clave para que el propio default de la tabla
+    # aplique -nunca se afirma un mime type que no se confirmo.
+    if doc.get("file_url"):
+        payload["mime_type"] = "application/pdf"
     supabase.table(NORMAS_TABLE).upsert(payload, on_conflict="document_key").execute()
 
 

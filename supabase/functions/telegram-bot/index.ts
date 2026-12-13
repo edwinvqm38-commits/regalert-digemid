@@ -1,5 +1,40 @@
+import { frasePorRuta, routeConsultaConIA } from "./consulta_router_ia.ts";
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
+import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
+import { resolverNormaPuntual } from "./norm_identity.ts";
+import { type ConsultaIntent, interpretConsultaIntent } from "./consulta_intent.ts";
+import { esConsultaDeUltimaNormativa } from "./consulta_routing.ts";
+import {
+  buildThematicRetrievalPlan,
+  formatEvidenceChronology,
+  rankThematicEvidence,
+} from "./consulta_retrieval.ts";
+import {
+  MAX_ARTICLE_EVIDENCE_PAGES,
+  articleSearchIdentifiers,
+  selectArticleEvidence,
+} from "./consulta_article.ts";
+import {
+  buildRevisionId,
+  parseManualReviewKind,
+  parseManualReviewReason,
+  parseRevisionId,
+  parseSourceAssetId,
+  validateReviewedText,
+  type ManualReviewKind,
+} from "./revision_manual.ts";
+import {
+  filterRevisionPages,
+  hasPendingRevision,
+  REVISION_LABELS,
+  revisionReasons,
+  summarizeRevisionPages,
+  type RevisionPage,
+  type RevisionReason,
+} from "./revision_queue.ts";
+import { parseSupabaseStorageObjectUrl } from "./revision_pdf_source.ts";
+import { createTelegramWebhookHandler } from "./webhook_handler.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 
@@ -9,6 +44,7 @@ const SUPABASE_SERVICE_ROLE_KEY =
   "";
 
 const TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
+const TELEGRAM_WEBHOOK_SECRET = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
 const BOT_ALLOWED_CHAT_IDS = Deno.env.get("BOT_ALLOWED_CHAT_IDS") ?? "";
 const DEEPSEEK_API_KEY = Deno.env.get("DEEPSEEK_API_KEY") ?? "";
 const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") ?? "";
@@ -23,6 +59,12 @@ const NIVEL_LIMITES_DIARIOS: Record<string, number | null> = {
   consultoria: 100,
   empresarial: null,
 };
+
+// Prueba gratuita de consultas con IA: 2 por dia durante 5 dias desde que la
+// persona la inicia. Las alertas de DIGEMID NO dependen de esta prueba: son
+// gratis para todo el que se registra en el bot.
+const PRUEBA_IA_DIAS = 5;
+const PRUEBA_IA_CONSULTAS_DIA = 2;
 
 const LIMITE_DIARIO_GLOBAL = 300;
 
@@ -56,6 +98,15 @@ se te entregan como contexto.
 Reglas estrictas:
 - No inventes datos que no esten en el contexto.
 - Si el contexto no contiene la respuesta, dilo explicitamente en vez de adivinar.
+- POE/POES significa Procedimiento(s) Operativo(s) Estandarizado(s). Nunca asumas que se \
+refiere unicamente a procedimientos de saneamiento.
+- No afirmes que una norma aplica a una botica solo por mencionar un tema. \
+Sustenta el alcance con el texto recuperado.
+- Las palabras de proyecto o aprobacion en una pagina son solo indicios \
+textuales. No clasifiques por ellas el documento completo; indica estado \
+documental por verificar.
+- Una fecha de registro no equivale a fecha oficial de publicacion. Si el bloque \
+no tiene fecha oficial confirmada, dilo y no califiques la norma como reciente.
 - Cita siempre el documento (numero de alerta o codigo de norma), su fecha y la \
 PAGINA donde esta el sustento. Cada bloque del contexto indica su document_key y \
 su numero de pagina.
@@ -228,6 +279,7 @@ const COMANDOS_USUARIO: { command: string; description: string }[] = [
   { command: "mes", description: "Alertas publicadas este mes" },
   { command: "recientes", description: "Alertas registradas recientemente" },
   { command: "normas", description: "Últimas leyes, reglamentos y decretos" },
+  { command: "norma", description: "Ver ficha y estado de una norma" },
   { command: "buscar", description: "Buscar alertas por palabra clave" },
   { command: "consulta", description: "Preguntar con IA citando la norma/alerta fuente" },
   { command: "suscribirme", description: "Solicitar activar un plan pagado" },
@@ -250,14 +302,10 @@ const COMANDOS_ADMIN: { command: string; description: string }[] = [
   { command: "gratis", description: "Dar acceso gratis permanente a un usuario" },
   { command: "pagosyape", description: "Sumar los pagos Yape reportados este mes" },
   { command: "saldodeepseek", description: "Consultar el saldo de la API DeepSeek" },
-  { command: "normasrevisar", description: "Normas con páginas de baja calidad" },
+  { command: "revision", description: "Bandeja guiada de revisión documental" },
+  { command: "guia", description: "Guía rápida de comandos y revisión" },
   { command: "normassinpdf", description: "Normas sin PDF confirmado" },
   { command: "derogacionespendientes", description: "Revisar derogaciones/modificaciones detectadas por IA" },
-  { command: "normapdf", description: "Instrucciones para subir el PDF de una norma" },
-  { command: "normarevisar", description: "Corregir páginas de baja calidad de una norma" },
-  { command: "revisarnorma", description: "Revisar TODAS las páginas de una norma a demanda" },
-  { command: "tablasrevisar", description: "Normas con tablas sin verificar" },
-  { command: "tablarevisar", description: "Verificar las tablas de una norma" },
   { command: "normaestado", description: "Reporte de fidelidad (global o por norma)" },
   { command: "normavigencia", description: "Cadena de trazabilidad de vigencia de una norma" },
   { command: "reportenormas", description: "Reporte maestro HTML de todas las normas" },
@@ -393,15 +441,16 @@ function trialKeyboard(nivelInteres?: string) {
 
 const TRIAL_TEXTO =
   "🎉 <b>¡Bienvenido a RegAlert DIGEMID!</b>\n\n" +
-  "Para usar el bot necesitas elegir una opción:\n" +
-  "✅ Alertas de DIGEMID directo a tu Telegram (no solo cuando preguntas)\n" +
-  "✅ Hasta 5 consultas con IA al día, citando la norma exacta\n\n" +
-  "La <b>prueba gratuita</b> dura hasta <b>14 días o 3 alertas</b>, lo que llegue primero.\n\n" +
-  "O, si ya sabes que quieres suscribirte, elige tu plan abajo:";
+  "✅ <b>Las alertas de DIGEMID y la normativa nueva son gratis:</b> te llegan a este chat apenas se publican, y puedes ver las últimas con /ultimas.\n\n" +
+  "🤖 <b>Consultas con IA</b> (citan la norma exacta): prueba gratis con " +
+  `<b>${PRUEBA_IA_CONSULTAS_DIA} consultas al día durante ${PRUEBA_IA_DIAS} días</b>. ` +
+  "Después sigues recibiendo alertas y normativa gratis, y la IA queda en los planes de pago.\n\n" +
+  "Elige una opción:";
 
 const ACCESO_REQUERIDO_TEXTO =
-  "🔒 <b>Necesitas una prueba gratuita activa o un plan para usar esto.</b>\n\n" +
-  "La prueba gratuita dura <b>14 días o 3 alertas</b>, lo que llegue primero. Elige una opción:";
+  "🔒 <b>Las consultas con IA necesitan una prueba activa o un plan.</b>\n\n" +
+  `La prueba gratuita dura <b>${PRUEBA_IA_DIAS} días con ${PRUEBA_IA_CONSULTAS_DIA} consultas al día</b>. ` +
+  "Tus alertas de DIGEMID siguen llegando gratis. Elige una opción:";
 
 const PLANES_TEXTO_CORTO =
   "• <b>Básico</b> S/29 — 30 consultas/día\n• <b>Consultoría</b> S/79 — 100/día\n• <b>Empresarial</b> S/199 — sin límite";
@@ -648,6 +697,87 @@ async function enviarDocumentoTexto(
   }
 }
 
+
+async function enviarDocumentoBytes(
+  chatId: string,
+  bytes: Uint8Array,
+  nombreArchivo: string,
+  mimeType: string,
+  caption?: string,
+): Promise<void> {
+  const formData = new FormData();
+  formData.append("chat_id", chatId);
+  if (caption) formData.append("caption", caption);
+  formData.append(
+    "document",
+    new Blob([bytes.buffer as ArrayBuffer], { type: mimeType }),
+    nombreArchivo,
+  );
+
+  const response = await fetch(`${TELEGRAM_API}/sendDocument`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    throw new Error(`Telegram sendDocument error ${response.status}: ${await response.text()}`);
+  }
+}
+
+async function descargarPdfRevision(pdfUrl: string): Promise<Uint8Array> {
+  const storageRef = parseSupabaseStorageObjectUrl(pdfUrl, SUPABASE_URL);
+
+  if (storageRef) {
+    const { data, error } = await supabase.storage
+      .from(storageRef.bucket)
+      .download(storageRef.path);
+
+    if (error || !data) {
+      throw new Error(
+        `No pude descargar el PDF desde Storage: ${error?.message ?? "sin datos"}`,
+      );
+    }
+
+    return new Uint8Array(await data.arrayBuffer());
+  }
+
+  const response = await fetch(pdfUrl);
+  if (!response.ok) {
+    throw new Error(`No pude descargar el PDF oficial (${response.status}).`);
+  }
+
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+
+async function descargarPdfRevisionNorma(norma: {
+  pdf_url?: string | null;
+  file_storage_path?: string | null;
+}): Promise<Uint8Array> {
+  if (norma.file_storage_path) {
+    const { data, error } = await supabase.storage
+      .from(NORMATIVA_STORAGE_BUCKET)
+      .download(norma.file_storage_path);
+
+    if (!error && data) {
+      return new Uint8Array(await data.arrayBuffer());
+    }
+
+    console.warn(
+      "REVISION_STORAGE_FALLBACK:",
+      norma.file_storage_path,
+      error?.message ?? "sin datos",
+    );
+  }
+
+  if (norma.pdf_url) {
+    return await descargarPdfRevision(norma.pdf_url);
+  }
+
+  throw new Error("La norma no tiene PDF archivado ni URL de respaldo.");
+}
+
+
 const UMBRAL_BAJA_CALIDAD_NORMA = 0.5;
 
 async function getPaginasBajaCalidad(documentKey: string) {
@@ -661,7 +791,7 @@ async function getPaginasBajaCalidad(documentKey: string) {
 
   const { data: paginas } = await supabase
     .from("digemid_norma_paginas")
-    .select("page_number, quality_score, extraction_method, ocr_confidence, posible_formula, text_normalized, text_raw")
+    .select("id, page_number, source_asset_id, quality_score, extraction_method, ocr_confidence, ocr_used, posible_formula, posible_grafico, es_formulario_anexo, revisado_manual, text_normalized, text_raw, has_tables, tabla_verificada")
     .eq("norma_id", norma.id)
     .lt("quality_score", UMBRAL_BAJA_CALIDAD_NORMA)
     .eq("revisado_manual", false)
@@ -685,7 +815,7 @@ async function getPaginasConTablas(documentKey: string) {
 
   const { data: paginas } = await supabase
     .from("digemid_norma_paginas")
-    .select("page_number, quality_score, extraction_method, ocr_confidence, posible_formula, text_normalized, text_raw")
+    .select("id, page_number, source_asset_id, quality_score, extraction_method, ocr_confidence, ocr_used, posible_formula, posible_grafico, es_formulario_anexo, revisado_manual, text_normalized, text_raw, has_tables, tabla_verificada")
     .eq("norma_id", norma.id)
     .eq("has_tables", true)
     .eq("tabla_verificada", false)
@@ -712,11 +842,323 @@ async function getTodasLasPaginas(documentKey: string) {
 
   const { data: paginas } = await supabase
     .from("digemid_norma_paginas")
-    .select("page_number, quality_score, extraction_method, ocr_confidence, posible_formula, text_normalized, text_raw")
+    .select("id, page_number, source_asset_id, quality_score, extraction_method, ocr_confidence, ocr_used, posible_formula, posible_grafico, es_formulario_anexo, revisado_manual, text_normalized, text_raw, has_tables, tabla_verificada")
     .eq("norma_id", norma.id)
     .order("page_number");
 
   return { norma, paginas: paginas ?? [] };
+}
+
+
+const REVISION_REASON_EMOJI: Record<RevisionReason, string> = {
+  texto: "📝",
+  tabla: "📊",
+  formula: "🧮",
+  grafico: "🖼️",
+  anexo: "📑",
+};
+
+async function getRevisionNormaById(normaId: string) {
+  const { data: norma } = await supabase
+    .from("digemid_normas")
+    .select("id, document_key, titulo, pdf_url, file_storage_path, drive_file_url")
+    .eq("id", normaId)
+    .maybeSingle();
+
+  if (!norma) return null;
+
+  const { data: paginas, error } = await supabase
+    .from("digemid_norma_paginas")
+    .select("id, page_number, source_asset_id, quality_score, extraction_method, ocr_confidence, ocr_used, posible_formula, posible_grafico, es_formulario_anexo, revisado_manual, text_normalized, text_raw, has_tables, tabla_verificada")
+    .eq("norma_id", norma.id)
+    .order("page_number");
+
+  if (error) throw error;
+  return { norma, paginas: paginas ?? [] };
+}
+
+function paginasPorMotivo(paginas: any[], reason: RevisionReason): number[] {
+  return filterRevisionPages(paginas, reason, UMBRAL_BAJA_CALIDAD_NORMA)
+    .map((p) => Number(p.page_number))
+    .filter((n) => Number.isFinite(n));
+}
+
+function formatPaginasCompactas(nums: number[]): string {
+  if (!nums.length) return "—";
+  const shown = nums.slice(0, 12).join(", ");
+  return nums.length > 12 ? `${shown}… (+${nums.length - 12})` : shown;
+}
+
+async function enviarDetalleRevisionNorma(chatId: string, normaId: string) {
+  const resultado = await getRevisionNormaById(normaId);
+  if (!resultado) {
+    return await sendMessage(chatId, "⚠️ No encontré esa norma.");
+  }
+
+  const { norma, paginas } = resultado;
+  const resumen = summarizeRevisionPages(paginas, UMBRAL_BAJA_CALIDAD_NORMA);
+  const pendientes = Object.values(resumen).reduce((a, b) => a + b, 0);
+
+  if (!pendientes) {
+    return await sendMessage(
+      chatId,
+      `✅ <b>${escapeHtml(norma.document_key)}</b> no tiene revisiones pendientes detectadas.`,
+      { inline_keyboard: [[{ text: "⬅️ Volver a revisión", callback_data: "rev:home" }]] },
+    );
+  }
+
+  const lineas = [
+    `📚 <b>${escapeHtml(norma.document_key)}</b>`,
+    norma.titulo ? escapeHtml(norma.titulo) : "",
+    "",
+    "El sistema detectó estas páginas para revisar:",
+  ].filter(Boolean);
+
+  for (const reason of ["texto", "tabla", "formula", "grafico", "anexo"] as RevisionReason[]) {
+    if (!resumen[reason]) continue;
+    lineas.push(
+      `${REVISION_REASON_EMOJI[reason]} <b>${REVISION_LABELS[reason]}</b>: ${resumen[reason]} página(s) — ${formatPaginasCompactas(paginasPorMotivo(paginas, reason))}`,
+    );
+  }
+
+  lineas.push(
+    "",
+    "Toca el tipo de observación y luego una página. El bot enviará el PDF archivado completo y un TXT únicamente para esa página.",
+  );
+
+  const botones: { text: string; callback_data: string }[][] = [];
+  for (const reason of ["texto", "tabla", "formula", "grafico", "anexo"] as RevisionReason[]) {
+    if (!resumen[reason]) continue;
+    botones.push([{
+      text: `${REVISION_REASON_EMOJI[reason]} Revisar ${REVISION_LABELS[reason]} (${resumen[reason]})`,
+      callback_data: `rev:t:${reason}:${norma.id}`,
+    }]);
+  }
+  botones.push([{ text: "⬅️ Volver", callback_data: "rev:home" }]);
+
+  return await sendMessage(chatId, lineas.join("\n"), { inline_keyboard: botones });
+}
+
+async function enviarBandejaRevision(chatId: string) {
+  const { data: paginas, error } = await supabase
+    .from("digemid_norma_paginas")
+    .select("norma_id, page_number, quality_score, revisado_manual, has_tables, tabla_verificada, posible_formula, posible_grafico, es_formulario_anexo, digemid_normas(id, document_key, titulo)")
+    .order("norma_id")
+    .order("page_number")
+    .limit(1000);
+
+  if (error) {
+    return await sendMessage(chatId, `⚠️ Error al consultar la revisión documental: ${escapeHtml(error.message)}`);
+  }
+
+  type RevisionNormaGroup = {
+    documentKey: string;
+    titulo: string;
+    pages: RevisionPage[];
+  };
+
+  const porNorma = new Map<string, RevisionNormaGroup>();
+  for (const p of (paginas ?? []) as any[]) {
+    const page: RevisionPage = {
+      page_number: Number(p.page_number),
+      quality_score: p.quality_score,
+      revisado_manual: p.revisado_manual,
+      has_tables: p.has_tables,
+      tabla_verificada: p.tabla_verificada,
+      posible_formula: p.posible_formula,
+      posible_grafico: p.posible_grafico,
+      es_formulario_anexo: p.es_formulario_anexo,
+    };
+
+    if (!hasPendingRevision(page, UMBRAL_BAJA_CALIDAD_NORMA)) continue;
+
+    const normaId = String(p.norma_id ?? p.digemid_normas?.id ?? "");
+    if (!normaId) continue;
+
+    let current = porNorma.get(normaId);
+    if (!current) {
+      current = {
+        documentKey: p.digemid_normas?.document_key ?? "?",
+        titulo: p.digemid_normas?.titulo ?? "",
+        pages: [],
+      };
+      porNorma.set(normaId, current);
+    }
+
+    current.pages.push(page);
+  }
+
+  if (!porNorma.size) {
+    return await sendMessage(
+      chatId,
+      "✅ <b>Revisión documental al día.</b>\n\nNo hay páginas detectadas como pendientes de texto, tablas, fórmulas, gráficos o anexos.",
+    );
+  }
+
+  const lineas = [
+    "📚 <b>Revisión documental</b>",
+    "",
+    "Toca una norma. El bot te dirá exactamente qué páginas necesitan revisión y por qué.",
+    "",
+    `Normas pendientes: <b>${porNorma.size}</b>`,
+  ];
+
+  const botones = [...porNorma.entries()].slice(0, 30).map(([normaId, info]) => {
+    const resumen = summarizeRevisionPages(info.pages, UMBRAL_BAJA_CALIDAD_NORMA);
+    const totalRazones = Object.values(resumen).reduce((a, b) => a + b, 0);
+    return [{
+      text: `${info.documentKey} — ${totalRazones} pendiente(s)`,
+      callback_data: `rev:n:${normaId}`,
+    }];
+  });
+
+  return await sendMessage(chatId, lineas.join("\n"), { inline_keyboard: botones });
+}
+
+function instruccionRevisionPorMotivo(reason: RevisionReason): string {
+  if (reason === "tabla") {
+    return "Reconstruye fielmente encabezados, filas, columnas, celdas y notas visibles. No completes valores ausentes ni deduzcas datos.";
+  }
+  if (reason === "formula") {
+    return "Conserva exactamente símbolos, operadores, agrupaciones, fracciones, subíndices y superíndices. No simplifiques ni interpretes la fórmula.";
+  }
+  if (reason === "grafico") {
+    return "Transcribe títulos, ejes, rótulos, leyendas, valores y relaciones visibles. No inventes ni deduzcas información que no aparezca en el gráfico.";
+  }
+  if (reason === "anexo") {
+    return "Conserva títulos, campos, casillas, instrucciones, firmas, fechas y estructura visible del anexo o formulario.";
+  }
+  return "Corrige únicamente la transcripción comparando con el PDF. No resumas, no interpretes y no agregues contenido.";
+}
+
+async function enviarPaqueteRevisionPagina(
+  chatId: string,
+  normaId: string,
+  reason: RevisionReason,
+  pageNumber: number,
+) {
+  const resultado = await getRevisionNormaById(normaId);
+  if (!resultado) return await sendMessage(chatId, "⚠️ No encontré esa norma.");
+
+  const { norma, paginas } = resultado;
+  const candidatas = filterRevisionPages(
+    paginas,
+    reason,
+    UMBRAL_BAJA_CALIDAD_NORMA,
+  );
+  const pagina = candidatas.find((p: any) => Number(p.page_number) === pageNumber);
+
+  if (!pagina) {
+    return await sendMessage(
+      chatId,
+      `✅ La página ${pageNumber} ya no está pendiente por <b>${escapeHtml(REVISION_LABELS[reason])}</b>.`,
+      { inline_keyboard: [[{ text: "⬅️ Volver a la norma", callback_data: `rev:n:${normaId}` }]] },
+    );
+  }
+
+  if (!norma.file_storage_path && !norma.pdf_url) {
+    return await sendMessage(
+      chatId,
+      `⚠️ <b>${escapeHtml(norma.document_key)}</b> no tiene PDF archivado ni URL de respaldo. No iniciaré la revisión sin el documento.`,
+    );
+  }
+
+  const revisionId = buildRevisionId(norma.document_key, pageNumber, reason);
+
+  try {
+    const pdfOriginal = await descargarPdfRevisionNorma(norma);
+    await enviarDocumentoBytes(
+      chatId,
+      pdfOriginal,
+      `${norma.document_key}__oficial.pdf`,
+      "application/pdf",
+      `📄 PDF oficial completo — ${norma.document_key}\nRevisar únicamente página: ${pageNumber}\nREVISION_ID: ${revisionId}`,
+    );
+  } catch (error) {
+    console.error("REVISION_ORIGINAL_PDF_ERROR:", error);
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude obtener el PDF fuente. No iniciaré la revisión sin el documento original archivado.",
+    );
+  }
+
+  const tipoRevision: ManualReviewKind = reason === "tabla" ? "tabla" : "contenido";
+  const plantilla = construirPlantillaTxtRevision(
+    norma.document_key,
+    [pagina],
+    tipoRevision,
+    reason,
+    revisionId,
+  );
+
+  await enviarDocumentoTexto(
+    chatId,
+    plantilla,
+    `revision_${reason}_${norma.document_key}_p${pageNumber}.txt`,
+    "text/plain",
+    `✏️ ${REVISION_LABELS[reason]} — página ${pageNumber} — ${revisionId}`,
+  );
+
+  return await sendMessage(
+    chatId,
+    `${REVISION_REASON_EMOJI[reason]} <b>Paquete de revisión</b>\n\n` +
+      `Norma: <b>${escapeHtml(norma.document_key)}</b>\n` +
+      `Página: <b>${pageNumber}</b>\n` +
+      `Tipo: <b>${escapeHtml(REVISION_LABELS[reason])}</b>\n` +
+      `ID: <code>${escapeHtml(revisionId)}</code>\n\n` +
+      `📌 <b>En ChatGPT:</b>\n${escapeHtml(instruccionRevisionPorMotivo(reason))}\n\n` +
+      "Sube el PDF y el TXT juntos. Devuelve únicamente el TXT corregido y reenvíalo a este bot. El nombre del archivo puede cambiar: RegAlert lo identifica por REVISION_ID.",
+    {
+      inline_keyboard: [[
+        { text: "⬅️ Volver a pendientes", callback_data: `rev:n:${normaId}` },
+      ]],
+    },
+  );
+}
+
+async function enviarRevisionPorMotivo(
+  chatId: string,
+  normaId: string,
+  reason: RevisionReason,
+) {
+  const resultado = await getRevisionNormaById(normaId);
+  if (!resultado) return await sendMessage(chatId, "⚠️ No encontré esa norma.");
+
+  const { norma, paginas } = resultado;
+  const seleccionadas = filterRevisionPages(
+    paginas,
+    reason,
+    UMBRAL_BAJA_CALIDAD_NORMA,
+  );
+
+  if (!seleccionadas.length) {
+    return await sendMessage(
+      chatId,
+      `✅ Ya no hay páginas pendientes por <b>${escapeHtml(REVISION_LABELS[reason])}</b> en ${escapeHtml(norma.document_key)}.`,
+    );
+  }
+
+  if (seleccionadas.length === 1) {
+    return await enviarPaqueteRevisionPagina(
+      chatId,
+      normaId,
+      reason,
+      Number(seleccionadas[0].page_number),
+    );
+  }
+
+  const botones = seleccionadas.slice(0, 30).map((p: any) => [{
+    text: `${REVISION_REASON_EMOJI[reason]} Página ${p.page_number}`,
+    callback_data: `rev:p:${reason}:${normaId}:${p.page_number}`,
+  }]);
+  botones.push([{ text: "⬅️ Volver a la norma", callback_data: `rev:n:${normaId}` }]);
+
+  return await sendMessage(
+    chatId,
+    `${REVISION_REASON_EMOJI[reason]} <b>${escapeHtml(REVISION_LABELS[reason])}</b> — ${escapeHtml(norma.document_key)}\n\n` +
+      "Selecciona una página. Cada revisión se trabaja por separado para reducir errores.",
+    { inline_keyboard: botones },
+  );
 }
 
 /** Parte una fila Markdown "| a | b |" en sus celdas, sin partir por un
@@ -1106,21 +1548,31 @@ function construirReporteHtmlRevision(norma: any, paginas: any[]): string {
 </html>`;
 }
 
-function construirPlantillaTxtRevision(documentKey: string, paginas: any[]): string {
+function construirPlantillaTxtRevision(
+  documentKey: string,
+  paginas: any[],
+  tipoRevision: ManualReviewKind,
+  motivoRevision?: RevisionReason,
+  revisionId?: string,
+): string {
   const encabezado = [
+    revisionId ? `# REVISION_ID: ${revisionId}` : null,
     `# NORMA: ${documentKey}`,
+    `# TIPO_REVISION: ${tipoRevision}`,
+    motivoRevision ? `# MOTIVO_REVISION: ${motivoRevision}` : null,
     "# Instrucciones: corrige el texto de cada pagina comparando con el PDF adjunto.",
     "# No modifiques ni borres las lineas que empiezan con \"### PAGINA\".",
     "# Las tablas se muestran como \"Etiqueta: valor\" por fila (no como columnas con |).",
     "# Edita solo lo que va despues de los \":\" -- no cambies las etiquetas ni las lineas \"=====\".",
     "# Cuando termines, reenvia este mismo archivo (como documento, no como texto) a este chat.",
     "",
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 
   const bloques = paginas.map((p) => {
     const motivo = [
       `calidad actual: ${p.quality_score}`,
       `metodo: ${p.extraction_method ?? "?"}`,
+      p.source_asset_id != null ? `source_asset_id: ${p.source_asset_id}` : null,
       p.ocr_confidence != null ? `confianza ocr: ${p.ocr_confidence}` : null,
       p.posible_formula ? "posible formula/notacion tecnica" : null,
     ].filter(Boolean).join(", ");
@@ -1166,7 +1618,7 @@ async function enviarRevisionNorma(chatId: string, documentKey: string) {
       });
     }
 
-    const plantilla = construirPlantillaTxtRevision(documentKey, paginas);
+    const plantilla = construirPlantillaTxtRevision(documentKey, paginas, "contenido");
     await enviarDocumentoTexto(
       chatId,
       plantilla,
@@ -1219,7 +1671,7 @@ async function enviarRevisionTablas(chatId: string, documentKey: string) {
       });
     }
 
-    const plantilla = construirPlantillaTxtRevision(documentKey, paginas);
+    const plantilla = construirPlantillaTxtRevision(documentKey, paginas, "tabla");
     await enviarDocumentoTexto(
       chatId,
       plantilla,
@@ -1275,7 +1727,7 @@ async function enviarRevisionCompleta(chatId: string, documentKey: string) {
       });
     }
 
-    const plantilla = construirPlantillaTxtRevision(documentKey, paginas);
+    const plantilla = construirPlantillaTxtRevision(documentKey, paginas, "contenido_completo");
     await enviarDocumentoTexto(
       chatId,
       plantilla,
@@ -1291,16 +1743,30 @@ async function enviarRevisionCompleta(chatId: string, documentKey: string) {
   }
 }
 
-/** Parsea la plantilla .txt devuelta por un admin y aplica la correccion. */
+/** Parsea la plantilla .txt devuelta por un admin, valida su estructura,
+ * aplica la correccion y vuelve a evaluar las paginas revisadas. */
 async function aplicarRevisionManualNorma(
   contenido: string,
-): Promise<{ ok: boolean; mensaje: string; documentKey?: string; paginasActualizadas?: number }> {
+  reviewerChatId: string,
+): Promise<{
+  ok: boolean;
+  mensaje: string;
+  documentKey?: string;
+  paginasActualizadas?: number;
+  paginasRevisadas?: number[];
+  pendientes?: string[];
+  normaId?: string;
+  nextRevision?: { reason: RevisionReason; pageNumber: number };
+}> {
   const matchNorma = contenido.match(/^#\s*NORMA:\s*(.+)$/m);
   if (!matchNorma) {
-    return { ok: false, mensaje: "No encontré la línea \"# NORMA: ...\" en el archivo. Usa la plantilla generada por /normarevisar sin borrar esa línea." };
+    return { ok: false, mensaje: "No encontré la línea \"# NORMA: ...\". Usa la plantilla original sin borrar sus encabezados." };
   }
 
   const documentKey = matchNorma[1].trim();
+  const tipoRevision = parseManualReviewKind(contenido);
+  const motivoRevision = parseManualReviewReason(contenido);
+  const revisionId = parseRevisionId(contenido);
 
   const { data: norma } = await supabase
     .from("digemid_normas")
@@ -1312,50 +1778,137 @@ async function aplicarRevisionManualNorma(
     return { ok: false, mensaje: `No encontré ninguna norma con document_key "${documentKey}".` };
   }
 
-  // Cada bloque empieza con "### PAGINA <n> (...)"; se parte por ese
-  // marcador y se descarta lo anterior al primero (el encabezado con
-  // instrucciones, que no es contenido de ninguna pagina).
   const partes = contenido.split(/^### PAGINA /m).slice(1);
-
   if (!partes.length) {
     return { ok: false, mensaje: "No encontré ningún bloque \"### PAGINA N (...)\" en el archivo." };
   }
 
   let actualizadas = 0;
-  const ahora = new Date().toISOString();
+  const revisadas: number[] = [];
+  const paginaIds: string[] = [];
+  const observaciones: string[] = [];
 
   for (const parte of partes) {
-    const match = parte.match(/^(\d+)\s*\([^)]*\)\s*\n([\s\S]*)$/);
+    const match = parte.match(/^(\d+)\s*\(([^)]*)\)\s*\n([\s\S]*)$/);
     if (!match) continue;
 
     const pageNumber = parseInt(match[1], 10);
-    const textoCorregido = reconstruirTablasDesdeTextoEditable(match[2].trim().normalize("NFC"));
+    if (revisionId && motivoRevision) {
+      const expectedRevisionId = buildRevisionId(documentKey, pageNumber, motivoRevision);
+      if (revisionId !== expectedRevisionId) {
+        observaciones.push(`pág. ${pageNumber}: REVISION_ID no coincide con norma/página/tipo esperado`);
+        continue;
+      }
+    }
+    const descriptor = match[2];
+    const sourceAssetId = parseSourceAssetId(descriptor);
+    const textoCorregido = reconstruirTablasDesdeTextoEditable(match[3].trim().normalize("NFC"));
+    if (!textoCorregido) {
+      observaciones.push(`pág. ${pageNumber}: texto vacío`);
+      continue;
+    }
 
-    if (!textoCorregido) continue;
-
-    const { error } = await supabase
+    let pageQuery = supabase
       .from("digemid_norma_paginas")
-      .update({
-        text_raw: textoCorregido,
-        text_normalized: textoCorregido,
-        quality_score: 1,
-        extraction_method: "revision_manual",
-        revisado_manual: true,
-        revisado_en: ahora,
-        // Cualquier pagina que un admin reenvia via este flujo ya fue
-        // comparada contra el PDF (venga de /normarevisar o /tablarevisar),
-        // asi que tambien sale de la cola de tablas pendientes si aplicaba.
-        tabla_verificada: true,
-        tabla_verificada_en: ahora,
-        updated_at: ahora,
-      })
+      .select("id, source_asset_id, text_raw, text_normalized")
       .eq("norma_id", norma.id)
       .eq("page_number", pageNumber);
 
-    if (!error) actualizadas += 1;
+    if (sourceAssetId != null) pageQuery = pageQuery.eq("source_asset_id", sourceAssetId);
+
+    const { data: candidatas, error: pageError } = await pageQuery;
+    if (pageError || !candidatas || candidatas.length !== 1) {
+      observaciones.push(`pág. ${pageNumber}: no pude identificar una única página fuente`);
+      continue;
+    }
+
+    const pagina = candidatas[0];
+    const textoAnterior = pagina.text_normalized ?? pagina.text_raw ?? "";
+    const issues = validateReviewedText(motivoRevision, textoAnterior, textoCorregido);
+    if (issues.length) {
+      observaciones.push(`pág. ${pageNumber}: ${issues.join("; ")}`);
+      continue;
+    }
+
+    const { error: applyError } = await supabase.rpc("apply_digemid_norma_revision", {
+      p_pagina_id: pagina.id,
+      p_texto_revisado: textoCorregido,
+      p_tipo_revision: tipoRevision,
+      p_revisor_id: reviewerChatId,
+      p_metadata: {
+        document_key: documentKey,
+        template_source_asset_id: sourceAssetId,
+        motivo_revision: motivoRevision,
+        revision_id: revisionId,
+      },
+    });
+
+    if (applyError) {
+      observaciones.push(`pág. ${pageNumber}: error al guardar la revisión`);
+      continue;
+    }
+
+    actualizadas += 1;
+    revisadas.push(pageNumber);
+    paginaIds.push(pagina.id);
   }
 
-  return { ok: true, mensaje: "ok", documentKey, paginasActualizadas: actualizadas };
+  if (!actualizadas) {
+    return {
+      ok: false,
+      mensaje: observaciones.length
+        ? `La revisión sigue observada: ${observaciones.join(" | ")}`
+        : "No se pudo aplicar ninguna página revisada.",
+      documentKey,
+      paginasActualizadas: 0,
+      paginasRevisadas: revisadas,
+    };
+  }
+
+  const pendientes: string[] = [];
+  if (paginaIds.length) {
+    const { data: estados } = await supabase
+      .from("digemid_norma_paginas")
+      .select("page_number, quality_score, revisado_manual, has_tables, tabla_verificada, posible_formula, posible_grafico, es_formulario_anexo")
+      .in("id", paginaIds);
+
+    for (const p of estados ?? []) {
+      const razones = revisionReasons(p as RevisionPage, UMBRAL_BAJA_CALIDAD_NORMA);
+      if (razones.length) {
+        pendientes.push(
+          `pág. ${p.page_number}: ${razones.map((r) => REVISION_LABELS[r]).join(", ")}`,
+        );
+      }
+    }
+  }
+
+  pendientes.push(...observaciones);
+
+  let nextRevision: { reason: RevisionReason; pageNumber: number } | undefined;
+  const { data: paginasNorma } = await supabase
+    .from("digemid_norma_paginas")
+    .select("page_number, quality_score, revisado_manual, has_tables, tabla_verificada, posible_formula, posible_grafico, es_formulario_anexo")
+    .eq("norma_id", norma.id)
+    .order("page_number");
+
+  for (const p of (paginasNorma ?? []) as RevisionPage[]) {
+    const reasons = revisionReasons(p, UMBRAL_BAJA_CALIDAD_NORMA);
+    if (reasons.length) {
+      nextRevision = { reason: reasons[0], pageNumber: Number(p.page_number) };
+      break;
+    }
+  }
+
+  return {
+    ok: true,
+    mensaje: "ok",
+    documentKey,
+    paginasActualizadas: actualizadas,
+    paginasRevisadas: revisadas,
+    pendientes,
+    normaId: norma.id,
+    nextRevision,
+  };
 }
 
 const NORMATIVA_STORAGE_BUCKET = "digemid-documentos";
@@ -2567,6 +3120,9 @@ function helpText(esAdmin = false) {
     "<b>/detalle 50-2026</b>",
     "Consulta una alerta por número o código.",
     "",
+    "<b>/norma RM-1753-2002</b>",
+    "Muestra la ficha de una norma y su estado documental.",
+    "",
     "📌 <b>Opciones del menú</b>",
     "",
     "<b>🆕 Últimas 5</b>",
@@ -2646,8 +3202,14 @@ function helpText(esAdmin = false) {
     "<b>/saldodeepseek</b>",
     "Consulta al instante el saldo de la API de DeepSeek y proyecta días restantes.",
     "",
+    "<b>/revision</b>",
+    "Abre la bandeja guiada: norma → tipo de observación → página → paquete PDF + TXT.",
+    "",
+    "<b>/guia</b>",
+    "Muestra el flujo corto de revisión y abre la wiki completa.",
+    "",
     "<b>/normasrevisar</b>",
-    "Lista las normas con páginas de baja confiabilidad pendientes de revisión.",
+    "Comando técnico legado para listar páginas de baja confiabilidad.",
     "",
     "<b>/normassinpdf</b>",
     "Lista las normas sin PDF confirmado, con botón para subirlo a mano una por una.",
@@ -3099,7 +3661,29 @@ function formatNormativaList(title: string, rows: any[]) {
   return lines.join("\n");
 }
 
-async function searchConsultaChunks(query: string, limit = 4) {
+async function searchConsultaChunks(
+  query: string,
+  _intent?: ConsultaIntent,
+  originalQuestion = query,
+  limit = 4,
+) {
+  const plan = buildThematicRetrievalPlan(originalQuestion, query);
+  if (plan) {
+    const results = await Promise.all(plan.queries.map(async (thematicQuery) => {
+      const { data, error } = await supabase.rpc("buscar_paginas_texto", {
+        query_texto: thematicQuery,
+        limite: plan.candidateLimit,
+      });
+      if (error) throw error;
+      return data ?? [];
+    }));
+    const selected = rankThematicEvidence(
+      plan.theme,
+      results.flat(),
+      Math.min(limit, plan.evidenceLimit),
+    );
+    return await hydrateConsultaChunks(supabase, selected);
+  }
   // buscar_paginas_texto filtra palabras vacias y ordena por relevancia -
   // websearch_to_tsquery exige que aparezcan todas las palabras, lo cual
   // falla con preguntas en lenguaje natural (ej. "que paso con...").
@@ -3110,7 +3694,7 @@ async function searchConsultaChunks(query: string, limit = 4) {
 
   if (error) throw error;
 
-  return data ?? [];
+  return await hydrateConsultaChunks(supabase, data ?? []);
 }
 
 // /consulta busca por relevancia de texto (buscar_paginas_texto), no por
@@ -3180,22 +3764,6 @@ function esConsultaDeConteoAlertas(pregunta: string): boolean {
   return preguntaCuantas && mencionaAlertas && ambitoTemporalAlertas(pregunta) !== null;
 }
 
-// Mismo problema que esConsultaDeUltimasAlertas, pero para leyes, decretos,
-// resoluciones y normativa en general: "cual es la ultima norma que subio
-// DIGEMID" tampoco lo responde una busqueda de texto (no es un dato escrito
-// en ningun documento), asi que se intercepta aqui y se resuelve con
-// getLatestNormativa(), igual que /normas.
-function esConsultaDeUltimaNormativa(pregunta: string): boolean {
-  const texto = normalizarTexto(pregunta);
-
-  const mencionaNormativa = /\b(norma|normativa|ley|decreto|resolucion)\b/.test(texto);
-  const pideRecencia = /\b(ultima|ultimas|ultimo|ultimos|reciente|recientes|nueva|nuevas|nuevo|nuevos)\b/.test(
-    texto,
-  );
-
-  return mencionaNormativa && pideRecencia;
-}
-
 const UMBRAL_CONTEXTO_BAJA_CALIDAD = 0.5;
 const UMBRAL_CONTEXTO_MEDIA_CALIDAD = 0.85;
 
@@ -3229,6 +3797,13 @@ function advertenciasDelBloque(chunk: any): string[] {
 
   if (chunk.revisado_manual) return advertencias;
 
+  if (
+    chunk.ocr_used === true ||
+    String(chunk.extraction_method ?? "").toLowerCase().includes("ocr")
+  ) {
+    advertencias.push("transcripcion obtenida por OCR, no verificada por un humano");
+  }
+
   if (chunk.quality_score != null && chunk.quality_score < UMBRAL_CONTEXTO_BAJA_CALIDAD) {
     advertencias.push(
       "transcripcion de BAJA confiabilidad (posible error de OCR/lectura), no verificada por un humano",
@@ -3255,9 +3830,14 @@ function advertenciasDelBloque(chunk: any): string[] {
 function buildConsultaContext(chunks: any[]) {
   return chunks
     .map((chunk) => {
-      const bloque = [
-        `[Documento ${chunk.document_key} - ${chunk.title} - ${chunk.published_date} - pagina ${chunk.page_number}]`,
-      ];
+      const thematicMetadata = formatEvidenceChronology(chunk);
+      const headerParts = ["Documento " + chunk.document_key, chunk.title];
+      if (!thematicMetadata) {
+        headerParts.push(chunk.published_date ?? "sin fecha");
+      }
+      headerParts.push(`pagina ${chunk.page_number}`);
+      const bloque = [`[${headerParts.join(" - ")}]`];
+      if (thematicMetadata) bloque.push(thematicMetadata);
 
       const advertencias = advertenciasDelBloque(chunk);
       if (advertencias.length) {
@@ -3354,6 +3934,8 @@ function arrayBufferABase64(buffer: ArrayBuffer): string {
  * (nunca lanza) si el PDF no esta disponible, es muy grande, o la llamada
  * falla — es un complemento opcional a la respuesta de texto, no un
  * requisito. */
+// C-01: conservada, pero /consulta no la invoca. El PDF completo no permite
+// garantizar que el modelo reciba únicamente las páginas admitidas por safety.
 async function intentarVerificacionVisual(norma: any, question: string): Promise<string | null> {
   const pdfUrl = norma.pdf_url || norma.source_url;
   if (!pdfUrl || !GEMINI_API_KEY) return null;
@@ -3481,27 +4063,46 @@ async function getNivelUsuario(chatId: string): Promise<string> {
 type EstadoAcceso = {
   legado: boolean;
   pruebaEstado: string | null;
+  pruebaVigente: boolean; // prueba activa y dentro de sus PRUEBA_IA_DIAS
   nivelPagado: string | null; // nivel real si tiene una suscripcion pagada activa
 };
 
 async function getEstadoAcceso(chatId: string): Promise<EstadoAcceso> {
   const { data: usuario } = await supabase
     .from("digemid_bot_usuarios")
-    .select("plan_gratis_legado, prueba_estado")
+    .select("plan_gratis_legado, prueba_estado, prueba_inicio")
     .eq("telegram_chat_id", chatId)
     .maybeSingle();
 
   const nivel = await getNivelUsuario(chatId);
 
+  // El vencimiento por tiempo se verifica aqui mismo, sin esperar al proceso
+  // diario que cierra las pruebas, para que el dia 6 ya no haya consultas.
+  const inicioPrueba = usuario?.prueba_inicio ? Date.parse(usuario.prueba_inicio) : NaN;
+  const dentroDePlazo = Number.isNaN(inicioPrueba) ||
+    Date.now() - inicioPrueba < PRUEBA_IA_DIAS * 24 * 60 * 60 * 1000;
+
   return {
     legado: usuario?.plan_gratis_legado ?? false,
     pruebaEstado: usuario?.prueba_estado ?? null,
+    pruebaVigente: usuario?.prueba_estado === "activa" && dentroDePlazo,
     nivelPagado: nivel !== "gratis" ? nivel : null,
   };
 }
 
 function tieneAccesoActivo(estado: EstadoAcceso): boolean {
-  return estado.legado || estado.pruebaEstado === "activa" || Boolean(estado.nivelPagado);
+  return estado.legado || estado.pruebaVigente || Boolean(estado.nivelPagado);
+}
+
+/** Cupo diario de consultas con IA segun como tiene acceso la persona:
+ * plan pagado = el de su nivel; plan gratis heredado (casos manuales) = el
+ * cupo "gratis" de siempre; prueba nueva = PRUEBA_IA_CONSULTAS_DIA. */
+function limiteDiarioUsuario(chatId: string, estado: EstadoAcceso): number | null {
+  if (estado.nivelPagado) {
+    return NIVEL_LIMITES_DIARIOS[estado.nivelPagado] ?? NIVEL_LIMITES_DIARIOS.gratis;
+  }
+  if (estado.legado || isAdmin(chatId)) return NIVEL_LIMITES_DIARIOS.gratis;
+  return PRUEBA_IA_CONSULTAS_DIA;
 }
 
 async function consultaIaLabel(chatId: string): Promise<string> {
@@ -3511,8 +4112,7 @@ async function consultaIaLabel(chatId: string): Promise<string> {
     return "🤖 Consulta IA (activar prueba)";
   }
 
-  const nivel = estado.nivelPagado ?? "gratis";
-  const limite = NIVEL_LIMITES_DIARIOS[nivel] ?? NIVEL_LIMITES_DIARIOS.gratis;
+  const limite = limiteDiarioUsuario(chatId, estado);
 
   if (limite === null) {
     return "🤖 Consulta IA (sin límite)";
@@ -3722,7 +4322,7 @@ function formatDirectorio(
     lines.push("Nadie por ahora.");
   } else {
     for (const persona of enPruebaActiva) {
-      lines.push(`• <b>${escapeHtml(nombreDirectorio(persona))}</b> — ${persona.prueba_alertas_enviadas ?? 0}/3 alertas usadas`);
+      lines.push(`• <b>${escapeHtml(nombreDirectorio(persona))}</b> — prueba de IA activa`);
     }
   }
   lines.push("");
@@ -3997,6 +4597,8 @@ const PROMPT_REFORMULACION_CONSULTA =
  * proveedor configurado), se sigue con la pregunta original: es una ayuda,
  * no un requisito. No reutiliza callDeepseek/callGemini porque esas usan
  * CONSULTA_SYSTEM_PROMPT fijo; esta llamada necesita su propio prompt. */
+// C-01: conservada, pero /consulta busca la pregunta original para no invocar
+// un modelo antes de recuperar y evaluar su evidencia documental.
 async function reformularConsultaParaBusqueda(question: string): Promise<string> {
   try {
     if (DEEPSEEK_API_KEY) {
@@ -4049,48 +4651,6 @@ async function reformularConsultaParaBusqueda(question: string): Promise<string>
   return question;
 }
 
-/** Prefijos de tipo de norma reconocidos en el texto libre de una pregunta,
- * hacia el mismo formato de document_key que usa digemid_normas ("RM-727-2025").
- * Las claves de mas de una palabra deben probarse antes que sus abreviaturas
- * (extraerReferenciaNormativa las ordena por longitud) para que "resolucion
- * ministerial" no quede capturado a medias por una entrada mas corta. */
-const PREFIJOS_NORMA: Record<string, string> = {
-  "ley": "LEY",
-  "decreto supremo": "DS",
-  "decreto legislativo": "DL",
-  "decreto de urgencia": "DU",
-  "resolucion ministerial": "RM",
-  "resolucion directoral": "RD",
-  "resolucion suprema": "RS",
-  "ds": "DS",
-  "dl": "DL",
-  "du": "DU",
-  "rm": "RM",
-  "rd": "RD",
-  "rs": "RS",
-};
-
-/** Detecta que el usuario esta preguntando por UNA norma puntual, citada por
- * su tipo + numero + año ("Resolución Ministerial 727-2025/MINSA", "DS
- * 020-2024"). Para estas preguntas buscar por texto libre es poco confiable
- * (puede traer una norma distinta que "suena" parecida); es mejor ir directo
- * al documento por su identificador exacto. */
-function extraerReferenciaNormativa(pregunta: string): { documentKey: string } | null {
-  const texto = normalizarTexto(pregunta);
-  const claves = Object.keys(PREFIJOS_NORMA).sort((a, b) => b.length - a.length);
-
-  for (const clave of claves) {
-    const escapado = clave.replace(/ /g, "\\s+");
-    const regex = new RegExp(`\\b${escapado}\\b\\s*(?:n[°ºo.]?\\s*)?(\\d{1,4})[\\s\\-/]+(\\d{4})\\b`);
-    const match = texto.match(regex);
-    if (match) {
-      return { documentKey: `${PREFIJOS_NORMA[clave]}-${match[1]}-${match[2]}` };
-    }
-  }
-
-  return null;
-}
-
 /** Tope de paginas que se envian al modelo para UNA norma puntual: evita que
  * una ley larga dispare un costo/latencia absurdos en una sola consulta. */
 const MAX_PAGINAS_NORMA_PUNTUAL = 25;
@@ -4100,7 +4660,7 @@ const MAX_PAGINAS_NORMA_PUNTUAL = 25;
  * (digemid_norma_relaciones, en ambos sentidos) para que el modelo pueda
  * responder tambien "que mas debo tener en cuenta" y no solo "que dice este
  * articulo". */
-async function getNormaConContenido(documentKey: string) {
+async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent) {
   const { data: norma, error: errorNorma } = await supabase
     .from("digemid_normas")
     .select("id, document_key, titulo, fecha_publicacion, source_url, pdf_url, estado_vigencia")
@@ -4110,25 +4670,93 @@ async function getNormaConContenido(documentKey: string) {
   if (errorNorma) throw errorNorma;
   if (!norma) return null;
 
-  const { data: paginas, error: errorPaginas } = await supabase
-    .from("digemid_norma_paginas")
-    .select("page_number, text_normalized, text_raw, quality_score, revisado_manual, has_tables, posible_formula")
-    .eq("norma_id", norma.id)
-    .order("page_number")
-    .limit(MAX_PAGINAS_NORMA_PUNTUAL);
+  const pageColumns = "page_number, source_asset_id, text_normalized, text_raw, quality_score, revisado_manual, has_tables, posible_formula, tabla_verificada, extraction_method, ocr_used, metadata";
+  let paginas: any[] = [];
 
-  if (errorPaginas) throw errorPaginas;
+  if (intent?.intent === "article_lookup" && intent.article) {
+    // El valor viene de un modelo: solo se interpola un identificador simple.
+    const article = intent.article.toLowerCase().replace(/[^0-9a-z]/g, "").slice(0, 12);
+    if (article) {
+      // Los vecinos permiten traer una ventana para recuperación contextual;
+      // la decisión final se toma localmente y exige la secuencia N-1/N+1.
+      const headings = articleSearchIdentifiers(article).flatMap((identifier) => [
+        `%artículo ${identifier}%`,
+        `%articulo ${identifier}%`,
+        `%art1culo ${identifier}%`,
+        `%artlculo ${identifier}%`,
+      ]);
+      const { data: matches, error: matchError } = await supabase
+        .from("digemid_norma_paginas")
+        .select(pageColumns)
+        .eq("norma_id", norma.id)
+        .or(
+          headings.flatMap((heading) => [
+            `text_normalized.ilike.${heading}`,
+            `text_raw.ilike.${heading}`,
+          ]).join(","),
+        )
+        .order("page_number")
+        .limit(12);
 
-  const { data: relaciones, error: errorRelaciones } = await supabase
-    .from("digemid_norma_relaciones")
-    .select(
-      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key",
-    )
-    .or(`norma_origen_id.eq.${norma.id},norma_afectada_id.eq.${norma.id}`);
+      if (matchError) throw matchError;
 
-  if (errorRelaciones) throw errorRelaciones;
+      for (const match of matches ?? []) {
+        const windowLimit = MAX_ARTICLE_EVIDENCE_PAGES + 3;
+        let windowQuery = supabase
+          .from("digemid_norma_paginas")
+          .select(pageColumns)
+          .eq("norma_id", norma.id)
+          .gte("page_number", match.page_number)
+          .order("page_number")
+          .limit(windowLimit);
 
-  return { norma, paginas: paginas ?? [], relaciones: relaciones ?? [] };
+        if (match.source_asset_id != null) {
+          windowQuery = windowQuery.eq("source_asset_id", match.source_asset_id);
+        }
+        const { data, error } = await windowQuery;
+
+        if (error) throw error;
+        const selection = selectArticleEvidence(
+          data ?? [],
+          article,
+          MAX_ARTICLE_EVIDENCE_PAGES,
+          (data?.length ?? 0) === windowLimit,
+        );
+        if (selection.status === "found") {
+          paginas = selection.pages;
+          break;
+        }
+        // Si una coincidencia estructural válida supera el máximo, no probar
+        // otra repetición posterior del mismo encabezado y entregar solo la cola.
+        if (selection.status === "limit_exceeded") break;
+      }
+    }
+  } else {
+    const { data, error } = await supabase
+      .from("digemid_norma_paginas")
+      .select(pageColumns)
+      .eq("norma_id", norma.id)
+      .order("page_number")
+      .limit(MAX_PAGINAS_NORMA_PUNTUAL);
+
+    if (error) throw error;
+    paginas = data ?? [];
+  }
+
+  let relaciones: any[] = [];
+  if (intent?.intent !== "article_lookup") {
+    const { data, error } = await supabase
+      .from("digemid_norma_relaciones")
+      .select(
+        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key",
+      )
+      .or(`norma_origen_id.eq.${norma.id},norma_afectada_id.eq.${norma.id}`);
+
+    if (error) throw error;
+    relaciones = data ?? [];
+  }
+
+  return { norma, paginas, relaciones };
 }
 
 function paginaComoChunk(pagina: any, norma: any) {
@@ -4141,7 +4769,13 @@ function paginaComoChunk(pagina: any, norma: any) {
     detail_url: norma.pdf_url ?? norma.source_url ?? "",
     quality_score: pagina.quality_score,
     revisado_manual: pagina.revisado_manual,
+    extraction_method: pagina.extraction_method,
+    ocr_used: pagina.ocr_used,
+    source_asset_id: pagina.source_asset_id,
+    article_match_method: pagina.article_match_method,
     has_tables: pagina.has_tables,
+    tabla_verificada: pagina.tabla_verificada,
+    metadata: pagina.metadata,
     posible_formula: pagina.posible_formula,
     estado_vigencia: norma.estado_vigencia,
   };
@@ -4333,131 +4967,27 @@ ${BANNER_MARCA_HTML}
 </html>`;
 }
 
-/** Responde sobre UNA norma puntual citada por numero exacto, usando su
- * contenido real (no busqueda difusa) y sus relaciones conocidas. Devuelve
- * null si no se encontro esa norma exacta en digemid_normas: quien llama
- * decide si sigue con la busqueda de texto como respaldo. */
-async function responderNormaPuntual(
-  documentKey: string,
-  question: string,
-): Promise<
-  { answer: string; sources: { documentKey: string; url: string }[]; reportHtml?: string; reportFileName?: string }
-  | null
-> {
-  const resultado = await getNormaConContenido(documentKey);
-  if (!resultado) return null;
-
-  const { norma, paginas, relaciones } = resultado;
-
-  if (!paginas.length) {
-    return {
-      answer: `Encontré <b>${norma.document_key}</b> en la base, pero su contenido todavía no fue ` +
-        "extraído/revisado, así que no puedo interpretarla todavía. Verifica directamente con el PDF oficial.",
-      sources: [{ documentKey: norma.document_key, url: norma.pdf_url ?? norma.source_url ?? "" }],
-    };
-  }
-
-  const chunks = paginas.map((pagina: any) => paginaComoChunk(pagina, norma));
-  const context = buildConsultaContext(chunks);
-  const userContent = `Contexto:\n\n${context}${formatRelacionesComoContexto(relaciones, norma)}` +
-    `\n\nPregunta: ${question}`;
-  const sources = consultaSources(chunks);
-  const relacionesTexto = formatRelacionesParaUsuario(relaciones, norma);
-  const reportFileName = `reporte_${norma.document_key}.html`;
-
-  // Si preguntan puntualmente por una tabla/cuadro/grafico, el texto ya
-  // extraido (aplanado por OCR/pdfplumber) es justo el menos confiable para
-  // eso: se complementa con una lectura del PDF real via un modelo con
-  // vision. Es un extra opcional (nunca lanza, nunca bloquea la respuesta
-  // de texto normal si falla o no hay GEMINI_API_KEY configurada).
-  const verificacionVisual = preguntaPideVerificacionVisual(question)
-    ? await intentarVerificacionVisual(norma, question)
-    : null;
-  const bloqueVisual = verificacionVisual
-    ? `\n\n<b>🔎 Verificación visual del PDF (tabla/gráfico)</b>:\n${verificacionVisual}`
-    : "";
-
-  if (DEEPSEEK_API_KEY) {
-    try {
-      const interpretacion = await callDeepseek(userContent);
-      return {
-        answer: `${interpretacion}${bloqueVisual}${relacionesTexto}`,
-        sources,
-        reportHtml: construirReporteEspecialNorma(norma, paginas, relaciones, interpretacion),
-        reportFileName,
-      };
-    } catch (error) {
-      console.error("DeepSeek falló, probando respaldo Gemini:", error);
-    }
-  }
-
-  if (GEMINI_API_KEY) {
-    const interpretacion = await callGemini(userContent);
-    return {
-      answer: `${interpretacion}${bloqueVisual}${relacionesTexto}`,
-      sources,
-      reportHtml: construirReporteEspecialNorma(norma, paginas, relaciones, interpretacion),
-      reportFileName,
-    };
-  }
-
-  throw new Error("Falta configurar DEEPSEEK_API_KEY (principal) o GEMINI_API_KEY (respaldo)");
-}
-
-async function answerConsulta(
-  question: string,
-): Promise<
-  { answer: string; sources: { documentKey: string; url: string }[]; reportHtml?: string; reportFileName?: string }
-> {
-  // Si la pregunta cita una norma puntual por numero exacto ("Resolucion
-  // Ministerial 727-2025"), no se usa busqueda difusa: se va directo a esa
-  // norma en digemid_normas, con su contenido real y sus relaciones. La
-  // busqueda por relevancia puede devolver una norma distinta que "suena"
-  // parecida, que es justo lo que se quiere evitar aqui.
-  const referencia = extraerReferenciaNormativa(question);
-  if (referencia) {
-    const respuesta = await responderNormaPuntual(referencia.documentKey, question);
-    if (respuesta) return respuesta;
-    // No se encontro esa norma exacta: se cae al flujo normal de busqueda de
-    // texto como respaldo, en vez de fallar.
-  }
-
-  const consultaBusqueda = await reformularConsultaParaBusqueda(question);
-  const chunks = await searchConsultaChunks(consultaBusqueda);
-
-  if (!chunks.length) {
-    const suggestions = await suggestSimilarAlerts(consultaBusqueda);
-
-    if (!suggestions.length) {
-      return {
-        answer: "No encontré documentos relacionados con esa consulta en la base de datos.",
-        sources: [],
-      };
-    }
-
-    return {
-      answer: "No encontré una coincidencia exacta para tu pregunta. ¿Quizás te refieres a alguna de estas alertas?",
-      sources: suggestions.map((s) => ({ documentKey: s.document_key, url: s.detail_url })),
-    };
-  }
-
-  const context = buildConsultaContext(chunks);
-  const userContent = `Contexto:\n\n${context}\n\nPregunta: ${question}`;
-  const sources = consultaSources(chunks);
-
-  if (DEEPSEEK_API_KEY) {
-    try {
-      return { answer: await callDeepseek(userContent), sources };
-    } catch (error) {
-      console.error("DeepSeek falló, probando respaldo Gemini:", error);
-    }
-  }
-
-  if (GEMINI_API_KEY) {
-    return { answer: await callGemini(userContent), sources };
-  }
-
-  throw new Error("Falta configurar DEEPSEEK_API_KEY (principal) o GEMINI_API_KEY (respaldo)");
+/** Ambas rutas de /consulta comparten el gate antes de cualquier proveedor. */
+async function answerConsulta(question: string) {
+  return await answerConsultaRuntime(question, {
+    interpretIntent: (question) => interpretConsultaIntent(question, {
+      deepseekApiKey: DEEPSEEK_API_KEY,
+      geminiApiKey: GEMINI_API_KEY,
+      geminiModel: GEMINI_MODEL,
+    }),
+    searchChunks: searchConsultaChunks,
+    suggestSimilarAlerts,
+    resolverNormaPuntual: (question) => resolverNormaPuntual(supabase, question),
+    getNormaConContenido,
+    paginaComoChunk,
+    buildContext: buildConsultaContext,
+    sources: consultaSources,
+    formatRelacionesComoContexto,
+    formatRelacionesParaUsuario,
+    construirReporte: construirReporteEspecialNorma,
+    deepseek: DEEPSEEK_API_KEY ? callDeepseek : undefined,
+    gemini: GEMINI_API_KEY ? callGemini : undefined,
+  });
 }
 
 async function enviarMiPerfil(chatId: string): Promise<void> {
@@ -4488,11 +5018,11 @@ async function enviarMiPerfil(chatId: string): Promise<void> {
   if (suscripcion) {
     lines.push(`Plan activo: <b>${escapeHtml(NOMBRES_PLAN[suscripcion.nivel] ?? suscripcion.nivel)}</b> hasta ${escapeHtml(suscripcion.fecha_fin ?? "sin fecha")}.`);
   } else if (usuario.prueba_estado === "activa") {
-    lines.push(`Prueba gratuita activa: ${usuario.prueba_alertas_enviadas ?? 0}/3 alertas usadas.`);
+    lines.push(`Prueba de IA activa (${PRUEBA_IA_CONSULTAS_DIA} consultas al día durante ${PRUEBA_IA_DIAS} días). Tus alertas son gratis.`);
   } else if (usuario.prueba_estado === "finalizada") {
-    lines.push("Tu prueba gratuita ya terminó. Escribe /suscribirme para ver los planes.");
+    lines.push("Tu prueba de IA ya terminó. Tus alertas siguen llegando gratis. Escribe /suscribirme para ver los planes de IA.");
   } else {
-    lines.push("Todavía no tienes plan ni prueba gratuita activa. Escribe /suscribirme para empezar.");
+    lines.push(`Tus alertas de DIGEMID y la normativa nueva son gratis. Escribe /suscribirme para probar la IA: ${PRUEBA_IA_CONSULTAS_DIA} consultas al día durante ${PRUEBA_IA_DIAS} días.`);
   }
 
   return await sendMessage(chatId, lines.join("\n"));
@@ -4665,6 +5195,171 @@ async function getAlertDetail(alertNumber: string) {
   return data;
 }
 
+
+function extraerPdfPublicoNorma(raw: any): string | null {
+  const candidatos: unknown[] = [
+    raw?.source_pdf,
+    raw?.official_pdf_url,
+    raw?.pdf_url,
+  ];
+
+  const correcciones = raw?.metadata_corrections;
+  if (correcciones && typeof correcciones === "object") {
+    for (const value of Object.values(correcciones)) {
+      if (!value || typeof value !== "object") continue;
+      const item = value as Record<string, unknown>;
+      candidatos.push(item.source_pdf, item.official_pdf_url, item.pdf_url);
+    }
+  }
+
+  for (const candidato of candidatos) {
+    if (typeof candidato !== "string" || !/^https?:\/\//i.test(candidato)) continue;
+    // Las URLs firmadas de nuestro Storage caducan; no se usan como enlace
+    // permanente de la ficha /norma.
+    if (parseSupabaseStorageObjectUrl(candidato, SUPABASE_URL)) continue;
+    return candidato;
+  }
+
+  return null;
+}
+
+async function getNormaDetail(documentKey: string) {
+  const key = documentKey.trim().toUpperCase();
+
+  const { data: norma, error } = await supabase
+    .from("digemid_normas")
+    .select("id, document_key, titulo, tipo_norma, numero, anio, fecha_publicacion, fecha_promulgacion, entidad_emisora, fuente_oficial, source_url, pdf_url, drive_file_url, file_storage_path, process_status, estado_vigencia, raw")
+    .eq("document_key", key)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!norma) return null;
+
+  const [{ data: paginas, error: pageError }, { data: relaciones, error: relationError }] =
+    await Promise.all([
+      supabase
+        .from("digemid_norma_paginas")
+        .select("page_number, quality_score, revisado_manual, has_tables, tabla_verificada, posible_formula, posible_grafico, es_formulario_anexo")
+        .eq("norma_id", norma.id)
+        .order("page_number"),
+      supabase
+        .from("digemid_norma_relaciones")
+        .select("norma_origen_document_key, tipo_relacion, estado, effective_date")
+        .eq("norma_afectada_id", norma.id)
+        .eq("estado", "confirmada")
+        .eq("tipo_relacion", "deroga")
+        .order("resuelto_en", { ascending: false }),
+    ]);
+
+  if (pageError) throw pageError;
+  if (relationError) throw relationError;
+
+  const pages = (paginas ?? []) as RevisionPage[];
+  const pendingPages = pages.filter((p) =>
+    hasPendingRevision(p, UMBRAL_BAJA_CALIDAD_NORMA)
+  );
+  const summary = summarizeRevisionPages(
+    pendingPages,
+    UMBRAL_BAJA_CALIDAD_NORMA,
+  );
+
+  const derogadaPor = (relaciones ?? [])[0] ?? null;
+  const publicPdfUrl = norma.drive_file_url || extraerPdfPublicoNorma(norma.raw);
+
+  return {
+    norma,
+    totalPages: pages.length,
+    reviewedPages: pages.filter((p) => p.revisado_manual === true).length,
+    pendingPages: pendingPages.length,
+    summary,
+    derogadaPor,
+    publicPdfUrl,
+  };
+}
+
+function formatNormaDetail(detail: Awaited<ReturnType<typeof getNormaDetail>>): string {
+  if (!detail) return "";
+
+  const {
+    norma,
+    totalPages,
+    reviewedPages,
+    pendingPages,
+    summary,
+    derogadaPor,
+  } = detail;
+  const fecha = norma.fecha_publicacion ?? norma.fecha_promulgacion ?? "Sin fecha";
+  const vigencia = norma.estado_vigencia ?? "sin confirmar";
+
+  const lines = [
+    `📚 <b>${escapeHtml(norma.document_key)}</b>`,
+    escapeHtml(norma.titulo ?? "Sin título"),
+    "",
+    `📅 <b>Publicación:</b> ${escapeHtml(fecha)}`,
+    `🏛️ <b>Entidad:</b> ${escapeHtml(norma.entidad_emisora ?? "No registrada")}`,
+    `⚖️ <b>Vigencia:</b> ${escapeHtml(vigencia)}`,
+  ];
+
+  if (vigencia === "derogada" && derogadaPor?.norma_origen_document_key) {
+    lines.push(
+      `↳ Derogada por <b>${escapeHtml(derogadaPor.norma_origen_document_key)}</b>` +
+        (derogadaPor.effective_date ? ` — ${escapeHtml(derogadaPor.effective_date)}` : ""),
+    );
+  }
+
+  lines.push(
+    "",
+    "📋 <b>Documento</b>",
+    `• PDF: ${detail.publicPdfUrl ? "✅ disponible" : norma.file_storage_path ? "📦 archivado" : "⚠️ no disponible"}`,
+    `• Páginas: <b>${totalPages}</b>`,
+    `• Revisadas: <b>${reviewedPages}</b>`,
+    `• Pendientes: <b>${pendingPages}</b>`,
+  );
+
+  if (pendingPages > 0) {
+    if (summary.texto) lines.push(`  📝 Texto/OCR: ${summary.texto}`);
+    if (summary.tabla) lines.push(`  📊 Tablas: ${summary.tabla}`);
+    if (summary.formula) lines.push(`  🧮 Fórmulas: ${summary.formula}`);
+    if (summary.grafico) lines.push(`  🖼️ Gráficos: ${summary.grafico}`);
+    if (summary.anexo) lines.push(`  📑 Anexos/formularios: ${summary.anexo}`);
+  } else if (totalPages > 0) {
+    lines.push("  ✅ Sin observaciones automáticas pendientes.");
+  }
+
+  lines.push(
+    "",
+    `💬 <code>/consulta [pregunta] ${escapeHtml(norma.document_key)}</code>`,
+  );
+
+  return lines.join("\n");
+}
+
+function normaDetailButtons(
+  detail: NonNullable<Awaited<ReturnType<typeof getNormaDetail>>>,
+  esAdmin: boolean,
+) {
+  const rows: any[][] = [];
+  const { norma, pendingPages, publicPdfUrl } = detail;
+
+  if (publicPdfUrl) {
+    rows.push([{ text: "📄 Ver PDF", url: publicPdfUrl }]);
+  }
+
+  // Cuando existe una copia archivada en Drive, ese es el acceso operativo.
+  // La URL oficial histórica se conserva en metadata para trazabilidad, pero
+  // no se muestra como botón porque en normativa antigua puede estar rota.
+  if (!norma.drive_file_url && norma.source_url) {
+    rows.push([{ text: "🔗 Fuente oficial", url: norma.source_url }]);
+  }
+
+  if (esAdmin && pendingPages > 0) {
+    rows.push([{ text: "🧪 Revisar pendientes", callback_data: `rev:n:${norma.id}` }]);
+  }
+
+  rows.push([{ text: "⬅️ Volver al menú", callback_data: "menu:principal" }]);
+  return { inline_keyboard: rows };
+}
+
 async function handleCommand(
   chatId: string,
   userId: string | undefined,
@@ -4683,12 +5378,10 @@ async function handleCommand(
     return await handleCommand(chatId, userId, "/consulta", chatType, esUsuarioNuevo);
   }
 
-  const COMANDOS_CON_ACCESO_EXACTO = ["/ultimas", "/hoy", "/semana", "/mes", "/recientes"];
-  const requiereAcceso =
-    COMANDOS_CON_ACCESO_EXACTO.includes(trimmed) ||
-    trimmed.startsWith("/detalle") ||
-    trimmed.startsWith("/buscar") ||
-    trimmed.startsWith("/consulta");
+  // Ver alertas y normativa (/ultimas, /hoy, /buscar, /detalle...) es gratis
+  // para todos. Solo las consultas con IA, que le cuestan al servicio,
+  // requieren prueba activa o plan.
+  const requiereAcceso = trimmed.startsWith("/consulta");
 
   if (requiereAcceso && !isAdmin(chatId)) {
     const estado = await getEstadoAcceso(chatId);
@@ -4779,6 +5472,34 @@ async function handleCommand(
     return await sendMessage(chatId, helpText(isAdmin(chatId)), mainMenu());
   }
 
+  if (trimmed === "/guia") {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+
+    return await sendMessage(
+      chatId,
+      "📘 <b>Guía rápida RegAlert</b>\n\n" +
+        "<b>Revisión documental:</b>\n" +
+        "1. /revision\n" +
+        "2. Elige la norma.\n" +
+        "3. Elige Texto, Tabla, Fórmula, Gráfico o Anexo.\n" +
+        "4. Elige una página.\n" +
+        "5. Sube PDF + TXT a ChatGPT.\n" +
+        "6. Reenvía solo el TXT corregido al bot.\n" +
+        "7. Usa «➡️ Siguiente observación» hasta terminar.\n\n" +
+        "<b>Consulta:</b> /norma, /consulta, /normaestado\n" +
+        "<b>Alertas:</b> /ultimas, /hoy, /semana, /recientes, /mes, /buscar, /detalle\n\n" +
+        "La wiki completa explica cada comando y qué hacer con tablas, fórmulas, gráficos y anexos.",
+      {
+        inline_keyboard: [[{
+          text: "📖 Abrir wiki completa",
+          url: "https://github.com/edwinvqm38-commits/regalert-digemid/blob/main/docs/GUIA_COMANDOS_TELEGRAM.md",
+        }], [{ text: "🧪 Abrir revisión", callback_data: "rev:home" }]],
+      },
+    );
+  }
+
   if (trimmed === "/alertas") {
     await logConsulta({ chatId, userId, command: "/alertas", status: "ok" });
 
@@ -4823,6 +5544,43 @@ async function handleCommand(
       mainMenu(),
     );
     return;
+  }
+
+  if (trimmed === "/norma" || trimmed.startsWith("/norma ")) {
+    const documentKey = trimmed.replace(/^\/norma\b/i, "").trim();
+
+    if (!documentKey) {
+      return await sendMessage(
+        chatId,
+        "📚 Escribe el código de la norma.\n\nEjemplo:\n<code>/norma RM-1753-2002</code>",
+        mainMenu(),
+      );
+    }
+
+    const detail = await getNormaDetail(documentKey);
+
+    await logConsulta({
+      chatId,
+      userId,
+      command: "/norma",
+      queryText: documentKey,
+      resultCount: detail ? 1 : 0,
+      status: "ok",
+    });
+
+    if (!detail) {
+      return await sendMessage(
+        chatId,
+        `📭 No encontré la norma <b>${escapeHtml(documentKey)}</b>.`,
+        mainMenu(),
+      );
+    }
+
+    return await sendMessage(
+      chatId,
+      formatNormaDetail(detail),
+      normaDetailButtons(detail, isAdmin(chatId)),
+    );
   }
 
   if (trimmed === "/hoy") {
@@ -5225,6 +5983,13 @@ async function handleCommand(
     } catch (error) {
       return await sendMessage(chatId, `⚠️ Error al consultar el saldo de DeepSeek: ${escapeHtml(String(error))}`);
     }
+  }
+
+  if (trimmed === "/revision") {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+    return await enviarBandejaRevision(chatId);
   }
 
   if (trimmed === "/normasrevisar") {
@@ -5710,7 +6475,63 @@ async function handleCommand(
       );
     }
 
-    const question = trimmed.replace("/consulta", "").trim();
+    const questionOriginal = trimmed.replace("/consulta", "").trim();
+    let question = questionOriginal;
+    let encabezadoUltimaNorma = "";
+
+    // La IA interpreta la pregunta primero; si falla, siguen las reglas de siempre.
+    if (questionOriginal) {
+      const ruta = await routeConsultaConIA(questionOriginal, {
+        deepseekApiKey: DEEPSEEK_API_KEY,
+        geminiApiKey: GEMINI_API_KEY,
+        geminiModel: GEMINI_MODEL,
+      }).catch(() => null);
+
+      if (ruta?.route === "ambigua" && ruta.clarification) {
+        await logConsulta({
+          chatId,
+          userId,
+          command: "/consulta_aclaracion",
+          queryText: questionOriginal,
+          status: "aclaracion",
+        });
+        return await sendMessage(
+          chatId,
+          `🤔 ${escapeHtml(ruta.clarification)}\n\nEscríbelo de nuevo con /consulta (esta aclaración no cuenta como consulta).`,
+        );
+      }
+
+      if (ruta?.route === "ultima_norma") {
+        // La IA entendió "la última norma, y qué dice": se toma la más reciente
+        // registrada (de cualquier tipo) y se consulta SU contenido con IA.
+        const [ultima] = await getLatestNormativa(1);
+        if (ultima) {
+          const preguntaNorma = `De que trata la ${ultima.title}? Resume su contenido y los puntos principales.`;
+          const resolucion = await resolverNormaPuntual(supabase, preguntaNorma).catch(() => null);
+          if (resolucion?.status === "resolved") {
+            question = preguntaNorma;
+            encabezadoUltimaNorma = `📜 <b>Última norma registrada:</b> ${escapeHtml(ultima.title)}\n📅 ${escapeHtml(ultima.published_date_display ?? ultima.published_date ?? "sin fecha")}\n\n`;
+          } else {
+            await logConsulta({
+              chatId,
+              userId,
+              command: "/consulta_aclaracion",
+              queryText: questionOriginal,
+              resultCount: 1,
+              status: "ok_ultima_norma_sin_texto",
+            });
+            return await sendMessage(
+              chatId,
+              formatNormativaList("📜 <b>Última norma registrada</b>", [ultima]) +
+                "\n\n⏳ Aún no tengo su texto transcrito para resumirla con IA; puedes abrir el enlace oficial.",
+            );
+          }
+        }
+      }
+
+      const frase = ruta ? frasePorRuta(ruta) : null;
+      if (frase) question = frase;
+    }
 
     if (!question) {
       return await sendMessage(
@@ -5835,8 +6656,10 @@ async function handleCommand(
     }
 
     try {
-      const nivel = await getNivelUsuario(chatId);
-      const limiteUsuario = NIVEL_LIMITES_DIARIOS[nivel] ?? NIVEL_LIMITES_DIARIOS.gratis;
+      const estadoAccesoConsulta = await getEstadoAcceso(chatId);
+      const nivel = estadoAccesoConsulta.nivelPagado ??
+        (estadoAccesoConsulta.legado ? "gratis" : "prueba");
+      const limiteUsuario = limiteDiarioUsuario(chatId, estadoAccesoConsulta);
 
       const [consultasHoyUsuario, consultasHoyGlobal] = await Promise.all([
         limiteUsuario === null ? Promise.resolve(0) : contarConsultasHoy(chatId),
@@ -5869,7 +6692,7 @@ async function handleCommand(
 
         return await sendMessage(
           chatId,
-          `⚠️ Alcanzaste tu límite diario de <b>${limiteUsuario}</b> consultas (plan <b>${escapeHtml(nivel)}</b>).\n\nTus alertas automáticas siguen llegando igual. Si quieres más consultas con IA:\n\n${PLANES_TEXTO_CORTO}`,
+          `⚠️ Alcanzaste tu límite diario de <b>${limiteUsuario}</b> consultas (${nivel === "prueba" ? "prueba gratuita" : `plan <b>${escapeHtml(nivel)}</b>`}).\n\nTus alertas automáticas siguen llegando igual. Si quieres más consultas con IA:\n\n${PLANES_TEXTO_CORTO}`,
           planesKeyboard(),
         );
       }
@@ -5897,6 +6720,11 @@ async function handleCommand(
         filasBotones.push([{ text: "🔊 Escuchar respuesta", callback_data: `tts:${consultaId}` }]);
       }
 
+      // Respuesta bloqueada por seguridad: no dejar al usuario con las manos
+      // vacías; ofrecer las normas más recientes y una pista para precisar.
+      if (answer.includes("NO CONFIRMADO AUTOMÁTICAMENTE")) {
+        filasBotones.push([{ text: "📜 Últimas normativas", callback_data: "normativa:ultimas" }]);
+      }
       const sourceButtons = filasBotones.length ? { inline_keyboard: filasBotones } : undefined;
 
       let pie = "";
@@ -5908,9 +6736,13 @@ async function handleCommand(
         }
       }
 
-      await sendMessage(chatId, `🤖 ${formatConsultaAnswer(answer)}${pie}`, sourceButtons);
+      if (answer.includes("NO CONFIRMADO AUTOMÁTICAMENTE")) {
+        pie += "\n\n💡 Prueba nombrando la norma o el artículo (ej. <code>Resolución Ministerial 123-2026</code>) para una respuesta verificable.";
+      }
 
-      // Cuando la pregunta cito una norma puntual (extraerReferenciaNormativa
+      await sendMessage(chatId, `🤖 ${encabezadoUltimaNorma}${formatConsultaAnswer(answer)}${pie}`, sourceButtons);
+
+      // Cuando la pregunta cito una norma puntual (resolverNormaPuntual
       // dentro de answerConsulta) hay un reporte HTML con el detalle completo
       // pagina por pagina: se manda como documento aparte, sin bloquear la
       // respuesta corta de arriba si esto llegara a fallar.
@@ -5972,13 +6804,45 @@ async function handleCallback(update: TelegramUpdate) {
 
   const callbackUserId = String(callback.from?.id ?? "");
 
-  const requiereAccesoCallback = data === "menu:alertas" || data.startsWith("alertas:");
+  if (data === "rev:home") {
+    if (!isAdmin(chatId)) return;
+    return await enviarBandejaRevision(chatId);
+  }
 
-  if (requiereAccesoCallback && !isAdmin(chatId)) {
-    const estado = await getEstadoAcceso(chatId);
-    if (!tieneAccesoActivo(estado)) {
-      return await sendMessage(chatId, ACCESO_REQUERIDO_TEXTO, trialKeyboard());
+  if (data.startsWith("rev:n:")) {
+    if (!isAdmin(chatId)) return;
+    return await enviarDetalleRevisionNorma(chatId, data.slice("rev:n:".length));
+  }
+
+  if (data.startsWith("rev:all:")) {
+    if (!isAdmin(chatId)) return;
+    const normaId = data.slice("rev:all:".length);
+    const resultado = await getRevisionNormaById(normaId);
+    if (!resultado) return await sendMessage(chatId, "⚠️ No encontré esa norma.");
+    return await enviarRevisionCompleta(chatId, resultado.norma.document_key);
+  }
+
+  if (data.startsWith("rev:p:")) {
+    if (!isAdmin(chatId)) return;
+    const parts = data.split(":");
+    const reason = parts[2] as RevisionReason;
+    const normaId = parts[3];
+    const pageNumber = Number(parts[4]);
+    if (!["texto", "tabla", "formula", "grafico", "anexo"].includes(reason) || !normaId || !Number.isInteger(pageNumber)) {
+      return await sendMessage(chatId, "⚠️ Revisión de página no reconocida.");
     }
+    return await enviarPaqueteRevisionPagina(chatId, normaId, reason, pageNumber);
+  }
+
+  if (data.startsWith("rev:t:")) {
+    if (!isAdmin(chatId)) return;
+    const parts = data.split(":");
+    const reason = parts[2] as RevisionReason;
+    const normaId = parts.slice(3).join(":");
+    if (!["texto", "tabla", "formula", "grafico", "anexo"].includes(reason)) {
+      return await sendMessage(chatId, "⚠️ Tipo de revisión no reconocido.");
+    }
+    return await enviarRevisionPorMotivo(chatId, normaId, reason);
   }
 
   if (data.startsWith("normarevisar:")) {
@@ -6089,8 +6953,8 @@ async function handleCallback(update: TelegramUpdate) {
       // Ya tuvo una prueba (activa o finalizada): no se puede reiniciar.
       return await sendMessage(
         chatId,
-        "⚠️ Ya usaste tu prueba gratuita de RegAlert anteriormente, así que no se puede reiniciar. " +
-          "Si quieres seguir recibiendo alertas y consultas con IA, elige un plan:",
+        "⚠️ Ya usaste tu prueba de IA anteriormente, así que no se puede reiniciar. " +
+          "Tus alertas siguen llegando gratis. Si quieres consultas con IA, elige un plan:",
         planesKeyboard(),
       );
     }
@@ -6106,8 +6970,8 @@ async function handleCallback(update: TelegramUpdate) {
 
     return await sendMessage(
       chatId,
-      "✅ <b>Prueba gratuita activada.</b>\n\nLas próximas alertas de DIGEMID te llegarán aquí automáticamente. " +
-        "Escribe <code>/consulta</code> seguido de tu pregunta cuando quieras (tienes 5 consultas/día).",
+      "✅ <b>Prueba de IA activada.</b>\n\nLas alertas de DIGEMID ya te llegan aquí automáticamente, con o sin prueba. " +
+        `Escribe <code>/consulta</code> seguido de tu pregunta cuando quieras: tienes ${PRUEBA_IA_CONSULTAS_DIA} consultas al día durante ${PRUEBA_IA_DIAS} días.`,
       mainMenu(),
     );
   }
@@ -6361,27 +7225,31 @@ async function handleCallback(update: TelegramUpdate) {
   );
 }
 
-// Fire-and-forget: refresca el menu "/" de Telegram en cada arranque en frio
-// de la funcion (cada deploy), sin bloquear ni poder tumbar el bot si falla.
-actualizarComandosTelegram().catch((error) =>
-  console.error("SET_MY_COMMANDS_ERROR:", error)
-);
+let telegramCommandsRefreshStarted = false;
 
-serve(async (req: Request) => {
-  try {
-    if (req.method !== "POST") {
-      return new Response("RegAlert DIGEMID Telegram Bot OK", {
-        status: 200,
-      });
-    }
+// Fire-and-forget una sola vez por instancia, pero solo después de autenticar
+// la primera entrega del webhook.
+function refreshTelegramCommandsOnce(): void {
+  if (telegramCommandsRefreshStarted) return;
+  telegramCommandsRefreshStarted = true;
+  actualizarComandosTelegram().catch((error) =>
+    console.error("SET_MY_COMMANDS_ERROR:", error)
+  );
+}
 
+const telegramWebhookHandler = createTelegramWebhookHandler({
+  webhookSecret: TELEGRAM_WEBHOOK_SECRET,
+  handleAuthenticatedPost: async (authenticatedRequest) => {
+      try {
     if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !TELEGRAM_BOT_TOKEN) {
       return new Response("Faltan variables de entorno", {
         status: 500,
       });
     }
 
-    const update = (await req.json()) as TelegramUpdate;
+    refreshTelegramCommandsOnce();
+
+    const update = (await authenticatedRequest.json()) as TelegramUpdate;
     console.log("UPDATE_RECIBIDO:", JSON.stringify(update));
     console.log("TIENE_MESSAGE:", Boolean(update.message));
     console.log("TIENE_CALLBACK:", Boolean(update.callback_query));
@@ -6512,15 +7380,39 @@ serve(async (req: Request) => {
       try {
         const bytes = await descargarArchivoTelegram(update.message.document.file_id);
         const contenido = new TextDecoder("utf-8").decode(bytes);
-        const resultado = await aplicarRevisionManualNorma(contenido);
+        const resultado = await aplicarRevisionManualNorma(contenido, chatId);
 
         if (!resultado.ok) {
-          await sendMessage(chatId, `⚠️ ${resultado.mensaje}`);
-        } else {
+          await sendMessage(chatId, `⚠️ <b>Sigue observado</b>\n\n${escapeHtml(resultado.mensaje)}`);
+        } else if (resultado.pendientes?.length) {
           await sendMessage(
             chatId,
-            `✅ Norma <b>${escapeHtml(resultado.documentKey ?? "")}</b> actualizada: ` +
-              `<b>${resultado.paginasActualizadas}</b> página(s) corregida(s).`,
+            `⚠️ <b>Revisión aplicada, pero aún hay observaciones</b>\n\n` +
+              `Norma: <b>${escapeHtml(resultado.documentKey ?? "")}</b>\n` +
+              `Página(s) procesada(s): ${escapeHtml((resultado.paginasRevisadas ?? []).join(", "))}\n\n` +
+              resultado.pendientes.map((p) => `• ${escapeHtml(p)}`).join("\n"),
+          );
+        } else {
+          const nextKeyboard = resultado.nextRevision && resultado.normaId
+            ? {
+              inline_keyboard: [[{
+                text: "➡️ Siguiente observación",
+                callback_data: `rev:p:${resultado.nextRevision.reason}:${resultado.normaId}:${resultado.nextRevision.pageNumber}`,
+              }], [{ text: "📚 Volver a revisión", callback_data: "rev:home" }]],
+            }
+            : { inline_keyboard: [[{ text: "📚 Volver a revisión", callback_data: "rev:home" }]] };
+
+          await sendMessage(
+            chatId,
+            `✅ <b>Revisión aceptada por el sistema</b>\n\n` +
+              `Norma: <b>${escapeHtml(resultado.documentKey ?? "")}</b>\n` +
+              `Página(s): ${escapeHtml((resultado.paginasRevisadas ?? []).join(", "))}\n` +
+              `Estado: sin observaciones automáticas pendientes para esta revisión.\n` +
+              (resultado.nextRevision
+                ? `Siguiente: ${escapeHtml(REVISION_LABELS[resultado.nextRevision.reason])} — pág. ${resultado.nextRevision.pageNumber}.\n\n`
+                : "No quedan observaciones automáticas en esta norma.\n\n") +
+              `ℹ️ Esto confirma consistencia estructural y registro; la fidelidad final sigue referida al PDF oficial.`,
+            nextKeyboard,
           );
         }
       } catch (error) {
@@ -6538,11 +7430,14 @@ serve(async (req: Request) => {
     await handleCommand(chatId, userId, text, chatType, esUsuarioNuevo);
 
     return new Response("OK", { status: 200 });
-  } catch (error) {
-    console.error(error);
+      } catch (error) {
+        console.error(error);
 
-    return new Response("Error interno", {
-      status: 500,
-    });
-  }
+        return new Response("Error interno", {
+          status: 500,
+        });
+      }
+  },
 });
+
+serve(telegramWebhookHandler);

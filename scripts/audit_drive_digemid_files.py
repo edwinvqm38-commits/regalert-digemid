@@ -2,19 +2,16 @@ import json
 import logging
 import os
 import re
-import tempfile
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
 from dotenv import load_dotenv
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 from supabase import create_client
 
+from google_drive_auth import get_drive_service
 
-SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
+
 REPORTS_DIR = Path("reports")
 JSON_REPORT_PATH = REPORTS_DIR / "drive_audit_digemid.json"
 MARKDOWN_REPORT_PATH = REPORTS_DIR / "drive_audit_digemid.md"
@@ -53,42 +50,6 @@ def normalize_for_matching(value: str | None) -> str:
     return normalized.strip()
 
 
-def env_json_to_file(env_name: str, fallback_path_env: str | None = None) -> tuple[Path, bool]:
-    raw_value = os.getenv(env_name)
-    if raw_value:
-        raw_value_stripped = raw_value.strip()
-        if raw_value_stripped.startswith("{") or raw_value_stripped.startswith("["):
-            json.loads(raw_value_stripped)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                suffix=".json",
-                delete=False,
-            ) as temp_file:
-                temp_file.write(raw_value_stripped)
-                return Path(temp_file.name), True
-
-        candidate = Path(raw_value)
-        if candidate.exists():
-            return candidate, False
-
-        raise ValueError(
-            f"{env_name} no parece JSON valido ni una ruta existente"
-        )
-
-    if fallback_path_env:
-        fallback = os.getenv(fallback_path_env)
-        if fallback:
-            candidate = Path(fallback)
-            if candidate.exists():
-                return candidate, False
-
-    raise ValueError(
-        f"Falta {env_name}"
-        + (f" o {fallback_path_env}" if fallback_path_env else "")
-    )
-
-
 def get_supabase():
     url = os.getenv("SUPABASE_URL")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
@@ -97,36 +58,6 @@ def get_supabase():
         raise ValueError("Faltan SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY")
 
     return create_client(url, key)
-
-
-def get_drive_service():
-    client_path, client_is_temp = env_json_to_file(
-        "GOOGLE_OAUTH_CLIENT_JSON",
-        fallback_path_env="GOOGLE_OAUTH_CLIENT_JSON_PATH",
-    )
-    token_path, token_is_temp = env_json_to_file(
-        "GOOGLE_OAUTH_TOKEN_JSON",
-        fallback_path_env="GOOGLE_OAUTH_TOKEN_PATH",
-    )
-
-    # Validamos ambos archivos sin exponer contenido; el token es el que usa la API.
-    if not client_path.exists():
-        raise FileNotFoundError(f"No existe el client json OAuth: {client_path}")
-    if not token_path.exists():
-        raise FileNotFoundError(f"No existe el token OAuth: {token_path}")
-
-    creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            token_path.write_text(creds.to_json(), encoding="utf-8")
-        else:
-            raise ValueError("El token OAuth no es valido o requiere reautorizacion")
-
-    return build("drive", "v3", credentials=creds), [path for path, is_temp in [
-        (client_path, client_is_temp),
-        (token_path, token_is_temp),
-    ] if is_temp]
 
 
 def build_parent_path(parent_path: str, name: str) -> str:
@@ -670,33 +601,24 @@ def main():
         raise ValueError("Falta GOOGLE_DRIVE_FOLDER_ID")
 
     logger.info("Iniciando auditoria de Drive en modo solo lectura")
-    temp_credential_paths: list[Path] = []
-    try:
-        drive_service, temp_credential_paths = get_drive_service()
-        supabase = get_supabase()
+    drive_service = get_drive_service()
+    supabase = get_supabase()
 
-        all_files, all_folders, _ = traverse_drive_tree(drive_service, root_folder_id)
-        logger.info("Drive auditado | archivos: %s | carpetas: %s", len(all_files), len(all_folders))
+    all_files, all_folders, _ = traverse_drive_tree(drive_service, root_folder_id)
+    logger.info("Drive auditado | archivos: %s | carpetas: %s", len(all_files), len(all_folders))
 
-        supabase_rows = fetch_supabase_documents(supabase)
-        logger.info("Supabase auditado | documentos: %s", len(supabase_rows))
+    supabase_rows = fetch_supabase_documents(supabase)
+    logger.info("Supabase auditado | documentos: %s", len(supabase_rows))
 
-        classifications = classify_audit(all_files, supabase_rows)
-        report = make_json_report(root_folder_id, all_files, all_folders, classifications)
-        write_reports(report)
+    classifications = classify_audit(all_files, supabase_rows)
+    report = make_json_report(root_folder_id, all_files, all_folders, classifications)
+    write_reports(report)
 
-        logger.info(
-            "Reportes generados | json: %s | markdown: %s",
-            JSON_REPORT_PATH,
-            MARKDOWN_REPORT_PATH,
-        )
-    finally:
-        for temp_path in temp_credential_paths:
-            try:
-                if temp_path.exists():
-                    temp_path.unlink()
-            except OSError:
-                logger.warning("No se pudo limpiar archivo temporal OAuth: %s", temp_path)
+    logger.info(
+        "Reportes generados | json: %s | markdown: %s",
+        JSON_REPORT_PATH,
+        MARKDOWN_REPORT_PATH,
+    )
 
 
 if __name__ == "__main__":

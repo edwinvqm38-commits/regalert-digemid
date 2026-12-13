@@ -8,14 +8,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 from googleapiclient.http import MediaInMemoryUpload
 from supabase import create_client
 
+from google_drive_auth import get_drive_service
 
-SCOPES = ["https://www.googleapis.com/auth/drive"]
+
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
 MIGRATION_VERSION = "normativa_drive_structure_v1"
 REPORTS_DIR = Path("reports")
@@ -60,32 +58,6 @@ def get_supabase():
     return create_client(url, key)
 
 
-def get_drive_service():
-    client_path_raw = os.getenv("GOOGLE_OAUTH_CLIENT_JSON_PATH")
-    token_path_raw = os.getenv("GOOGLE_OAUTH_TOKEN_PATH")
-
-    if not client_path_raw:
-        raise ValueError("Falta GOOGLE_OAUTH_CLIENT_JSON_PATH")
-    if not token_path_raw:
-        raise ValueError("Falta GOOGLE_OAUTH_TOKEN_PATH")
-
-    client_path = Path(client_path_raw)
-    token_path = Path(token_path_raw)
-
-    if not client_path.exists():
-        raise FileNotFoundError(f"No existe GOOGLE_OAUTH_CLIENT_JSON_PATH: {client_path}")
-    if not token_path.exists():
-        raise FileNotFoundError(f"No existe GOOGLE_OAUTH_TOKEN_PATH: {token_path}")
-
-    creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            token_path.write_text(creds.to_json(), encoding="utf-8")
-        else:
-            raise ValueError("El token OAuth no es valido o requiere reautorizacion")
-
-    return build("drive", "v3", credentials=creds)
 
 
 def parse_args():

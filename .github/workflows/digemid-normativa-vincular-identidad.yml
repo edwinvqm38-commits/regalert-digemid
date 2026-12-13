@@ -12,6 +12,15 @@ on:
           - reportar
           - aplicar
 
+  # Corre 30 min despues de digemid-normativa.yml (metadata, 13:00 UTC = 8am
+  # Peru), para que el descubrimiento ya haya terminado de escribir en
+  # digemid_documentos antes de que este paso lea de ahi. Sin este cron,
+  # el puente dependia de que alguien lo disparara a mano -y estuvo 3.5
+  # meses sin correr (ultima norma nueva: 27-ago) hasta que se detecto en
+  # una auditoria manual.
+  schedule:
+    - cron: "30 13 * * *"
+
 jobs:
   vincular-identidad:
     runs-on: ubuntu-latest
@@ -38,7 +47,12 @@ jobs:
 
       - name: Vincular identidad normativa
         run: |
-          if [ "${{ inputs.modo }}" = "aplicar" ]; then
+          # "inputs.modo" solo existe en corridas workflow_dispatch; en una
+          # corrida por "schedule" ese contexto esta vacio, asi que la
+          # condicion de abajo caeria siempre al modo "reportar" (dry-run) y
+          # el cron nunca escribiria nada. Se fuerza "aplicar" explicitamente
+          # cuando el evento es "schedule".
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.modo }}" = "aplicar" ]; then
             python scripts/vincular_normativa_identidad.py --apply
           else
             python scripts/vincular_normativa_identidad.py

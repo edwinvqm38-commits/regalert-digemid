@@ -8,13 +8,10 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 from supabase import create_client
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
+from google_drive_auth import get_drive_service
 
-SCOPES = ["https://www.googleapis.com/auth/drive"]
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,30 +36,6 @@ def get_supabase():
     return create_client(url, key)
 
 
-def get_drive_service():
-    token_path = os.getenv("GOOGLE_OAUTH_TOKEN_PATH")
-
-    if not token_path:
-        raise ValueError("Falta GOOGLE_OAUTH_TOKEN_PATH en .env")
-
-    token_path = Path(token_path)
-
-    if not token_path.exists():
-        raise FileNotFoundError(
-            f"No existe el token OAuth: {token_path}. "
-            "Primero ejecuta scripts/test_drive_oauth_upload.py"
-        )
-
-    creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
-
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            token_path.write_text(creds.to_json(), encoding="utf-8")
-        else:
-            raise ValueError("El token OAuth no es válido. Vuelve a autorizar con test_drive_oauth_upload.py")
-
-    return build("drive", "v3", credentials=creds)
 
 
 def sha256_file(path: Path) -> str:

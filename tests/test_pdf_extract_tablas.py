@@ -32,6 +32,7 @@ from agents.pdf_extract import (  # noqa: E402
     tablas_a_markdown,
 )
 from scripts.extract_normativa_text_simple import write_pages  # noqa: E402
+from tests.test_extract_normativa_text_simple_safe_write import Database  # noqa: E402
 
 
 # Fragmento del candidato pdfplumber/text observado en la página PDF 4: la
@@ -576,13 +577,11 @@ class DegradacionConservadoraTest(unittest.TestCase):
             },
             source_pdf_sha256="a" * 64,
         )
-        supabase = Mock()
-        consulta = supabase.table.return_value
-        consulta.insert.return_value.execute.return_value = Mock()
+        db = Database()
 
-        write_pages(supabase, "norma-1", [page])
+        write_pages(db, "norma-1", [page])
 
-        payload = consulta.insert.call_args.args[0]
+        payload = db.pages[-1]
         self.assertEqual(payload["text_raw"], page.text)
         self.assertEqual(payload["text_normalized"], page.text)
         self.assertNotIn("| Código", payload["text_raw"])

@@ -2326,8 +2326,7 @@ async function construirCadenaVigencia(
     const { data: relaciones } = await supabase
       .from("digemid_norma_relaciones")
       .select(
-        "norma_origen_id, norma_origen_document_key, tipo_relacion, alcance, " +
-          "articulos_afectados, fragmento_fuente, resuelto_en, effective_date",
+        "norma_origen_id, norma_origen_document_key, tipo_relacion, alcance, articulos_afectados, fragmento_fuente, resuelto_en, effective_date",
       )
       .eq("norma_afectada_id", nodo.id)
       .eq("estado", "confirmada");

@@ -9,6 +9,7 @@ reales, para no repetirlas en cada script que usa POES.
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import os
@@ -224,22 +225,31 @@ def call_deepseek_poes(system: str, user: str) -> str:
     return re.sub(r"^```(?:json)?|```$", "", contenido, flags=re.MULTILINE).strip()
 
 
-def enviar_mensaje_telegram_chat(chat_id: str, texto: str, teclado: list[list[dict]] | None = None) -> None:
+def escapar_html(texto: str) -> str:
+    """Escapa texto dinamico (IA, titulos del PDF) antes de meterlo en un
+    mensaje con parse_mode HTML; sin esto un '<' o '&' hace que Telegram
+    rechace el mensaje completo (400)."""
+    return html.escape(texto or "", quote=False)
+
+
+def enviar_mensaje_telegram_chat(chat_id: str, texto: str, teclado: list[list[dict]] | None = None) -> bool:
     """A diferencia de enviar_mensaje_telegram() en otros scripts (que solo
     manda al chat del admin), esta manda a CUALQUIER chat_id -necesario
     porque un POES lo registra cualquier usuario, no solo el admin."""
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         logger.warning("Falta TELEGRAM_BOT_TOKEN; no se pudo avisar a %s", chat_id)
-        return
+        return False
     payload = {"chat_id": chat_id, "text": texto, "parse_mode": "HTML"}
     if teclado:
         payload["reply_markup"] = json.dumps({"inline_keyboard": teclado})
     try:
         response = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", data=payload, timeout=30)
         response.raise_for_status()
+        return True
     except requests.RequestException:
         logger.exception("No se pudo mandar mensaje de POES a %s", chat_id)
+        return False
 
 
 def ventana_monitoreo_diario(horas: int = 25) -> datetime:

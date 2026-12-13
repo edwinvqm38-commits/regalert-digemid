@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import functools
 import logging
+import re
 import sys
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ from scripts.poes_integracion import (  # noqa: E402
     buscar_normas_reales,
     call_deepseek_poes,
     enviar_mensaje_telegram_chat,
+    escapar_html,
     get_supabase,
     load_env,
 )
@@ -49,11 +51,14 @@ def _procedimientos_desde_meta(meta: list[dict]) -> list[ProcedimientoPoes]:
 
 
 def _mensaje_resultado(texto: str) -> str:
+    texto = escapar_html(texto)
     if len(texto) <= MAX_TELEGRAM_CHARS:
         return f"<b>Revisión con IA de tu POES</b>\n\n{texto}"
+    # Se trunca DESPUES de escapar y sin dejar una entidad (&amp;) cortada a la mitad.
+    corte = re.sub(r"&[a-z#0-9]{0,8}$", "", texto[:MAX_TELEGRAM_CHARS])
     return (
         "<b>Revisión con IA de tu POES</b>\n\n"
-        f"{texto[:MAX_TELEGRAM_CHARS]}...\n\n"
+        f"{corte}...\n\n"
         "(Reporte truncado por longitud; el detalle completo queda guardado en tu registro.)"
     )
 

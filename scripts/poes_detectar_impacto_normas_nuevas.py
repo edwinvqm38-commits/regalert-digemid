@@ -24,6 +24,7 @@ from scripts.poes_integracion import (  # noqa: E402
     buscar_normas_reales,
     call_deepseek_poes,
     enviar_mensaje_telegram_chat,
+    escapar_html,
     get_supabase,
     load_env,
     normas_recientes_reales,
@@ -39,7 +40,7 @@ TABLE = "digemid_poes"
 def _mensaje_impacto(texto: str) -> str:
     return (
         "<b>⚠️ Normativa nueva que puede afectar tu POES</b>\n\n"
-        f"{texto}\n\n"
+        f"{escapar_html(texto)}\n\n"
         "Revisa si corresponde actualizar tu manual. Esto es orientativo: lo valida el Director Técnico."
     )
 

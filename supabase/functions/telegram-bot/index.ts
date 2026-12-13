@@ -4855,8 +4855,7 @@ async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent
     const { data, error } = await supabase
       .from("digemid_norma_relaciones")
       .select(
-        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, " +
-          "norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
+        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
       )
       .or(`norma_origen_id.eq.${norma.id},norma_afectada_id.eq.${norma.id}`);
 
@@ -5120,8 +5119,7 @@ async function getRelacionesTematicas(
   const { data: relaciones, error: errorRelaciones } = await supabase
     .from("digemid_norma_relaciones")
     .select(
-      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, " +
-        "norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
+      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
     )
     .or(filtros);
 

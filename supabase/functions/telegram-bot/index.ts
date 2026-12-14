@@ -287,6 +287,7 @@ const COMANDOS_USUARIO: { command: string; description: string }[] = [
   { command: "registrarme", description: "Registrar el nombre de tu cuenta" },
   { command: "miperfil", description: "Ver tu nombre y el estado de tu plan" },
   { command: "detalle", description: "Consultar una alerta por número" },
+  { command: "poes", description: "Subir tu POES para análisis orientativo" },
 ];
 
 const COMANDOS_ADMIN: { command: string; description: string }[] = [
@@ -307,6 +308,7 @@ const COMANDOS_ADMIN: { command: string; description: string }[] = [
   { command: "normassinpdf", description: "Normas sin PDF confirmado" },
   { command: "derogacionespendientes", description: "Revisar derogaciones/modificaciones detectadas por IA" },
   { command: "normaestado", description: "Reporte de fidelidad (global o por norma)" },
+  { command: "normavigencia", description: "Cadena de trazabilidad de vigencia de una norma" },
   { command: "reportenormas", description: "Reporte maestro HTML de todas las normas" },
   { command: "actualizarcomandos", description: "Refrescar este menú de comandos" },
 ];
@@ -1946,6 +1948,108 @@ async function enviarInstruccionNormaPdf(chatId: string, documentKey: string): P
   );
 }
 
+const POES_STORAGE_BUCKET = "poes-usuarios";
+const POES_PENDIENTE_MINUTOS = 30;
+
+/** Deja registrado en digemid_poes_pendientes que este chat espera un PDF de
+ * POES (mismo patron que digemid_normapdf_pendientes/enviarInstruccionNormaPdf),
+ * y pide el archivo. A diferencia de /normapdf, esto NO esta restringido a
+ * administradores: cualquier usuario puede registrar su propio POES. */
+async function enviarInstruccionPoes(chatId: string): Promise<Response> {
+  const expiraEn = new Date(Date.now() + POES_PENDIENTE_MINUTOS * 60 * 1000).toISOString();
+  await supabase
+    .from("digemid_poes_pendientes")
+    .upsert({ chat_id: chatId, expira_en: expiraEn }, { onConflict: "chat_id" });
+
+  return await sendMessage(
+    chatId,
+    "📄 Mándame tu POES (manual de procedimientos) en PDF como documento adjunto.\n\n" +
+      `Tienes ${POES_PENDIENTE_MINUTOS} minutos. Primero corro un análisis automático (gratis, sin IA): ` +
+      "completitud de páginas, índice contra el cuerpo, vigencia y normas citadas. Si quieres, después " +
+      "puedes confirmar una revisión más profunda con IA (te muestro el precio antes de cobrar nada).",
+  );
+}
+
+/** Sube el PDF de un POES de usuario a Storage y deja la fila en digemid_poes
+ * en estado 'pendiente_analisis', lista para que scripts/poes_analizar_pendientes.py
+ * (corre cada 15 min) la analice. No se analiza aqui mismo: evita que el
+ * webhook (con timeout corto) tenga que correr OCR/extraccion de PDF. */
+async function registrarPoesSubido(
+  chatId: string,
+  fileId: string,
+  fileName: string,
+): Promise<Response> {
+  const bytes = await descargarArchivoTelegram(fileId);
+  const storagePath = `${chatId}/${Date.now()}_${fileName || "poes.pdf"}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(POES_STORAGE_BUCKET)
+    .upload(storagePath, bytes, { contentType: "application/pdf" });
+
+  if (uploadError) {
+    console.error("POES_UPLOAD_ERROR:", uploadError);
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude guardar tu POES. Intenta de nuevo con /poes en unos minutos.",
+    );
+  }
+
+  const { error: insertError } = await supabase.from("digemid_poes").insert({
+    chat_id: chatId,
+    file_name: fileName || "poes.pdf",
+    storage_path: storagePath,
+    estado: "pendiente_analisis",
+  });
+
+  if (insertError) {
+    console.error("POES_INSERT_ERROR:", insertError);
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude registrar tu POES. Intenta de nuevo con /poes en unos minutos.",
+    );
+  }
+
+  return await sendMessage(
+    chatId,
+    "✅ Recibí tu POES. Lo estoy analizando — te aviso por aquí mismo en unos minutos con el resultado.",
+  );
+}
+
+/** Resuelve el boton "Confirmar revision con IA"/"Cancelar" que se manda
+ * junto al analisis mecanico+cotizacion. El filtro por chat_id (ademas del
+ * id) es defensa en profundidad: estos botones solo los ve el chat del
+ * dueño del POES, pero evita que un id adivinado toque la fila de otro
+ * usuario. El filtro por estado='cotizado' evita una doble confirmacion si
+ * el usuario toca el boton dos veces mientras el primer clic ya se proceso. */
+async function resolverConfirmacionPoes(
+  chatId: string,
+  poesId: string,
+  accion: "confirmar" | "cancelar",
+): Promise<Response> {
+  const nuevoEstado = accion === "confirmar" ? "confirmado_ia" : "cancelado";
+  const { data: filas, error } = await supabase
+    .from("digemid_poes")
+    .update({ estado: nuevoEstado, updated_at: new Date().toISOString() })
+    .eq("id", poesId)
+    .eq("chat_id", chatId)
+    .eq("estado", "cotizado")
+    .select("id");
+
+  if (error || !filas?.length) {
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude procesar esa acción (puede que ya se haya resuelto antes). Escribe /poes para subir uno nuevo.",
+    );
+  }
+
+  return await sendMessage(
+    chatId,
+    accion === "confirmar"
+      ? "✅ Confirmado. Estoy preparando la revisión con IA — te la mando en cuanto esté lista."
+      : "❌ Cancelado. No se hará la revisión con IA de este POES. Puedes subir otro con /poes cuando quieras.",
+  );
+}
+
 // Verbos usados tanto en el mensaje de notificacion/lista de pendientes
 // (presente) como en la confirmacion (pasado, ver VERBOS_CONFIRMACION).
 const VERBOS_RELACION: Record<string, string> = {
@@ -1958,6 +2062,13 @@ const VERBOS_RELACION: Record<string, string> = {
   suspende: "suspendería",
   prorroga: "prorrogaría un plazo de",
   pendiente_verificacion: "posiblemente afectaría (efecto jurídico NO determinado con certeza) a",
+  // FASE 2 (taxonomia ampliada): estos 5 son deliberadamente descriptivos,
+  // ninguno altera vigencia (ver ESTADO_VIGENCIA_POR_RELACION mas abajo).
+  complementa: "complementaría",
+  reglamenta: "reglamentaría",
+  aclara: "aclararía",
+  anula_acto_administrativo: "anularía (acto administrativo) a",
+  anula_disposicion_normativa: "anularía (disposición normativa) a",
 };
 
 const VERBOS_CONFIRMACION: Record<string, string> = {
@@ -1970,23 +2081,65 @@ const VERBOS_CONFIRMACION: Record<string, string> = {
   suspende: "suspendió",
   prorroga: "prorrogó un plazo de",
   pendiente_verificacion: "posiblemente afectó (sin confirmar efecto jurídico) a",
+  complementa: "complementó",
+  reglamenta: "reglamentó",
+  aclara: "aclaró",
+  anula_acto_administrativo: "anuló (acto administrativo) a",
+  anula_disposicion_normativa: "anuló (disposición normativa) a",
 };
 
-// Solo los tipos que representan una afectacion real del TEXTO o la
-// APLICABILIDAD de la norma cambian su estado_vigencia. "Mencion de una
-// norma no es lo mismo que modificarla": exonera/prorroga/
-// pendiente_verificacion dejan la norma citada como "vigente" (la relacion
-// igual queda registrada, para trazabilidad, pero sin alterar su estado).
-const ESTADO_VIGENCIA_POR_RELACION: Record<string, string | undefined> = {
-  deroga: "derogada",
-  deja_sin_efecto: "derogada",
-  modifica: "modificada",
-  sustituye: "modificada",
-  incorpora: "modificada",
-  suspende: "suspendida",
-  exonera: undefined,
-  prorroga: undefined,
-  pendiente_verificacion: undefined,
+// FASE 3 (corrige el riesgo real detectado en produccion: repuntar
+// LEY-32319-2025 --deroga(parcial, articulo 9)--> LEY-29698 hubiera marcado
+// TODA la ley como "derogada" con el diccionario plano que existia antes,
+// cuando el texto solo deroga un articulo puntual). "estado_vigencia" ya NO
+// es una tabla fija tipo_relacion -> estado: depende tambien de si la
+// afectacion es total o parcial.
+//
+// alcance/articulos_afectados son la señal de si el efecto es total o
+// parcial -la misma señal que ya usa el detector (scripts/detectar_derogaciones_normativa.py)
+// para decidir "alcance". Cuando el modelo no reporto alcance pero SI dio
+// articulos_afectados, se trata igual como parcial (evidencia mas fuerte
+// que la ausencia de alcance): nunca al reves.
+//
+// - deroga/deja_sin_efecto TOTAL (sin articulos, alcance!=parcial) -> "derogada".
+// - deroga/deja_sin_efecto PARCIAL (alcance=parcial o hay articulos_afectados)
+//   -> "derogada_parcialmente" (la norma sigue vigente en lo demas; NUNCA
+//   "derogada" completa por un solo articulo).
+// - modifica/sustituye/incorpora -> "modificada" siempre (total o parcial):
+//   "modificar" ya es, por definicion, una afectacion a partes de la norma,
+//   no hace falta distinguir alcance aqui.
+// - suspende -> "suspendida" (sin cambios en esta fase; no estaba en el
+//   alcance de la validacion pedida).
+// - exonera/prorroga/pendiente_verificacion/complementa/reglamenta/aclara/
+//   anula_* -> undefined: "Mencion de una norma no es lo mismo que
+//   modificarla", y ninguno de estos altera vigencia sola (ver FASE 2).
+function calcularEstadoVigencia(
+  tipoRelacion: string,
+  alcance: string | null | undefined,
+  articulosAfectados: string | null | undefined,
+): string | undefined {
+  const esParcial = alcance === "parcial" || Boolean(articulosAfectados && articulosAfectados.trim());
+
+  if (tipoRelacion === "deroga" || tipoRelacion === "deja_sin_efecto") {
+    return esParcial ? "derogada_parcialmente" : "derogada";
+  }
+  if (tipoRelacion === "modifica" || tipoRelacion === "sustituye" || tipoRelacion === "incorpora") {
+    return "modificada";
+  }
+  if (tipoRelacion === "suspende") {
+    return "suspendida";
+  }
+  return undefined;
+}
+
+// Etiquetas para advertenciasDelBloque() (contexto de /consulta) y para
+// cualquier otro lugar que muestre estado_vigencia al usuario. "vigente" no
+// necesita etiqueta (es el default, no se avisa nada).
+const ETIQUETAS_ESTADO_VIGENCIA: Record<string, string> = {
+  modificada: "MODIFICADA",
+  derogada: "DEROGADA / SIN EFECTO",
+  derogada_parcialmente: "VIGENTE, CON UN ARTÍCULO DEROGADO",
+  suspendida: "SUSPENDIDA",
 };
 
 /** Genera un document_key para una norma que no existe en la base (solo se
@@ -2007,6 +2160,359 @@ function construirDocumentKeyStub(
   const sinAcentos = descripcion.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const slug = sinAcentos.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).toUpperCase();
   return `NORM-${slug || crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+}
+
+// --- H-08 (docs/AUDITORIA_RELACIONES_NORMATIVAS.md): antes de crear un
+// registro nuevo para la norma citada, hay que buscar si YA existe una con
+// la misma identidad (tipo+numero+a\u00f1o) -de lo contrario cada confirmacion
+// manual duplicaba normas reales bajo un "stub" con otro document_key (ej.
+// "Ley 29459" volvia a crearse aunque LEY-29459 ya estuviera en la base).
+// Misma tabla canonica y misma regla conservadora que
+// scripts/identidad_normativa.py::resolver_identidad: ante mas de una
+// candidata, JAMAS se elige "la primera" ni se crea un duplicado.
+const TIPOS_NORMA_CANONICOS: Record<string, string> = {
+  "rm": "RM",
+  "resolucion ministerial": "RM",
+  "ds": "DS",
+  "decreto supremo": "DS",
+  "rd": "RD",
+  "resolucion directoral": "RD",
+  "ley": "LEY",
+  "du": "DU",
+  "decreto de urgencia": "DU",
+  "rs": "RS",
+  "resolucion suprema": "RS",
+  "rvm": "RVM",
+  "resolucion viceministerial": "RVM",
+  "rj": "RJ",
+  "resolucion jefatural": "RJ",
+  "dl": "DL",
+  "decreto legislativo": "DL",
+  "rge": "RGE",
+  "resolucion de gerencia general": "RGE",
+};
+
+function normalizarTipoNormaCitado(valor: string | null): string | null {
+  if (!valor) return null;
+  const sinAcentos = valor.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const plano = sinAcentos.replace(/\./g, "").replace(/\s+/g, " ").trim();
+  return TIPOS_NORMA_CANONICOS[plano] ?? null;
+}
+
+function normalizarNumeroCitado(valor: string | null): string | null {
+  if (!valor) return null;
+  const match = valor.match(/\d+/);
+  return match ? String(parseInt(match[0], 10)) : null;
+}
+
+/** Busca, entre las normas YA existentes en digemid_normas, si alguna
+ * corresponde a la identidad citada (tipo+numero+a\u00f1o). Resolucion
+ * jerarquica: tipo+numero+a\u00f1o exacto -> tipo+numero sin a\u00f1o (ej. "Ley
+ * 29459") -> numero+a\u00f1o sin tipo SOLO si es unica en toda la base. Si en
+ * cualquier nivel hay mas de una candidata, devuelve `ambigua: true` y no
+ * elige ninguna -la vinculacion queda pendiente de un humano en vez de
+ * arriesgar un enlace o un duplicado incorrectos. */
+async function buscarNormaExistentePorIdentidad(
+  tipoNormaCitado: string | null,
+  numeroCitado: string | null,
+  anioCitado: number | null,
+): Promise<{ id: string | null; ambigua: boolean }> {
+  const numeroNorm = normalizarNumeroCitado(numeroCitado);
+  if (!numeroNorm) return { id: null, ambigua: false };
+
+  const tipoNorm = normalizarTipoNormaCitado(tipoNormaCitado);
+
+  const { data: candidatas } = await supabase
+    .from("digemid_normas")
+    .select("id, tipo_norma, numero, anio")
+    .not("numero", "is", null)
+    .range(0, 4999);
+
+  if (!candidatas || candidatas.length === 0) return { id: null, ambigua: false };
+
+  const porNumero = candidatas.filter(
+    (fila) => normalizarNumeroCitado(fila.numero) === numeroNorm,
+  );
+  const porTipoYNumero = tipoNorm
+    ? porNumero.filter((f) => normalizarTipoNormaCitado(f.tipo_norma) === tipoNorm)
+    : porNumero;
+
+  const elegirUnica = (candidatasNivel: typeof candidatas) => {
+    if (candidatasNivel.length === 1) return { id: candidatasNivel[0].id, ambigua: false };
+    if (candidatasNivel.length > 1) return { id: null, ambigua: true };
+    return null;
+  };
+
+  // Nivel 1: tipo + numero + a\u00f1o (cuando la cita trae a\u00f1o)
+  if (tipoNorm && anioCitado) {
+    const resultado = elegirUnica(porTipoYNumero.filter((f) => f.anio === anioCitado));
+    if (resultado) return resultado;
+  }
+
+  // Nivel 2: tipo + numero, sin a\u00f1o en la cita
+  if (tipoNorm) {
+    const resultado = elegirUnica(porTipoYNumero);
+    if (resultado) return resultado;
+  }
+
+  // Nivel 3: numero + a\u00f1o, sin tipo citado -solo si es unica en TODA la base
+  if (anioCitado) {
+    const resultado = elegirUnica(porNumero.filter((f) => f.anio === anioCitado));
+    if (resultado) return resultado;
+  }
+
+  return { id: null, ambigua: false };
+}
+
+// --- /normavigencia: cadena de trazabilidad de vigencia -------------------
+// Ver docs/ESTADO_VIGENCIA_CALCULO.md y el diseño aprobado para el detalle
+// de cada decision. Solo usa relaciones CONFIRMADAS; las pendientes se
+// reportan aparte, nunca entran en la cadena.
+
+const LIMITE_PROFUNDIDAD_VIGENCIA = 20;
+
+interface EslabonVigencia {
+  origenId: string;
+  origenDocumentKey: string;
+  afectadaId: string;
+  afectadaDocumentKey: string;
+  tipoRelacion: string;
+  alcance: string | null;
+  articulosAfectados: string | null;
+  resueltoEn: string | null;
+  effectiveDate: string | null;
+  fragmentoFuente: string | null;
+}
+
+interface CadenaVigencia {
+  eslabones: EslabonVigencia[];
+  idsVisitados: Set<string>;
+  ciclosDetectados: string[];
+  truncadoPorProfundidad: boolean;
+}
+
+/** Recorre, desde `normaRaizId`, quien afecto a quien via relaciones YA
+ * CONFIRMADAS (norma_afectada_id = nodo actual -> norma_origen_id es quien
+ * actuo sobre el). Cada norma visitada entra a `idsVisitados` ANTES de
+ * encolarse: si una relacion apunta a un id ya visitado, es un ciclo -se
+ * registra y esa rama se corta ahi, nunca se sigue-. Ademas de eso, un
+ * limite duro de profundidad (LIMITE_PROFUNDIDAD_VIGENCIA) corta cualquier
+ * cadena anormalmente larga que el corte de ciclos no hubiera detectado
+ * (ej. una cadena real, no ciclica, pero absurdamente extensa por un error
+ * de datos). NINGUNA rama se descarta por "elegir una sola": si dos
+ * relaciones confirmadas distintas afectan al mismo nodo, ambas quedan en
+ * `eslabones`. */
+async function construirCadenaVigencia(
+  normaRaizId: string,
+  normaRaizKey: string,
+): Promise<CadenaVigencia> {
+  const idsVisitados = new Set<string>([normaRaizId]);
+  const eslabones: EslabonVigencia[] = [];
+  const ciclosDetectados: string[] = [];
+  let truncadoPorProfundidad = false;
+
+  let cola: { id: string; key: string; profundidad: number }[] = [
+    { id: normaRaizId, key: normaRaizKey, profundidad: 0 },
+  ];
+
+  while (cola.length > 0) {
+    const nodo = cola.shift()!;
+
+    if (nodo.profundidad >= LIMITE_PROFUNDIDAD_VIGENCIA) {
+      truncadoPorProfundidad = true;
+      continue;
+    }
+
+    const { data: relaciones } = await supabase
+      .from("digemid_norma_relaciones")
+      .select(
+        "norma_origen_id, norma_origen_document_key, tipo_relacion, alcance, articulos_afectados, fragmento_fuente, resuelto_en, effective_date",
+      )
+      .eq("norma_afectada_id", nodo.id)
+      .eq("estado", "confirmada");
+
+    for (const rel of relaciones ?? []) {
+      eslabones.push({
+        origenId: rel.norma_origen_id,
+        origenDocumentKey: rel.norma_origen_document_key,
+        afectadaId: nodo.id,
+        afectadaDocumentKey: nodo.key,
+        tipoRelacion: rel.tipo_relacion,
+        alcance: rel.alcance ?? null,
+        articulosAfectados: rel.articulos_afectados ?? null,
+        resueltoEn: rel.resuelto_en ?? null,
+        effectiveDate: rel.effective_date ?? null,
+        fragmentoFuente: rel.fragmento_fuente ?? null,
+      });
+
+      if (idsVisitados.has(rel.norma_origen_id)) {
+        ciclosDetectados.push(rel.norma_origen_document_key);
+        continue;
+      }
+      idsVisitados.add(rel.norma_origen_id);
+      cola.push({ id: rel.norma_origen_id, key: rel.norma_origen_document_key, profundidad: nodo.profundidad + 1 });
+    }
+  }
+
+  return { eslabones, idsVisitados, ciclosDetectados, truncadoPorProfundidad };
+}
+
+/** Verbo para /normavigencia que SI distingue total de parcial en el texto
+ * -a diferencia de VERBOS_CONFIRMACION, pensado para el mensaje de
+ * confirmacion de UNA sola relacion, donde "derogó a" sin mas calificativo
+ * es ambiguo: se puede leer como derogacion total incluso cuando
+ * alcance="parcial". Mismo criterio esParcial que calcularEstadoVigencia,
+ * para que el texto nunca contradiga el estado_vigencia real que se guardo. */
+function describirEfectoConEscala(
+  tipoRelacion: string,
+  alcance: string | null | undefined,
+  articulosAfectados: string | null | undefined,
+): string {
+  const esParcial = alcance === "parcial" || Boolean(articulosAfectados && articulosAfectados.trim());
+
+  if (tipoRelacion === "deroga") return esParcial ? "derogó parcialmente" : "derogó totalmente";
+  if (tipoRelacion === "deja_sin_efecto") return esParcial ? "dejó sin efecto parcialmente" : "dejó sin efecto";
+  if (tipoRelacion === "modifica") return esParcial ? "modificó parcialmente" : "modificó";
+  if (tipoRelacion === "sustituye") return esParcial ? "sustituyó parcialmente el texto de" : "sustituyó el texto de";
+  if (tipoRelacion === "incorpora") return esParcial ? "incorporó contenido parcial en" : "incorporó contenido en";
+  return VERBOS_CONFIRMACION[tipoRelacion] ?? tipoRelacion;
+}
+
+/** Clave cronologica de un eslabon para ordenar la VISUALIZACION de mas
+ * antigua a mas reciente (el recorrido en si va "hacia atras" siguiendo
+ * norma_afectada_id -> norma_origen_id, que no es necesariamente el orden
+ * de lectura correcto si hay ramas). Prioriza effective_date (fecha de
+ * vigencia real declarada en el texto) sobre resuelto_en (fecha en que un
+ * humano confirmo la relacion, que puede ser mucho despues de que la norma
+ * se publico) -a falta de ambas, ordena al final sin garantia. */
+function claveCronologica(eslabon: EslabonVigencia): string {
+  return eslabon.effectiveDate ?? eslabon.resueltoEn ?? "9999-99-99";
+}
+
+/** Detecta, por norma afectada, si hay mas de una relacion confirmada con
+ * un efecto en estado_vigencia DISTINTO (ej. una dice "deroga total" y otra
+ * "modifica" sobre la misma norma). Nunca se resuelve solo: se reporta como
+ * conflicto para revision legal humana. */
+function detectarConflictos(eslabones: EslabonVigencia[]): Map<string, EslabonVigencia[]> {
+  const porAfectada = new Map<string, EslabonVigencia[]>();
+  for (const e of eslabones) {
+    const lista = porAfectada.get(e.afectadaId) ?? [];
+    lista.push(e);
+    porAfectada.set(e.afectadaId, lista);
+  }
+
+  const conflictos = new Map<string, EslabonVigencia[]>();
+  for (const [afectadaId, lista] of porAfectada) {
+    if (lista.length < 2) continue;
+    const efectos = new Set(
+      lista.map((e) => calcularEstadoVigencia(e.tipoRelacion, e.alcance, e.articulosAfectados) ?? "sin_efecto"),
+    );
+    if (efectos.size > 1) conflictos.set(afectadaId, lista);
+  }
+  return conflictos;
+}
+
+async function construirReporteVigenciaNorma(documentKey: string): Promise<string> {
+  const { data: norma } = await supabase
+    .from("digemid_normas")
+    .select("id, document_key, titulo, estado_vigencia, derogacion_analizada")
+    .eq("document_key", documentKey)
+    .maybeSingle();
+
+  if (!norma) {
+    return `⚠️ No encontré ninguna norma con document_key "${escapeHtml(documentKey)}".`;
+  }
+
+  if (!norma.derogacion_analizada) {
+    return (
+      `⚠️ <b>${escapeHtml(norma.document_key)}</b> todavía no fue analizada por el motor de relaciones ` +
+      "normativas. No hay evidencia suficiente para afirmar su vigencia -no se muestra ningún estado " +
+      "por defecto. Vuelve a intentar después de que corra el análisis, o revísala manualmente."
+    );
+  }
+
+  const cadena = await construirCadenaVigencia(norma.id, norma.document_key);
+  const conflictos = detectarConflictos(cadena.eslabones);
+
+  const lineas: string[] = [
+    `📜 <b>${escapeHtml(norma.document_key)}</b>${norma.titulo ? ` — ${escapeHtml(norma.titulo)}` : ""}`,
+  ];
+
+  const etiquetaActual = norma.estado_vigencia && norma.estado_vigencia !== "vigente"
+    ? (ETIQUETAS_ESTADO_VIGENCIA[norma.estado_vigencia] ?? norma.estado_vigencia.toUpperCase())
+    : "VIGENTE";
+  lineas.push(
+    `Estado confirmado según relaciones disponibles: <b>${etiquetaActual}</b> ` +
+      "(según la información cargada en el sistema; no descarta normas posteriores aún no ingresadas).",
+  );
+
+  if (cadena.eslabones.length === 0) {
+    lineas.push("", "No hay relaciones confirmadas que afecten a esta norma. Sin más eslabones que mostrar.");
+  } else {
+    const ordenados = [...cadena.eslabones].sort((a, b) => claveCronologica(a).localeCompare(claveCronologica(b)));
+    const ultima = ordenados[ordenados.length - 1];
+    lineas.push(
+      `Última modificación conocida: <b>${escapeHtml(ultima.origenDocumentKey)}</b> ` +
+        `${describirEfectoConEscala(ultima.tipoRelacion, ultima.alcance, ultima.articulosAfectados)} a ` +
+        `${escapeHtml(ultima.afectadaDocumentKey)}` +
+        (ultima.resueltoEn ? ` (confirmado ${ultima.resueltoEn.slice(0, 10)})` : ""),
+    );
+
+    lineas.push("", "Cadena de trazabilidad (de la más antigua a la más reciente):");
+    for (const e of ordenados) {
+      const verbo = describirEfectoConEscala(e.tipoRelacion, e.alcance, e.articulosAfectados);
+      const detalle = e.articulosAfectados ? ` (art./num. ${escapeHtml(e.articulosAfectados)})` : "";
+      const fecha = e.resueltoEn ? ` — confirmado ${e.resueltoEn.slice(0, 10)}` : "";
+      lineas.push(
+        `${escapeHtml(e.afectadaDocumentKey)} → ${verbo}${detalle} por <b>${escapeHtml(e.origenDocumentKey)}</b>${fecha}`,
+      );
+    }
+  }
+
+  if (cadena.ciclosDetectados.length > 0) {
+    lineas.push(
+      "",
+      `⚠️ Ciclo detectado en la cadena (${escapeHtml(cadena.ciclosDetectados.join(", "))} ya aparecía antes). ` +
+        "Esa rama se cortó ahí: revisar manualmente, probablemente hay un error de identidad en los datos.",
+    );
+  }
+  if (cadena.truncadoPorProfundidad) {
+    lineas.push(
+      "",
+      `⚠️ La cadena se cortó por longitud (más de ${LIMITE_PROFUNDIDAD_VIGENCIA} niveles). Revisar manualmente.`,
+    );
+  }
+
+  if (conflictos.size > 0) {
+    lineas.push(
+      "",
+      "⚗️ <b>Conflicto: hay ramas con efectos jurídicos distintos sobre la misma norma. " +
+        "No se resuelve automáticamente, requiere revisión legal humana:</b>",
+    );
+    for (const [, lista] of conflictos) {
+      for (const e of lista) {
+        const efecto = calcularEstadoVigencia(e.tipoRelacion, e.alcance, e.articulosAfectados) ?? "sin efecto en vigencia";
+        lineas.push(`  - ${escapeHtml(e.origenDocumentKey)} → ${e.tipoRelacion} (${efecto}) a ${escapeHtml(e.afectadaDocumentKey)}`);
+      }
+    }
+  }
+
+  const idsCadena = Array.from(cadena.idsVisitados);
+  const { count: totalPendientesRaw } = await supabase
+    .from("digemid_norma_relaciones")
+    .select("id", { count: "exact", head: true })
+    .eq("estado", "pendiente")
+    .in("norma_afectada_id", idsCadena);
+  const totalPendientes = totalPendientesRaw ?? 0;
+  if (totalPendientes > 0) {
+    lineas.push(
+      "",
+      `⚠️ Hay ${totalPendientes} relación(es) pendiente(s) de confirmar sobre normas de esta cadena que ` +
+        "podrían cambiar este resultado (usa /derogacionespendientes para revisarlas).",
+    );
+  }
+
+  return lineas.join("\n");
 }
 
 /** Resuelve (confirma o rechaza) una relacion de derogacion/modificacion
@@ -2054,32 +2560,42 @@ async function resolverRelacionDerogacion(
   }
 
   let normaAfectadaId: string | null = relacion.norma_afectada_id;
-  // undefined = este tipo de relacion (exonera/prorroga/pendiente_verificacion)
-  // no altera el estado de vigencia de la norma citada: solo queda
-  // registrada la relacion para trazabilidad. "Mencion de una norma no es
-  // lo mismo que modificarla".
-  const estadoVigencia = ESTADO_VIGENCIA_POR_RELACION[relacion.tipo_relacion];
+  // undefined = este tipo de relacion no altera el estado de vigencia de la
+  // norma citada (solo queda registrada para trazabilidad), O SI la altera
+  // pero solo de forma parcial -ver calcularEstadoVigencia, FASE 3-.
+  // "Mencion de una norma no es lo mismo que modificarla", y "modificar un
+  // articulo no es lo mismo que derogar toda la norma".
+  const estadoVigencia = calcularEstadoVigencia(
+    relacion.tipo_relacion, relacion.alcance, relacion.articulos_afectados,
+  );
+  let identidadAmbigua = false;
 
   if (!normaAfectadaId) {
-    const documentKeyStub = construirDocumentKeyStub(
+    const encontrada = await buscarNormaExistentePorIdentidad(
       relacion.tipo_norma_afectada,
       relacion.numero_afectada,
       relacion.anio_afectada,
-      relacion.descripcion_afectada,
     );
 
-    const { data: normaExistente } = await supabase
-      .from("digemid_normas")
-      .select("id")
-      .eq("document_key", documentKeyStub)
-      .maybeSingle();
-
-    if (normaExistente) {
-      normaAfectadaId = normaExistente.id;
+    if (encontrada.ambigua) {
+      // H-08: mas de una norma existente coincide con la identidad citada.
+      // Igual que resolver_identidad() en el detector, nunca se elige "la
+      // primera": la relacion queda confirmada para trazabilidad pero SIN
+      // norma_afectada_id, a la espera de que un humano la vincule.
+      identidadAmbigua = true;
+    } else if (encontrada.id) {
+      normaAfectadaId = encontrada.id;
       if (estadoVigencia) {
         await supabase.from("digemid_normas").update({ estado_vigencia: estadoVigencia }).eq("id", normaAfectadaId);
       }
     } else {
+      const documentKeyStub = construirDocumentKeyStub(
+        relacion.tipo_norma_afectada,
+        relacion.numero_afectada,
+        relacion.anio_afectada,
+        relacion.descripcion_afectada,
+      );
+
       const { data: normaCreada, error: errorCreacion } = await supabase
         .from("digemid_normas")
         .insert({
@@ -2121,12 +2637,21 @@ async function resolverRelacionDerogacion(
     .eq("id", relacionId);
 
   if (messageId) {
-    const verbo = VERBOS_CONFIRMACION[relacion.tipo_relacion] ?? "afectó";
+    // Misma precision que /normavigencia: "derogó a" sin mas es ambiguo
+    // -se puede leer como derogacion total aunque alcance sea parcial-,
+    // justo en el mensaje que confirma el efecto sobre la norma real.
+    const verbo = describirEfectoConEscala(relacion.tipo_relacion, relacion.alcance, relacion.articulos_afectados);
+    const detalleArticulos = relacion.articulos_afectados
+      ? ` (art./num. ${escapeHtml(relacion.articulos_afectados)})`
+      : "";
+    const aviso = identidadAmbigua
+      ? "\n\n⚠️ Hay más de una norma existente con ese tipo/número: quedó confirmada pero SIN vincular. Enlázala manualmente cuando identifiques cuál es."
+      : "";
     await editMessage(
       chatId,
       messageId,
-      `✅ Confirmado: <b>${escapeHtml(relacion.norma_origen_document_key)}</b> ${verbo} a ` +
-        `<b>${escapeHtml(relacion.descripcion_afectada)}</b>.`,
+      `✅ Confirmado: <b>${escapeHtml(relacion.norma_origen_document_key)}</b> ${verbo}${detalleArticulos} a ` +
+        `<b>${escapeHtml(relacion.descripcion_afectada)}</b>.${aviso}`,
     );
   }
 }
@@ -2700,6 +3225,11 @@ function helpText(esAdmin = false) {
     "<b>/norma RM-1753-2002</b>",
     "Muestra la ficha de una norma y su estado documental.",
     "",
+    "<b>/poes</b>",
+    "Sube tu POES (manual de procedimientos) en PDF para un análisis orientativo: completitud, vigencia e índice " +
+      "contra el cuerpo, y normas citadas. Luego puedes confirmar una revisión más profunda con IA (tiene costo, " +
+      "se te muestra el precio antes de cobrar nada).",
+    "",
     "📌 <b>Opciones del menú</b>",
     "",
     "<b>🆕 Últimas 5</b>",
@@ -2808,6 +3338,9 @@ function helpText(esAdmin = false) {
     "",
     "<b>/normaestado [document_key]</b>",
     "Reporte de fidelidad: calidad de texto, tablas, OCR, fórmulas y revisión manual. Sin argumento, resume toda la base; con document_key, el detalle de esa norma con un veredicto (confiable / usar con precaución / necesita revisión).",
+    "",
+    "<b>/normavigencia document_key</b>",
+    "Cadena de trazabilidad de vigencia: qué normas confirmadas (nunca pendientes) modificaron/derogaron/etc. a esta, ordenadas de la más antigua a la más reciente. Distingue la última modificación conocida del estado confirmado, avisa si hay ramas con efectos jurídicos distintos (no los resuelve solo) y si hay relaciones pendientes que podrían cambiar el resultado.",
     "",
     "<b>/reportenormas</b>",
     "Reporte maestro en HTML con TODAS las normas: PDF subido o no, páginas procesadas, calidad, tablas/fórmulas/gráficos pendientes, ordenado de más a menos urgente. Ábrelo en un navegador, no en un editor de texto.",
@@ -3354,11 +3887,19 @@ function advertenciasDelBloque(chunk: any): string[] {
   const advertencias: string[] = [];
 
   if (chunk.estado_vigencia && chunk.estado_vigencia !== "vigente") {
-    const etiqueta = chunk.estado_vigencia === "modificada" ? "MODIFICADA" : "DEROGADA / SIN EFECTO";
-    advertencias.push(
-      `⚠️ IMPORTANTE: esta norma fue marcada como ${etiqueta} por otra norma posterior. ` +
-        "No la presentes como norma vigente: dilo explícitamente en tu respuesta.",
-    );
+    // FASE 3: antes, cualquier estado distinto de "modificada" caia en
+    // "DEROGADA / SIN EFECTO" -incluyendo "derogada_parcialmente" y
+    // "suspendida", que NO significan lo mismo. Una norma con un solo
+    // articulo derogado sigue vigente en todo lo demas: decirle a la IA que
+    // la trate igual que una derogacion total es exactamente el error que
+    // se queria corregir en el dato (calcularEstadoVigencia) y que aqui se
+    // hubiera vuelto a cometer, ahora en la respuesta al usuario.
+    const etiqueta = ETIQUETAS_ESTADO_VIGENCIA[chunk.estado_vigencia] ?? chunk.estado_vigencia.toUpperCase();
+    const instruccion = chunk.estado_vigencia === "derogada_parcialmente"
+      ? "Sigue vigente en todo lo demás; solo un artículo o disposición puntual fue derogado por otra " +
+        "norma posterior. Acláraselo así al usuario -no digas que la norma completa está derogada."
+      : "No la presentes como norma vigente sin esa aclaración: dilo explícitamente en tu respuesta.";
+    advertencias.push(`⚠️ IMPORTANTE: esta norma está marcada como ${etiqueta}. ${instruccion}`);
   }
 
   if (chunk.revisado_manual) return advertencias;
@@ -4314,7 +4855,7 @@ async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent
     const { data, error } = await supabase
       .from("digemid_norma_relaciones")
       .select(
-        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key",
+        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
       )
       .or(`norma_origen_id.eq.${norma.id},norma_afectada_id.eq.${norma.id}`);
 
@@ -4347,10 +4888,27 @@ function paginaComoChunk(pagina: any, norma: any) {
   };
 }
 
+/** Sufijo de confianza/razonamiento de la IA detectora (FASE 1) para una
+ * relacion: ayuda al modelo de /consulta a ponderar cuanto pesa una
+ * relacion AUN PENDIENTE de confirmacion humana (confianza baja + sin
+ * razonamiento es mas facil de descartar que una con confianza alta y
+ * razonamiento explicito citando el fragmento). Nunca se inventa un valor:
+ * si no se guardo, se dice explicitamente que no hay dato. */
+function sufijoConfianzaRelacion(r: any): string {
+  const confianza = typeof r.confidence_score === "number"
+    ? `${Math.round(r.confidence_score * 100)}%`
+    : "no determinada";
+  const razonamiento = (r.ai_reasoning ?? "").trim();
+  return ` Confianza de la IA detectora: ${confianza}.` +
+    (razonamiento ? ` Razonamiento: ${razonamiento}` : " Sin razonamiento registrado.");
+}
+
 /** Convierte las relaciones normativas en un bloque de texto adicional para
  * el modelo: deroga/modifica/prorroga detectados automaticamente, en las dos
  * direcciones. Nunca se presenta como confirmado por un humano — eso lo dice
- * `estado`. */
+ * `estado`. Incluye confidence_score/ai_reasoning (FASE 1) para que el
+ * modelo pueda ponderar una relacion pendiente en vez de tratarla igual que
+ * una ya confirmada por un humano. */
 function formatRelacionesComoContexto(relaciones: any[], norma: any): string {
   if (!relaciones.length) return "";
 
@@ -4364,12 +4922,12 @@ function formatRelacionesComoContexto(relaciones: any[], norma: any): string {
       lineas.push(
         `- ${norma.document_key} ${r.tipo_relacion} a ${r.tipo_norma_afectada ?? "norma"} ` +
           `${r.numero_afectada ?? "?"}-${r.anio_afectada ?? "?"} (${r.descripcion_afectada ?? "sin descripción"}). ` +
-          `Estado: ${r.estado}.`,
+          `Estado: ${r.estado}.` + sufijoConfianzaRelacion(r),
       );
     } else {
       lineas.push(
         `- ${norma.document_key} fue afectada (${r.tipo_relacion}) por ${r.norma_origen_document_key ?? "otra norma"}. ` +
-          `Estado: ${r.estado}.`,
+          `Estado: ${r.estado}.` + sufijoConfianzaRelacion(r),
       );
     }
   }
@@ -4533,6 +5091,51 @@ ${BANNER_MARCA_HTML}
 </html>`;
 }
 
+/** Implementacion real de getRelacionesTematicas (consulta_runtime.ts):
+ * relaciones normativas para la ruta tematica/generica de /consulta, donde
+ * NO hay una sola norma de identidad exacta sino varios document_key
+ * distintos entre los chunks ya permitidos por el gate de seguridad. Antes
+ * de esto, esa ruta nunca consultaba digemid_norma_relaciones: una norma
+ * derogada/modificada podia citarse ahi sin que el modelo (ni el usuario)
+ * se enterara -el mismo riesgo que ya se habia cerrado para la ruta de
+ * identidad exacta en getNormaConContenido. */
+async function getRelacionesTematicas(
+  documentKeys: string[],
+): Promise<{ norma: any; relaciones: any[] }[]> {
+  if (!documentKeys.length) return [];
+
+  const { data: normas, error: errorNormas } = await supabase
+    .from("digemid_normas")
+    .select("id, document_key")
+    .in("document_key", documentKeys);
+
+  if (errorNormas) throw errorNormas;
+  if (!normas?.length) return [];
+
+  const ids = normas.map((n) => n.id);
+  const filtros = ids
+    .flatMap((id) => [`norma_origen_id.eq.${id}`, `norma_afectada_id.eq.${id}`])
+    .join(",");
+  const { data: relaciones, error: errorRelaciones } = await supabase
+    .from("digemid_norma_relaciones")
+    .select(
+      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
+    )
+    .or(filtros);
+
+  if (errorRelaciones) throw errorRelaciones;
+  if (!relaciones?.length) return [];
+
+  return normas
+    .map((norma) => ({
+      norma,
+      relaciones: relaciones.filter(
+        (r) => r.norma_origen_id === norma.id || r.norma_afectada_id === norma.id,
+      ),
+    }))
+    .filter((entry) => entry.relaciones.length > 0);
+}
+
 /** Ambas rutas de /consulta comparten el gate antes de cualquier proveedor. */
 async function answerConsulta(question: string) {
   return await answerConsultaRuntime(question, {
@@ -4550,6 +5153,7 @@ async function answerConsulta(question: string) {
     sources: consultaSources,
     formatRelacionesComoContexto,
     formatRelacionesParaUsuario,
+    getRelacionesTematicas,
     construirReporte: construirReporteEspecialNorma,
     deepseek: DEEPSEEK_API_KEY ? callDeepseek : undefined,
     gemini: GEMINI_API_KEY ? callGemini : undefined,
@@ -5800,6 +6404,10 @@ async function handleCommand(
     return await enviarInstruccionNormaPdf(chatId, documentKey);
   }
 
+  if (trimmed === "/poes") {
+    return await enviarInstruccionPoes(chatId);
+  }
+
   if (trimmed === "/normaestado" || trimmed.startsWith("/normaestado ")) {
     if (!isAdmin(chatId)) {
       return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
@@ -5814,6 +6422,24 @@ async function handleCommand(
       return await sendMessage(chatId, reporte);
     } catch (error) {
       return await sendMessage(chatId, `⚠️ Error al calcular el estado: ${escapeHtml(String(error))}`);
+    }
+  }
+
+  if (trimmed === "/normavigencia" || trimmed.startsWith("/normavigencia ")) {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+
+    const documentKey = trimmed.replace("/normavigencia", "").trim();
+    if (!documentKey) {
+      return await sendMessage(chatId, "Escribe el document_key de la norma.\n\nEjemplo:\n<code>/normavigencia DS-16-2011</code>");
+    }
+
+    try {
+      const reporte = await construirReporteVigenciaNorma(documentKey);
+      return await sendMessage(chatId, reporte);
+    } catch (error) {
+      return await sendMessage(chatId, `⚠️ Error al calcular la cadena de vigencia: ${escapeHtml(String(error))}`);
     }
   }
 
@@ -6431,6 +7057,12 @@ async function handleCallback(update: TelegramUpdate) {
     return;
   }
 
+  if (data.startsWith("poes:confirmar:") || data.startsWith("poes:cancelar:")) {
+    const accion = data.startsWith("poes:confirmar:") ? "confirmar" : "cancelar";
+    const poesId = data.slice(`poes:${accion}:`.length);
+    return await resolverConfirmacionPoes(chatId, poesId, accion);
+  }
+
   if (data.startsWith("tts:")) {
     const consultaId = data.slice(4);
 
@@ -6877,13 +7509,35 @@ const telegramWebhookHandler = createTelegramWebhookHandler({
     }
 
     if (update.message?.document) {
-      if (!isAdmin(chatId)) {
-        return new Response("OK", { status: 200 });
-      }
-
       const documentoRecibido = update.message.document;
       const esPdf = documentoRecibido.mime_type === "application/pdf" ||
         (documentoRecibido.file_name ?? "").toLowerCase().endsWith(".pdf");
+
+      // Carve-out de POES: disponible para CUALQUIER usuario (no solo
+      // admin), porque cada quien registra su propio POES. Se revisa ANTES
+      // del gate de admin de abajo, que sigue aplicando a todo lo demas
+      // (/normapdf, plantillas de revision).
+      const { data: poesPendiente } = await supabase
+        .from("digemid_poes_pendientes")
+        .select("expira_en")
+        .eq("chat_id", chatId)
+        .maybeSingle();
+
+      if (poesPendiente && new Date(poesPendiente.expira_en).getTime() > Date.now()) {
+        await supabase.from("digemid_poes_pendientes").delete().eq("chat_id", chatId);
+
+        if (!esPdf) {
+          await sendMessage(chatId, "⚠️ Ese archivo no es un PDF. Mándame tu POES en PDF, o escribe /poes de nuevo.");
+          return new Response("OK", { status: 200 });
+        }
+
+        await registrarPoesSubido(chatId, documentoRecibido.file_id, documentoRecibido.file_name ?? "");
+        return new Response("OK", { status: 200 });
+      }
+
+      if (!isAdmin(chatId)) {
+        return new Response("OK", { status: 200 });
+      }
 
       if (esPdf) {
         const caption = (update.message.caption ?? "").trim();

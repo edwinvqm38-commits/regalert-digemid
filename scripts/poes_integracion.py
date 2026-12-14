@@ -1,0 +1,259 @@
+"""Conecta el analizador de POES (agents/poes_*.py, ya probado desde el PR
+#136) con datos reales: Supabase, Storage, DeepSeek y la base de normas.
+
+Los modulos de agents/ deliberadamente no llaman a nada real (reciben `llm`
+y `buscar_normas` inyectados, para que sus pruebas no dependan de red ni
+cobren). Este archivo es el unico lugar que provee esas implementaciones
+reales, para no repetirlas en cada script que usa POES.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+from storage3.types import CreateOrUpdateBucketOptions
+from supabase import create_client
+
+from agents.poes_costo import Tarifa
+
+logger = logging.getLogger(__name__)
+
+BUCKET_NAME = "poes-usuarios"
+DEEPSEEK_MODEL = "deepseek-chat"
+_CODIGOS_REINTENTABLES = {429, 500, 502, 503, 504}
+
+# Tarifa de referencia para deepseek-chat (precios publicados por DeepSeek al
+# momento de escribir esto; VERIFICAR contra https://api-docs.deepseek.com/quick_start/pricing
+# antes de lanzar, ya que estos costos cambian del lado del proveedor sin
+# aviso aqui). Todo es configurable por variable de entorno para no requerir
+# un deploy de codigo si el precio real difiere.
+def tarifa_poes_desde_env() -> Tarifa:
+    return Tarifa(
+        usd_por_millon_entrada=float(os.getenv("POES_USD_POR_MILLON_ENTRADA", "0.28")),
+        usd_por_millon_salida=float(os.getenv("POES_USD_POR_MILLON_SALIDA", "1.10")),
+        usd_a_pen=float(os.getenv("POES_USD_A_PEN", "3.8")),
+        multiplicador_margen=float(os.getenv("POES_MULTIPLICADOR_MARGEN", "3.0")),
+        minimo_pen=float(os.getenv("POES_MINIMO_PEN", "15.0")),
+    )
+
+
+def load_env():
+    load_dotenv()
+    load_dotenv(Path.cwd().parent / ".env", override=False)
+
+
+def get_supabase():
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not url or not key:
+        raise ValueError("Faltan SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY")
+    return create_client(url, key)
+
+
+def ensure_poes_bucket(supabase) -> None:
+    """Crea el bucket privado de POES de usuarios si aun no existe (mismo
+    patron que scripts/backup_pdfs_to_storage.py para digemid-documentos)."""
+    existentes = {bucket.id for bucket in supabase.storage.list_buckets()}
+    if BUCKET_NAME in existentes:
+        return
+    supabase.storage.create_bucket(
+        BUCKET_NAME,
+        options=CreateOrUpdateBucketOptions(public=False, allowed_mime_types=["application/pdf"]),
+    )
+    logger.info("Bucket de POES creado: %s", BUCKET_NAME)
+
+
+def descargar_poes_pdf(supabase, storage_path: str) -> str:
+    """Descarga el PDF del usuario desde Storage a un archivo temporal y
+    devuelve su ruta local (pdf_extract.extract_pdf necesita una ruta, no
+    bytes en memoria)."""
+    contenido = supabase.storage.from_(BUCKET_NAME).download(storage_path)
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as temp_file:
+        temp_file.write(contenido)
+        return temp_file.name
+
+
+def cargar_catalogo_normas(supabase) -> dict[str, str | None]:
+    """{document_key: estado_vigencia} de TODA digemid_normas, tal como
+    espera agents.poes_analisis.analizar_poes."""
+    filas = supabase.table("digemid_normas").select("document_key, estado_vigencia").execute().data or []
+    return {f["document_key"]: f.get("estado_vigencia") for f in filas}
+
+
+def buscar_normas_reales(supabase, texto: str, limite: int = 8) -> list[dict]:
+    """Implementacion real de NormasFn (agents/poes_revision_ia.py): busqueda
+    de texto completo contra el mismo RPC que ya usa /consulta
+    (buscar_paginas_texto), con el estado_vigencia real de cada norma
+    encontrada -nunca se inventa ni se asume "vigente" por defecto."""
+    query = (texto or "").strip()[:2000]
+    if not query:
+        return []
+
+    try:
+        filas = supabase.rpc("buscar_paginas_texto", {"query_texto": query, "limite": limite * 2}).execute().data or []
+    except Exception:
+        logger.exception("buscar_paginas_texto fallo para POES")
+        return []
+
+    vistos: dict[str, dict] = {}
+    for fila in filas:
+        document_key = fila.get("document_key")
+        if not document_key or document_key in vistos:
+            continue
+        vistos[document_key] = {
+            "document_key": document_key,
+            "titulo": fila.get("title") or document_key,
+            "extracto": (fila.get("text_content") or "")[:900],
+        }
+        if len(vistos) >= limite:
+            break
+
+    if not vistos:
+        return []
+
+    estados = (
+        supabase.table("digemid_normas")
+        .select("document_key, estado_vigencia")
+        .in_("document_key", list(vistos.keys()))
+        .execute()
+        .data
+        or []
+    )
+    for fila in estados:
+        vistos[fila["document_key"]]["estado_vigencia"] = fila.get("estado_vigencia")
+
+    return list(vistos.values())
+
+
+def normas_recientes_reales(supabase, desde: datetime, limite: int = 12) -> list[dict]:
+    """Implementacion real del hook `normas_recientes` de
+    agents/poes_revision_ia.py: relaciones normativas CONFIRMADAS (nunca
+    pendientes, no se adivina) desde `desde`, con el fragmento literal como
+    evidencia -el mismo criterio de "nunca inventar" que ya rige
+    digemid_norma_relaciones en el resto del proyecto."""
+    relaciones = (
+        supabase.table("digemid_norma_relaciones")
+        .select("tipo_relacion, descripcion_afectada, fragmento_fuente, norma_afectada_id, resuelto_en")
+        .eq("estado", "confirmada")
+        .gte("resuelto_en", desde.isoformat())
+        .order("resuelto_en", desc=True)
+        .limit(limite)
+        .execute()
+        .data
+        or []
+    )
+    if not relaciones:
+        return []
+
+    ids = [r["norma_afectada_id"] for r in relaciones if r.get("norma_afectada_id")]
+    normas_por_id: dict[str, dict] = {}
+    if ids:
+        filas = (
+            supabase.table("digemid_normas")
+            .select("id, document_key, estado_vigencia")
+            .in_("id", ids)
+            .execute()
+            .data
+            or []
+        )
+        normas_por_id = {f["id"]: f for f in filas}
+
+    resultado = []
+    for r in relaciones:
+        norma = normas_por_id.get(r.get("norma_afectada_id"))
+        document_key = norma["document_key"] if norma else (r.get("descripcion_afectada") or "norma sin identificar")[:60]
+        resultado.append({
+            "document_key": document_key,
+            "titulo": f"{r['tipo_relacion']}: {r.get('descripcion_afectada') or ''}"[:200],
+            "extracto": (r.get("fragmento_fuente") or "")[:900],
+            "estado_vigencia": norma.get("estado_vigencia") if norma else None,
+        })
+    return resultado
+
+
+def _post_con_reintentos(url: str, intentos: int = 3, espera_base: float = 5.0, **kwargs) -> requests.Response:
+    ultimo_error: Exception | None = None
+    for intento in range(1, intentos + 1):
+        try:
+            response = requests.post(url, **kwargs)
+        except requests.RequestException as error:
+            ultimo_error = error
+        else:
+            if response.status_code not in _CODIGOS_REINTENTABLES:
+                return response
+            ultimo_error = requests.HTTPError(f"{response.status_code} para {url}")
+        if intento < intentos:
+            logger.warning("Intento %s/%s fallo (%s), reintentando en %ss...", intento, intentos, ultimo_error, espera_base)
+            time.sleep(espera_base)
+    raise ultimo_error  # type: ignore[misc]
+
+
+def call_deepseek_poes(system: str, user: str) -> str:
+    """Implementacion real de LlmFn (agents/poes_revision_ia.py). Sin API key
+    configurada, falla explicito -nunca simula una respuesta."""
+    api_key = os.getenv("DEEPSEEK_API_KEY")
+    if not api_key:
+        raise RuntimeError("Falta DEEPSEEK_API_KEY")
+
+    response = _post_con_reintentos(
+        "https://api.deepseek.com/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": DEEPSEEK_MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "max_tokens": 2048,
+            "temperature": 0,
+        },
+        timeout=90,
+    )
+    response.raise_for_status()
+    cuerpo = response.json()
+    contenido = cuerpo["choices"][0]["message"]["content"].strip()
+    return re.sub(r"^```(?:json)?|```$", "", contenido, flags=re.MULTILINE).strip()
+
+
+def escapar_html(texto: str) -> str:
+    """Escapa texto dinamico (IA, titulos del PDF) antes de meterlo en un
+    mensaje con parse_mode HTML; sin esto un '<' o '&' hace que Telegram
+    rechace el mensaje completo (400)."""
+    return html.escape(texto or "", quote=False)
+
+
+def enviar_mensaje_telegram_chat(chat_id: str, texto: str, teclado: list[list[dict]] | None = None) -> bool:
+    """A diferencia de enviar_mensaje_telegram() en otros scripts (que solo
+    manda al chat del admin), esta manda a CUALQUIER chat_id -necesario
+    porque un POES lo registra cualquier usuario, no solo el admin."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token:
+        logger.warning("Falta TELEGRAM_BOT_TOKEN; no se pudo avisar a %s", chat_id)
+        return False
+    payload = {"chat_id": chat_id, "text": texto, "parse_mode": "HTML"}
+    if teclado:
+        payload["reply_markup"] = json.dumps({"inline_keyboard": teclado})
+    try:
+        response = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", data=payload, timeout=30)
+        response.raise_for_status()
+        return True
+    except requests.RequestException:
+        logger.exception("No se pudo mandar mensaje de POES a %s", chat_id)
+        return False
+
+
+def ventana_monitoreo_diario(horas: int = 25) -> datetime:
+    """Horizonte de busqueda para normas_recientes_reales() en el monitoreo
+    diario: 25h (no 24h exactas) para no dejar un hueco si el cron de un dia
+    corrio con un poco de retraso respecto al de ayer."""
+    return datetime.now(timezone.utc) - timedelta(hours=horas)

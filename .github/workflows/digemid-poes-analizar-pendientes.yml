@@ -1,0 +1,49 @@
+name: DIGEMID - POES analizar pendientes
+
+on:
+  workflow_dispatch:
+    inputs:
+      limite:
+        description: "Maximo de POES a procesar en esta corrida"
+        required: false
+        default: "5"
+        type: string
+
+  # Corre seguido: el usuario ya subio el PDF y espera el analisis mecanico
+  # (gratis, sin IA) y la cotizacion en minutos, no al dia siguiente.
+  schedule:
+    - cron: "*/15 * * * *"
+
+concurrency:
+  group: digemid-poes-analizar-pendientes
+  cancel-in-progress: false
+
+jobs:
+  analizar-pendientes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Analizar y cotizar POES pendientes
+        run: |
+          LIMITE="${{ github.event_name == 'schedule' && '5' || inputs.limite }}"
+          python scripts/poes_analizar_pendientes.py --limite "$LIMITE"

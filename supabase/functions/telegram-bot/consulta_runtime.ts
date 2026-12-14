@@ -112,6 +112,18 @@ export type ConsultaRuntimeDependencies = {
   sources: (chunks: ConsultaChunk[]) => ConsultaRespuesta["sources"];
   formatRelacionesComoContexto: (relaciones: any[], norma: any) => string;
   formatRelacionesParaUsuario: (relaciones: any[], norma: any) => string;
+  /** Relaciones normativas para la ruta tematica/generica (sin identidad
+   * exacta de una sola norma): por cada document_key distinto entre los
+   * chunks permitidos, su norma y sus relaciones (deroga/modifica/etc.),
+   * mismo formato que getNormaConContenido. Antes del FASE de cierre de
+   * esta brecha, SOLO la ruta de identidad exacta llegaba a ver esto; la
+   * busqueda tematica/generica podia citar una norma derogada sin que el
+   * modelo (ni el usuario) se enterara. Opcional para no romper deps mas
+   * viejos que no la proveen -sin ella, simplemente no hay bloque de
+   * relaciones en esa ruta, como antes. */
+  getRelacionesTematicas?: (
+    documentKeys: string[],
+  ) => Promise<{ norma: any; relaciones: any[] }[]>;
   construirReporte: (
     norma: any,
     paginas: any[],
@@ -328,14 +340,27 @@ export async function answerConsultaRuntime(
       // a través del PDF completo o relaciones sin procedencia por página.
       const safeChunks = permitted as ConsultaChunk[];
       const allPermitted = safeChunks.length === chunks.length;
-      const relations = exact && allPermitted && intent.intent !== "article_lookup"
-        ? exact.relaciones
+      const puedeIncluirRelaciones = allPermitted && intent.intent !== "article_lookup";
+      const relations = exact && puedeIncluirRelaciones ? exact.relaciones : [];
+      // Ruta tematica/generica (sin identidad exacta de una norma): antes no
+      // llegaba ninguna relacion al modelo ni al usuario, asi que una norma
+      // derogada/modificada podia citarse como si siguiera intacta. Se busca
+      // por los document_key distintos que de verdad aparecen en el contexto
+      // permitido (nunca todos los chunks originales, para no reintroducir
+      // evidencia bloqueada por el gate de seguridad).
+      const tematicRelationBlocks = !exact && puedeIncluirRelaciones && deps.getRelacionesTematicas
+        ? await deps.getRelacionesTematicas(
+          [...new Set(safeChunks.map((c) => c.document_key).filter((k): k is string => !!k))],
+        )
         : [];
       const context = deps.buildContext(safeChunks);
       const thematicCriteria = theme ? `${thematicGuidance(theme)}\n\n` : "";
-      const userContent = `${thematicCriteria}Contexto:\n\n${context}${
-        exact ? deps.formatRelacionesComoContexto(relations, exact.norma) : ""
-      }\n\nPregunta: ${question}`;
+      const relacionesContexto = exact
+        ? deps.formatRelacionesComoContexto(relations, exact.norma)
+        : tematicRelationBlocks
+          .map((b) => deps.formatRelacionesComoContexto(b.relaciones, b.norma))
+          .join("");
+      const userContent = `${thematicCriteria}Contexto:\n\n${context}${relacionesContexto}\n\nPregunta: ${question}`;
       let answer: string | undefined;
       if (deps.deepseek) {
         try {
@@ -376,6 +401,10 @@ export async function answerConsultaRuntime(
           relations,
           exact.norma,
         );
+      } else if (tematicRelationBlocks.length) {
+        response.answer += tematicRelationBlocks
+          .map((b) => deps.formatRelacionesParaUsuario(b.relaciones, b.norma))
+          .join("");
       }
       return response;
     },

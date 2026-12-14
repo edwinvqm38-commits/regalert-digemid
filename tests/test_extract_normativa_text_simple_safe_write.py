@@ -17,6 +17,14 @@ def extraction(number, text, quality=0.9, *, method="pymupdf", ocr_used=False):
         posible_formula=False,
         posible_grafico=False,
         tables=None,
+        text_quality_score=None,
+        table_quality_score=None,
+        layout_quality_score=None,
+        possible_table=False,
+        table_requires_review=False,
+        table_diagnostics=None,
+        table_region_summary=None,
+        source_pdf_sha256=None,
     )
 
 

@@ -97,9 +97,14 @@ def revisar_poes(
     buscar_normas: NormasFn,
     llm: LlmFn,
     normas_recientes: Callable[[], list[dict]] | None = None,
+    titulos_existentes: list[str] | None = None,
 ) -> ReporteIA:
+    """`titulos_existentes` permite correr SOLO el chequeo de "normas_recientes"
+    (monitoreo diario de un POES ya revisado antes) sin repetir la revision
+    completa: se pasa `procedimientos=[]` y la lista de titulos que ya se
+    guardo de una revision anterior, en vez de reconstruirla desde cero."""
     rep = ReporteIA()
-    titulos: list[str] = []
+    titulos: list[str] = list(titulos_existentes or [])
     for proc in procedimientos:
         texto = texto_de_procedimiento(paginas, proc)
         titulo = titulo_de(texto, proc.numero)

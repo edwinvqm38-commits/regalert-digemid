@@ -207,6 +207,89 @@ class TestVentanaEstructural(unittest.TestCase):
         self.assertEqual(D.seleccionar_texto_relevante(texto, "CORTA"), texto)
 
 
+class TestNormalizacionGuionCortadoPorLinea(unittest.TestCase):
+    """Bug real detectado al inventariar las 5 relaciones confirmadas con
+    fragmento_verificado=false: el PDF corta un numero/codigo justo en el
+    salto de linea ("159-\\n2022"), y el colapso generico de espacios lo
+    convertia en "159- 2022" (con espacio) en vez de "159-2022" (como lo
+    cita, limpio, el fragmento) -un caracter de diferencia bastaba para que
+    fragmento_aparece_en_texto fallara con relaciones correctas."""
+
+    def test_rm_267_2025_numero_cortado_por_linea(self):
+        texto_real = "Artículo 4.- Derogar la Resolución Ministerial N° 159-\n2022/MINSA."
+        fragmento = "Artículo 4.- Derogar la Resolución Ministerial N° 159-2022/MINSA."
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_rm_899_2025_numero_cortado_por_linea(self):
+        texto_real = "aprobada por Resolución Ministerial N° 737-\n2010/MINSA"
+        fragmento = "aprobada por Resolución Ministerial N° 737-2010/MINSA"
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_rm_545_2019_numero_cortado_por_linea(self):
+        # Caso que diagnostique mal una vez (inspeccione la pagina equivocada
+        # del PDF real): el fragmento SI es cita literal del articulo
+        # operativo, solo que el numero esta cortado por el salto de linea
+        # igual que los otros casos.
+        texto_real = "aprobado con Resolución Ministerial N° 1361-\n2018/MINSA"
+        fragmento = "aprobado con Resolución Ministerial N° 1361-2018/MINSA"
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_ds_23_2005_sin_pdf_sigue_sin_poder_verificarse(self):
+        # Caso #1 del inventario: no hay texto real contra el cual comparar
+        # (el PDF nunca se pudo descargar), asi que NINGUNA normalizacion
+        # puede "arreglar" esto -debe seguir dando False hasta que exista
+        # el texto real.
+        self.assertFalse(D.fragmento_aparece_en_texto("Decreto Supremo N° 014-2002-SA", ""))
+
+    def test_guion_seguido_de_espacio_real_no_se_toca(self):
+        # Una lista con guiones ("- item") NO tiene un salto de linea PEGADO
+        # al guion (el guion esta al INICIO de la linea siguiente, no al
+        # final de la anterior): esta regla no debe fusionar nada aqui.
+        texto = "Deróguense las siguientes normas:\n- DS 001-2020\n- DS 002-2021"
+        normalizado = D.normalizar_para_comparar(texto)
+        self.assertIn("- ds 001-2020", normalizado)
+        self.assertIn("- ds 002-2021", normalizado)
+
+
+class TestNormalizacionComillasTipograficas(unittest.TestCase):
+    """Caso real RM-339-2024: el PDF usa comillas curvas ("Gestión...") y
+    el fragmento guardado usa comillas rectas ("Gestión..."). Es tipografia,
+    no contenido -se normaliza SOLO para comparar, nunca se reescribe la
+    evidencia original (fragmento_fuente) guardada en la base."""
+
+    def test_comillas_dobles_curvas_equivalen_a_rectas(self):
+        texto_real = "la Directiva “Gestión del Sistema Integrado”, aprobada por..."
+        fragmento = 'la Directiva "Gestión del Sistema Integrado", aprobada por...'
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_comillas_simples_curvas_equivalen_a_rectas(self):
+        texto_real = "conocida como ‘Directiva SISMED’ en el sector"
+        fragmento = "conocida como 'Directiva SISMED' en el sector"
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+    def test_no_altera_el_fragmento_fuente_original(self):
+        # normalizar_para_comparar() es puramente para LA COMPARACION: no
+        # debe haber ningun camino en el que el valor normalizado se guarde
+        # de vuelta como si fuera el fragmento_fuente real.
+        original = "la Directiva “Gestión del Sistema”"
+        normalizado = D.normalizar_para_comparar(original)
+        self.assertNotEqual(original, normalizado)
+        self.assertEqual(original, "la Directiva “Gestión del Sistema”")
+
+    def test_rm_339_2024_caso_real_combina_guion_y_comillas(self):
+        # El caso real tenia AMBOS problemas en el mismo fragmento: un
+        # codigo cortado por salto de linea Y una comilla tipografica.
+        texto_real = (
+            "de la Directiva Administrativa N° \n249-MINSA/2018/DIGEMID, "
+            "“Gestión del Sistema Integrado de Suministro Público”"
+        )
+        fragmento = (
+            'de la Directiva Administrativa N° 249-MINSA/2018/DIGEMID, '
+            '"Gestión del Sistema Integrado de Suministro Público"'
+        )
+        self.assertTrue(D.fragmento_aparece_en_texto(fragmento, texto_real))
+
+
 class TestEstadosDeepSeek(unittest.TestCase):
     """H-03: un error del modelo nunca puede equivaler a 'cero relaciones'."""
 
@@ -491,6 +574,279 @@ class TestIdempotenciaConForce(unittest.TestCase):
         self._correr(self.db, {"articulos": "articulo 12", "descripcion": "deroga art 12",
                                "fragmento": "Derogar el articulo 12"})
         self.assertEqual(len(self.db.relaciones), 2)
+
+
+# ---------------------------------------------------------------------------
+# FASE 1 · confidence_score / ai_reasoning / effective_date
+# ---------------------------------------------------------------------------
+class TestValidarConfianzaRelacion(unittest.TestCase):
+    def test_numero_valido_se_acepta(self):
+        self.assertEqual(D.validar_confianza_relacion(0.95), 0.95)
+        self.assertEqual(D.validar_confianza_relacion(0), 0.0)
+        self.assertEqual(D.validar_confianza_relacion(1), 1.0)
+
+    def test_ausente_o_nulo_es_none(self):
+        self.assertIsNone(D.validar_confianza_relacion(None))
+
+    def test_fuera_de_rango_es_none(self):
+        self.assertIsNone(D.validar_confianza_relacion(1.5))
+        self.assertIsNone(D.validar_confianza_relacion(-0.1))
+
+    def test_texto_o_booleano_es_none(self):
+        # bool es subclase de int en Python: se excluye explicitamente porque
+        # "confianza: true" no es un numero de confianza real.
+        self.assertIsNone(D.validar_confianza_relacion("alta"))
+        self.assertIsNone(D.validar_confianza_relacion(True))
+
+
+class TestValidarFechaVigencia(unittest.TestCase):
+    """"No aceptar fechas inferidas": la fecha solo se guarda si el propio
+    fragmento (ya verificado contra el documento) habla de vigencia y
+    menciona el mismo año."""
+
+    def test_fecha_explicita_y_mencionada_en_fragmento_se_acepta(self):
+        fragmento = "El presente Decreto entrara en vigencia el 1 de enero de 2027."
+        self.assertEqual(D.validar_fecha_vigencia("2027-01-01", fragmento), "2027-01-01")
+
+    def test_fecha_sin_mencion_de_vigencia_en_fragmento_se_descarta(self):
+        # El modelo "calculo" una fecha a partir de un plazo relativo, pero el
+        # fragmento no dice nada de vigencia: exactamente el caso que no hay
+        # que aceptar.
+        fragmento = "El presente Decreto entrara en vigor a los noventa (90) dias de su publicacion."
+        self.assertIsNone(D.validar_fecha_vigencia("2027-01-01", fragmento))
+
+    def test_fecha_con_anio_distinto_al_fragmento_se_descarta(self):
+        fragmento = "Entrara en vigencia el 1 de enero de 2026."
+        self.assertIsNone(D.validar_fecha_vigencia("2027-01-01", fragmento))
+
+    def test_formato_invalido_se_descarta(self):
+        self.assertIsNone(D.validar_fecha_vigencia("1 de enero de 2027", "vigencia 2027"))
+        self.assertIsNone(D.validar_fecha_vigencia("2027-13-01", "vigencia 2027"))
+
+    def test_ausente_es_none(self):
+        self.assertIsNone(D.validar_fecha_vigencia(None, "cualquier fragmento con vigencia 2027"))
+
+
+class TestProcesarNormaFase1(unittest.TestCase):
+    """Los 3 campos nuevos, de punta a punta a traves de procesar_norma."""
+
+    def setUp(self):
+        self.db = SupabaseFalso(
+            paginas=[{"page_number": 1, "text_normalized": TEXTO_NORMA, "text_raw": None}]
+        )
+
+    def _correr(self, relacion_ia):
+        original = D.call_deepseek
+        D.call_deepseek = lambda *a, **k: (D.ESTADO_OK, {"relaciones": [relacion_ia]})
+        try:
+            D.procesar_norma(
+                self.db,
+                {"id": "origen-1", "document_key": "RM-500-2025",
+                 "tipo_norma": "RM", "numero": "500", "anio": 2025},
+                "clave-falsa",
+                CATALOGO_FALSO,
+            )
+        finally:
+            D.call_deepseek = original
+        return self.db.relaciones[0]
+
+    def test_confianza_y_razonamiento_validos_se_guardan(self):
+        fila = self._correr({
+            "tipo_relacion": "deroga", "tipo_norma": "LEY", "numero": "29459", "anio": None,
+            "articulos_afectados": "10", "alcance": "parcial",
+            "descripcion": "Deroga el articulo 10 de la Ley 29459",
+            "fragmento": "Derogar el articulo 10 de la Ley N° 29459.",
+            "confianza_relacion": 0.9,
+            "razonamiento": "El verbo 'derogar' es explicito y la norma afectada esta identificada por numero.",
+            "fecha_vigencia": None,
+        })
+        self.assertEqual(fila["confidence_score"], 0.9)
+        self.assertIn("explicito", fila["ai_reasoning"])
+        self.assertIsNone(fila["effective_date"])
+
+    def test_fecha_vigencia_inventada_se_descarta_pero_la_relacion_se_guarda(self):
+        """Una fecha invalida NUNCA debe bloquear el registro de la relacion
+        misma -solo se descarta el campo effective_date."""
+        fila = self._correr({
+            "tipo_relacion": "deroga", "tipo_norma": "LEY", "numero": "29459", "anio": None,
+            "articulos_afectados": "10", "alcance": "parcial",
+            "descripcion": "Deroga el articulo 10 de la Ley 29459",
+            "fragmento": "Derogar el articulo 10 de la Ley N° 29459.",
+            "confianza_relacion": 0.9,
+            "razonamiento": "explicito",
+            "fecha_vigencia": "2099-01-01",
+        })
+        self.assertIsNone(fila["effective_date"])
+        self.assertEqual(fila["tipo_relacion"], "deroga")
+
+    def test_sin_los_campos_nuevos_no_falla_y_guarda_none(self):
+        """Compatibilidad: una respuesta del modelo sin estos 3 campos (ej. si
+        el prompt cambia de nuevo) no debe romper el pipeline."""
+        fila = self._correr({
+            "tipo_relacion": "deroga", "tipo_norma": "LEY", "numero": "29459", "anio": None,
+            "articulos_afectados": "10", "alcance": "parcial",
+            "descripcion": "Deroga el articulo 10 de la Ley 29459",
+            "fragmento": "Derogar el articulo 10 de la Ley N° 29459.",
+        })
+        self.assertIsNone(fila["confidence_score"])
+        self.assertIsNone(fila["ai_reasoning"])
+        self.assertIsNone(fila["effective_date"])
+
+
+class TestAnalyzerVersionFase1(unittest.TestCase):
+    def test_version_subio_a_3(self):
+        self.assertGreaterEqual(D.ANALYZER_VERSION, 3)
+
+
+# ---------------------------------------------------------------------------
+# FASE 2 · taxonomia ampliada (complementa/reglamenta/aclara/anula_*)
+# ---------------------------------------------------------------------------
+class TestFase2NuevosTipos(unittest.TestCase):
+    def test_version_subio_a_4(self):
+        self.assertEqual(D.ANALYZER_VERSION, 4)
+
+    def test_los_5_tipos_nuevos_son_validos(self):
+        nuevos = {
+            "complementa", "reglamenta", "aclara",
+            "anula_acto_administrativo", "anula_disposicion_normativa",
+        }
+        self.assertTrue(nuevos.issubset(D.TIPOS_RELACION_VALIDOS))
+
+    def test_ninguno_de_los_5_nuevos_tiene_efecto_en_vigencia(self):
+        """Espejo de la regla real que vive en
+        supabase/functions/telegram-bot/index.ts::ESTADO_VIGENCIA_POR_RELACION.
+        No hay forma de importar TS desde este test; esto solo verifica que
+        el lado Python declara la misma intencion, para que un cambio futuro
+        en uno de los dos lados sin el otro se note en la revision de codigo."""
+        nuevos = {
+            "complementa", "reglamenta", "aclara",
+            "anula_acto_administrativo", "anula_disposicion_normativa",
+        }
+        self.assertTrue(nuevos.issubset(D.TIPOS_RELACION_SIN_EFECTO_EN_VIGENCIA))
+
+    def test_deroga_modifica_deja_sin_efecto_sustituye_si_tienen_efecto(self):
+        con_efecto = {"deroga", "modifica", "deja_sin_efecto", "sustituye"}
+        self.assertFalse(con_efecto & D.TIPOS_RELACION_SIN_EFECTO_EN_VIGENCIA)
+
+
+CATALOGO_REAL_FASE2 = CATALOGO_FALSO + [
+    {"id": "rd-59-2022", "document_key": "RD-59-2022", "tipo_norma": "RD", "numero": "59", "anio": 2022},
+    {"id": "rm-792-2024", "document_key": "RM-792-2024", "tipo_norma": "RM", "numero": "792", "anio": 2024},
+]
+
+
+class TestCasosRealesFase2(unittest.TestCase):
+    """Los 4 casos que pide la validacion de FASE 2, con texto verbatim de
+    normas DIGEMID reales (confirmado contra produccion: ver el reporte de
+    la corrida real del workflow digemid-normativa-detectar-derogaciones,
+    18-sep-2026). No son ejemplos inventados."""
+
+    def _correr(self, origen, relaciones_ia, texto_pagina, catalogo=None):
+        # El texto de la pagina DEBE contener el "fragmento" citado por cada
+        # relacion -igual que en produccion- para que fragmento_aparece_en_texto
+        # lo pueda verificar de verdad, no solo simular un happy path.
+        self.db = SupabaseFalso(
+            paginas=[{"page_number": 1, "text_normalized": texto_pagina, "text_raw": None}]
+        )
+        original = D.call_deepseek
+        D.call_deepseek = lambda *a, **k: (D.ESTADO_OK, {"relaciones": relaciones_ia})
+        try:
+            return D.procesar_norma(self.db, origen, "clave-falsa", catalogo or CATALOGO_REAL_FASE2)
+        finally:
+            D.call_deepseek = original
+
+    def test_caso_modificacion_real_rm_894_2024(self):
+        fragmento = (
+            "Artículo 1.- Modificar el rubro Autorización de Uso del Anexo de la "
+            "Resolución Ministerial N° 792-2024-MINSA, que aprueba lista complementaria "
+            "de medicamentos para el tratamiento de tuberculosis al Petitorio Nacional "
+            "Único de Medicamentos Esenciales del Sector Salud, respecto al medicamento "
+            "Pretomanid 200 mg tableta"
+        )
+        insertadas = self._correr(
+            {"id": "origen-1", "document_key": "RM-894-2024", "tipo_norma": "RM", "numero": "894", "anio": 2024},
+            [{
+                "tipo_relacion": "modifica", "tipo_norma": "RM", "numero": "792", "anio": 2024,
+                "articulos_afectados": "Anexo, rubro Autorización de Uso", "alcance": "parcial",
+                "descripcion": "Modifica el rubro Autorización de Uso del Anexo de la RM N° 792-2024-MINSA",
+                "fragmento": fragmento,
+                "confianza_relacion": 1.0,
+                "razonamiento": "Verbo 'Modificar' explicito sobre un rubro puntual del anexo de la RM 792-2024.",
+                "fecha_vigencia": None,
+            }],
+            texto_pagina=f"RESOLUCION MINISTERIAL N° 894-2024/MINSA\n\nSE RESUELVE:\n\n{fragmento}",
+        )
+        self.assertEqual(insertadas, 1)
+        fila = self.db.relaciones[0]
+        self.assertEqual(fila["tipo_relacion"], "modifica")
+        self.assertEqual(fila["alcance"], "parcial")
+        self.assertEqual(fila["norma_afectada_id"], "rm-792-2024")
+        self.assertTrue(fila["fragmento_verificado"])
+
+    def test_caso_derogacion_total_real_rm_63_2026(self):
+        fragmento = (
+            "Artículo 2.- Derogar la Resolución Directoral N° 059-2022-DIGEMID-DG-MINSA "
+            "de fecha 14 de junio de 2022."
+        )
+        insertadas = self._correr(
+            {"id": "origen-2", "document_key": "RM-63-2026", "tipo_norma": "RM", "numero": "63", "anio": 2026},
+            [{
+                "tipo_relacion": "deroga", "tipo_norma": "RD", "numero": "59", "anio": 2022,
+                "articulos_afectados": None, "alcance": "total",
+                "descripcion": "Deroga la RD N° 059-2022-DIGEMID-DG-MINSA",
+                "fragmento": fragmento,
+                "confianza_relacion": 1.0,
+                "razonamiento": "Verbo 'Derogar' explicito, norma identificada por numero completo, sin acotar articulos.",
+                "fecha_vigencia": None,
+            }],
+            texto_pagina=f"RESOLUCION MINISTERIAL N° 63-2026/MINSA\n\nSE RESUELVE:\n\n{fragmento}",
+        )
+        self.assertEqual(insertadas, 1)
+        fila = self.db.relaciones[0]
+        self.assertEqual(fila["tipo_relacion"], "deroga")
+        self.assertEqual(fila["alcance"], "total")
+        self.assertEqual(fila["norma_afectada_id"], "rd-59-2022")
+
+    def test_caso_deja_sin_efecto_real_ds_18_2020(self):
+        fragmento = "Artículo 2.- Dejar sin efecto la Resolución Ministerial N° 255-2020-MINSA."
+        insertadas = self._correr(
+            {"id": "origen-3", "document_key": "DS-18-2020", "tipo_norma": "DS", "numero": "18", "anio": 2020},
+            [{
+                "tipo_relacion": "deja_sin_efecto", "tipo_norma": "RM", "numero": "255", "anio": 2020,
+                "articulos_afectados": None, "alcance": "total",
+                "descripcion": "Deja sin efecto la RM N° 255-2020-MINSA",
+                "fragmento": fragmento,
+                "confianza_relacion": 1.0,
+                "razonamiento": "Verbo 'Dejar sin efecto' explicito sobre norma identificada por numero, sin acotar articulos.",
+                "fecha_vigencia": None,
+            }],
+            texto_pagina=f"DECRETO SUPREMO N° 18-2020-SA\n\nDECRETA:\n\n{fragmento}",
+        )
+        self.assertEqual(insertadas, 1)
+        fila = self.db.relaciones[0]
+        self.assertEqual(fila["tipo_relacion"], "deja_sin_efecto")
+        # RM-255-2020 no esta en el catalogo de prueba: no se inventa un vinculo.
+        self.assertIsNone(fila["norma_afectada_id"])
+
+    def test_caso_solo_cita_sin_modificar_no_genera_relacion(self):
+        """Una norma que solo cita a otra ('de conformidad con la Ley N°
+        26842, Ley General de Salud') sin verbo juridico de efecto: el
+        modelo (bien comportado) devuelve una lista vacia, y procesar_norma
+        no debe fabricar ninguna relacion ni fallar."""
+        insertadas = self._correr(
+            {"id": "origen-4", "document_key": "RM-100-2025", "tipo_norma": "RM", "numero": "100", "anio": 2025},
+            [],
+            texto_pagina=(
+                "RESOLUCION MINISTERIAL N° 100-2025/MINSA\n\nSE RESUELVE:\n\n"
+                "Articulo 1.- Aprobar el procedimiento X, de conformidad con lo dispuesto "
+                "en la Ley N° 26842, Ley General de Salud."
+            ),
+        )
+        self.assertEqual(insertadas, 0)
+        self.assertEqual(self.db.relaciones, [])
+        # Se marca analizada igual (no queda atascada reintentando para siempre).
+        actualizacion_normas = [u for u in self.db.updates if u[0] == "digemid_normas"]
+        self.assertTrue(any(u[1].get("derogacion_analizada") for u in actualizacion_normas))
 
 
 if __name__ == "__main__":

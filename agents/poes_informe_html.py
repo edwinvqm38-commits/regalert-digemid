@@ -6,7 +6,7 @@ detalle de las normas, y devuelve un unico HTML autocontenido (sin recursos
 externos). Estructura de papel:
 
   1. Encabezado con datos del documento y ESTADO GENERAL (semaforo con texto).
-  2. Checklist de levantamiento de observaciones (A: contenido segun IA,
+  2. Hoja de levantamiento de observaciones (A: contenido segun IA,
      N: citas normativas, E: estructura del documento, R: revision incompleta),
      con casillas Levantada / Por confirmar / No aplica, responsable y fecha.
   3. Anexo de referencias normativas: cada norma lleva un numero [n] y su URL
@@ -53,6 +53,8 @@ ESTADO_CITA = {
     "no_esta_en_base": ("baja", "norma que no está en la base de RegAlert", "Verificar manualmente su vigencia."),
 }
 ETIQUETA_SEV = {"alta": "ALTA", "media": "MEDIA", "baja": "BAJA"}
+# Plazos: propuesta interna de RegAlert para ordenar el trabajo, no un plazo oficial.
+PLAZO_SEV = {"alta": "Corregir de inmediato", "media": "Dentro de 30 días", "baja": "En la próxima revisión anual"}
 
 
 def _e(valor) -> str:
@@ -159,6 +161,12 @@ class Fila:
     comparacion: str | None = None  # 'nueva' | 'persistente' (si hay revision anterior)
     levantada_antes: bool = False
     codigo: str = ""
+    # Guia de levantamiento (IA): pagina del POES, que dice, redaccion propuesta, documentos.
+    pagina: str = ""  # texto listo para mostrar: "pág. 21" o "desde la pág. 21"
+    pagina_num: int | None = None
+    en_poes: str | None = None
+    texto_sugerido: str | None = None
+    evidencia: list[str] = field(default_factory=list)
 
 
 def _huella(h: dict) -> tuple:
@@ -214,11 +222,30 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
             et = _etiqueta_poe(i)
             if et not in aplica:
                 aplica.append(et)
+        guia = next((i for i in items if i.get("accion")), principal)
+        evidencia: list[str] = []
+        for i in items:
+            for e in i.get("evidencia") or []:
+                if isinstance(e, str) and e.strip() and e.strip() not in evidencia:
+                    evidencia.append(e.strip())
+        paginas = []
+        for i in items:
+            exacta = i.get("pagina")
+            ini = i.get("pagina_inicio")
+            if exacta:
+                paginas.append(f"pág. {int(exacta)}")
+            elif ini:
+                paginas.append(f"desde la pág. {int(ini)}")
+        pagina_txt = ", ".join(dict.fromkeys(paginas))
+        nums = [int(i.get("pagina") or i.get("pagina_inicio")) for i in items if i.get("pagina") or i.get("pagina_inicio")]
         return Fila(
             origen="A", grupo=grupo, sev=principal.get("severidad", "baja"),
             titulo=ETIQUETA_TIPO.get(principal.get("tipo", ""), principal.get("tipo", "")),
             texto=principal.get("descripcion", ""),
-            accion=ACCION_TIPO.get(principal.get("tipo", ""), "Revisar este punto."),
+            accion=guia.get("accion") or ACCION_TIPO.get(principal.get("tipo", ""), "Revisar este punto."),
+            pagina=pagina_txt, pagina_num=min(nums) if nums else None,
+            en_poes=guia.get("en_poes") or None, texto_sugerido=guia.get("texto_sugerido") or None,
+            evidencia=evidencia[:4],
             banderas=banderas, articulo=con_cita.get("articulo"), cita=con_cita.get("cita"),
             aplica_a=aplica if len(aplica) > 1 else [], huellas=[_huella(i) for i in items],
             refs=[0] if clave else [],  # se numera al ordenar (abajo)
@@ -335,6 +362,37 @@ def _comparar(filas: list[Fila], anterior: dict | None, normas: dict[str, dict])
     return {"fecha": anterior.get("fecha"), "nuevas": nuevas, "persistentes": persistentes, "resueltas": resueltas}
 
 
+def _ruta(filas: list[Fila]) -> list[dict]:
+    """Resumen por procedimiento/tema, ordenado por pagina del POES."""
+    grupos: dict[str, dict] = {}
+    for f in filas:
+        g = grupos.setdefault(f.grupo, {"nombre": f.grupo, "paginas": [], "codigos": [], "alta": 0, "media": 0, "baja": 0, "origen": f.origen})
+        if f.pagina_num:
+            g["paginas"].append(f.pagina_num)
+        g["codigos"].append(f.codigo)
+        g[f.sev if f.sev in ORDEN_SEV else "baja"] += 1
+    filas_ruta = []
+    for g in grupos.values():
+        pag = min(g["paginas"]) if g["paginas"] else None
+        g["donde"] = f"pág. {pag}" if pag else ("Todo el manual" if g["origen"] == "A" else "Documento")
+        g["orden"] = (0 if pag else 1, pag or 0)
+        filas_ruta.append(g)
+    return sorted(filas_ruta, key=lambda g: g["orden"])
+
+
+def _expediente(filas: list[Fila]) -> list[tuple[str, list[str]]]:
+    """Documentos de sustento sugeridos, sin repetir, con las observaciones que los piden."""
+    vistos: dict[str, tuple[str, list[str]]] = {}
+    for f in filas:
+        for doc in f.evidencia:
+            clave = _normalizar(doc)
+            if clave not in vistos:
+                vistos[clave] = (doc, [])
+            if f.codigo not in vistos[clave][1]:
+                vistos[clave][1].append(f.codigo)
+    return sorted(vistos.values(), key=lambda t: (-len(t[1]), t[0].lower()))
+
+
 def construir_informe_html(
     *,
     file_name: str,
@@ -382,8 +440,8 @@ def construir_informe_html(
     w('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">')
     w('<meta name="viewport" content="width=device-width, initial-scale=1">')
     w(f"<title>Informe de estado del POES — {_e(file_name)}</title><style>{_CSS}</style></head><body>")
-    w('<nav class="nav-pantalla"><a href="#estado">Estado</a><a href="#checklist">Checklist</a>'
-      '<a href="#anexo">Referencias</a><a href="#validacion">Validación</a>'
+    w('<nav class="nav-pantalla"><a href="#estado">Estado</a><a href="#ruta">Ruta</a><a href="#checklist">Observaciones</a>'
+      '<a href="#expediente">Expediente</a><a href="#anexo">Referencias</a><a href="#validacion">Validación</a>'
       '<button type="button" id="copiar">Copiar avance</button>'
       '<button type="button" onclick="window.print()">Imprimir / PDF</button></nav>')
     w('<main class="hoja">')
@@ -425,23 +483,43 @@ def construir_informe_html(
     w('<p class="progreso pantalla">Avance: <b id="lev">0</b> levantadas · <b id="conf">0</b> por confirmar · '
       f'<b id="tot">{len(filas)}</b> en total.</p>')
 
-    w('<section id="checklist"><h2>1. Checklist de levantamiento de observaciones</h2>')
-    w('<div class="filtros pantalla"><span>Mostrar:</span><button type="button" data-f="todas" class="on">Todas</button>'
-      '<button type="button" data-f="alta">Solo alta</button><button type="button" data-f="media">Alta y media</button></div>')
-    w('<p class="nota">Marca una opción por fila: <b>Levantada</b> (ya corregida en el manual), '
-      '<b>Por confirmar</b> (requiere validación del Director Técnico o de la fuente oficial) o '
-      '<b>No aplica</b> (con justificación). Los números [n] remiten al Anexo de referencias.</p>')
-    if not filas:
+    # --- Ruta de actualizacion: que paginas del POES tocar, en orden
+    w('<section id="ruta"><h2>1. Ruta de actualización del POES</h2>')
+    w('<p class="nota">Orden sugerido para corregir el manual: de la página más baja a la más alta. '
+      'Cada código lleva al detalle de la observación. Plazos sugeridos por prioridad (propuesta de RegAlert, '
+      f'no un plazo oficial): alta = {_e(PLAZO_SEV["alta"].lower())}; media = {_e(PLAZO_SEV["media"].lower())}; '
+      f'baja = {_e(PLAZO_SEV["baja"].lower())}.</p>')
+    ruta = _ruta(filas)
+    if not ruta:
         w("<p>Sin observaciones.</p>")
     else:
-        w('<table class="check"><thead><tr><th class="c-cod">N°</th><th class="c-pri">Prioridad</th>'
-          '<th class="c-obs">Observación</th><th class="c-acc">Acción requerida</th>'
-          '<th class="c-est">Estado</th><th class="c-res">Responsable / fecha</th></tr></thead><tbody>')
+        w('<table class="ruta"><thead><tr><th>Dónde</th><th>Procedimiento / tema</th><th>Alta</th><th>Media</th><th>Baja</th>'
+          '<th>Observaciones</th></tr></thead><tbody>')
+        for r in ruta:
+            cods = " ".join(f'<a href="#obs-{_e(c)}">{_e(c)}</a>' for c in r["codigos"])
+            conteos = "".join(
+                f'<td data-label="{et}">{r[k]}</td>' if r[k] else f'<td class="vacio" data-label="{et}"></td>'
+                for k, et in (("alta", "Alta"), ("media", "Media"), ("baja", "Baja"))
+            )
+            w(f'<tr><td class="cod">{_e(r["donde"])}</td><td>{_e(r["nombre"])}</td>{conteos}<td>{cods}</td></tr>')
+        w("</tbody></table>")
+    w("</section>")
+
+    w('<section id="checklist"><h2>2. Hoja de levantamiento de observaciones</h2>')
+    w('<div class="filtros pantalla"><span>Mostrar:</span><button type="button" data-f="todas" class="on">Todas</button>'
+      '<button type="button" data-f="alta">Solo alta</button><button type="button" data-f="media">Alta y media</button></div>')
+    w('<p class="nota">Cada observación indica <b>dónde</b> corregir (página del POES), <b>qué exige la norma</b>, '
+      '<b>qué hacer</b> y <b>qué documentos</b> lo sustentan. Marca una opción por observación: '
+      '<b>Levantada</b> (ya corregida en el manual), <b>Por confirmar</b> (requiere validación del Director '
+      'Técnico o de la fuente oficial) o <b>No aplica</b> (con justificación). Los números [n] remiten al Anexo de '
+      'referencias. Las <i>redacciones propuestas</i> y los documentos sugeridos son ayudas de la IA: valídalas '
+      'antes de incorporarlas.</p>')
+    if filas:
         grupo_actual = None
         for f in filas:
             if f.grupo != grupo_actual:
                 grupo_actual = f.grupo
-                w(f'<tr class="grupo" data-grupo="{_e(grupo_actual)}"><th colspan="6">{_e(grupo_actual)}</th></tr>')
+                w(f'<h3 class="grupo" data-grupo="{_e(grupo_actual)}">{_e(grupo_actual)}</h3>')
             banderas = "".join(f'<span class="flag">{_e(b)}</span> ' for b in f.banderas)
             if f.comparacion == "nueva":
                 banderas += '<span class="flag nueva">NUEVA</span> '
@@ -449,35 +527,62 @@ def construir_informe_html(
                 banderas += '<span class="flag persiste">PERSISTE</span> '
                 if f.levantada_antes:
                     banderas += '<span class="flag persiste">La marcaste como levantada y sigue apareciendo</span> '
+            if f.origen == "A":
+                banderas += ('<span class="flag ok">Sustentada en la norma</span> ' if f.cita
+                             else '<span class="flag">Orientativa: confirmar con el Director Técnico</span> ')
             refs_html = f' <span class="refs">Base: {_chips_ref(f.refs)}</span>' if f.refs else ""
-            aplica = (f'<p class="aplica">Aplica a: {_e(", ".join(f.aplica_a))}</p>' if f.aplica_a else "")
             if f.cita and f.articulo:
-                detalle = f'<p class="cita"><b>{_e(f.articulo)}</b> — «{_e(f.cita)}»</p>'
+                norma_html = f'<p class="cita"><b>{_e(f.articulo)}</b> — «{_e(f.cita)}»</p>'
             elif f.cita:
-                detalle = f'<p class="cita">«{_e(f.cita)}»</p>'
+                norma_html = f'<p class="cita">«{_e(f.cita)}»</p>'
             elif f.origen == "A" and f.refs:
-                detalle = f'<p class="cita sin">Artículo no determinado con certeza: ubícalo en la norma {_chips_ref(f.refs)}.</p>'
+                norma_html = f'<p class="cita sin">Artículo no determinado con certeza: ubícalo en la norma {_chips_ref(f.refs)}.</p>'
             else:
-                detalle = ""
+                norma_html = ""
+            if f.refs and norma_html and f.origen == "A":
+                norma_html += f'<p class="meta">Norma completa: {_chips_ref(f.refs)} (ver Anexo)</p>'
+            aplica = (f'<p class="aplica">Aplica a: {_e(", ".join(f.aplica_a))}</p>' if f.aplica_a else "")
+            bloques = []
+            if f.en_poes:
+                bloques.append(f'<div class="o-bl"><h4>Qué dice su POES</h4><p>{_e(f.en_poes)}</p></div>')
+            if norma_html:
+                bloques.append(f'<div class="o-bl"><h4>Qué exige la norma</h4>{norma_html}</div>')
+            hacer = f"<p>{_e(f.accion)}</p>"
+            if f.texto_sugerido:
+                hacer += f'<p class="sug"><b>Redacción propuesta:</b> «{_e(f.texto_sugerido)}»</p>'
+            bloques.append(f'<div class="o-bl o-full"><h4>Qué hacer</h4>{hacer}</div>')
+            if f.evidencia:
+                items = "".join(f"<li>{_e(e)}</li>" for e in f.evidencia)
+                bloques.append(f'<div class="o-bl o-full"><h4>Documentos que lo sustentan</h4><ul>{items}</ul></div>')
+            donde = f' <span class="pag">{"Pág. " + _e(f.pagina.replace("pág. ", "")) if f.pagina.startswith("pág.") else _e(f.pagina)}</span>' if f.pagina else ""
             cid = _e(f.codigo)
-            w(f'<tr id="obs-{cid}" class="fila sev-{_e(f.sev)}" data-sev="{_e(f.sev)}" data-grupo="{_e(f.grupo)}">'
-              f'<td data-label="N°" class="cod">{cid}</td>'
-              f'<td data-label="Prioridad">{_insignia_sev(f.sev)}</td>'
-              f'<td data-label="Observación"><b>{_e(f.titulo)}</b>{refs_html}<p class="txt">{_e(f.texto)}</p>'
-              f'{detalle}{aplica}{banderas}</td>'
-              f'<td data-label="Acción requerida">{_e(f.accion)}</td>'
-              f'<td data-label="Estado" class="est-col">'
+            w(f'<article id="obs-{cid}" class="fila sev-{_e(f.sev)}" data-sev="{_e(f.sev)}" data-grupo="{_e(f.grupo)}">'
+              f'<header class="o-cab"><span class="cod">{cid}</span> {_insignia_sev(f.sev)} <b>{_e(f.titulo)}</b>{donde}{refs_html}'
+              f'<span class="plazo">Plazo sugerido: {_e(PLAZO_SEV.get(f.sev, ""))}</span></header>'
+              f'<p class="txt">{_e(f.texto)}</p>{aplica}<p>{banderas}</p>'
+              f'<div class="o-cuerpo">{"".join(bloques)}</div>'
+              f'<footer class="o-pie"><span class="est-col">'
               f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="lev"><i></i>Levantada</label>'
               f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="conf"><i></i>Por confirmar</label>'
-              f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="na"><i></i>No aplica</label></td>'
-              f'<td data-label="Responsable / fecha"><input class="campo" type="text" placeholder="Responsable">'
-              f'<input class="campo" type="text" placeholder="Fecha"></td></tr>')
-        w("</tbody></table>")
+              f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="na"><i></i>No aplica</label></span>'
+              f'<input class="campo" type="text" placeholder="Responsable"><input class="campo" type="text" placeholder="Fecha">'
+              f'<input class="campo" type="text" placeholder="Documento / folio que lo acredita"></footer></article>')
     if otras_vigentes:
         w(f'<p class="nota">Citas vigentes, sin acción requerida: {_e(", ".join(otras_vigentes))}.</p>')
     w("</section>")
 
-    w('<section id="anexo"><h2>2. Anexo: referencias normativas</h2>')
+    expediente = _expediente(filas)
+    if expediente:
+        w('<section id="expediente"><h2>3. Expediente de sustento sugerido</h2>')
+        w('<p class="nota">Documentos y registros que sustentarían el levantamiento, reunidos de todas las '
+          'observaciones. Es una sugerencia de la IA: confirma con tu Director Técnico cuáles aplican a tu establecimiento.</p>'
+          '<table class="expe"><thead><tr><th class="c-tengo">Lo tengo</th><th>Documento o registro</th><th>Para las observaciones</th></tr></thead><tbody>')
+        for doc, cods in expediente:
+            enlaces = " ".join(f'<a href="#obs-{_e(c)}">{_e(c)}</a>' for c in cods)
+            w(f'<tr><td class="c-tengo"><span class="caja"></span></td><td>{_e(doc)}</td><td>{enlaces}</td></tr>')
+        w("</tbody></table></section>")
+
+    w('<section id="anexo"><h2>4. Anexo: referencias normativas</h2>')
     if not refs.orden:
         w("<p>No hay referencias normativas.</p>")
     else:
@@ -511,7 +616,7 @@ def construir_informe_html(
         w("</tbody></table>")
     w("</section>")
 
-    w('<section id="validacion" class="validacion"><h2>3. Validación</h2>')
+    w('<section id="validacion" class="validacion"><h2>5. Validación</h2>')
     w('<table class="firmas"><tbody>'
       '<tr><th>Revisado por (Director Técnico)</th><td></td><th>CQFP N°</th><td></td></tr>'
       '<tr><th>Fecha de revisión</th><td></td><th>Firma y sello</th><td class="firma"></td></tr>'
@@ -555,17 +660,27 @@ table{width:100%;border-collapse:collapse}th,td{padding:6px 8px;vertical-align:t
 .badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--line);background:#f2f4f7;color:var(--mut);white-space:nowrap}
 .badge.sev-alta,.badge.bad{background:#fef3f2;color:var(--alta);border-color:#fecdca}.badge.sev-media,.badge.warn{background:#fffaeb;color:var(--media);border-color:#fedf89}
 .badge.sev-baja{background:#eff8ff;color:var(--baja);border-color:#b2ddff}.badge.ok{background:#ecfdf3;color:var(--ok);border-color:#abefc6}
-table.check{font-size:13px}table.check th{background:var(--azul);color:#fff;font-size:12px}
-table.check td{border-bottom:1px solid var(--line)}tr.grupo th{background:#eef2f6;color:var(--azul);font-size:13px;border-top:2px solid var(--azul)}
-.c-cod{width:7%}.c-pri{width:9%}.c-obs{width:33%}.c-acc{width:19%}.c-est{width:18%}.c-res{width:14%}
-.cod{font-weight:700;white-space:nowrap}.cita{margin:3px 0;font-size:12px;border-left:3px solid #b2ddff;padding-left:6px;color:#344054}.cita.sin{border-color:#fedf89;color:var(--mut)}.aplica{margin:3px 0;font-size:12px;color:var(--mut)}.flag.nueva{background:#eff8ff;border-color:#b2ddff;color:var(--baja)}.flag.persiste{background:#fef3f2;border-color:#fecdca;color:var(--alta)}.cmp{margin:10px 0;border:1px solid var(--line);border-radius:8px;padding:6px 12px;break-inside:avoid}.cmp h3{margin:4px 0}.cmp li{font-size:12px}.filtros{display:flex;gap:6px;align-items:center;margin:6px 0;font-size:13px}.filtros button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 12px;cursor:pointer}.filtros button.on{background:var(--azul);color:#fff;border-color:var(--azul)}tr.oculta{display:none!important}.txt{margin:3px 0}.flag{display:inline-block;font-size:11px;background:#fff7e6;border:1px solid #fedf89;border-radius:4px;padding:0 5px;color:var(--media)}
+h3.grupo{margin:16px 0 6px;padding:5px 10px;background:#eef2f6;color:var(--azul);font-size:14px;border-left:4px solid var(--azul);break-after:avoid}
+.fila{border:1px solid var(--line);border-left:5px solid var(--baja);border-radius:6px;padding:8px 10px;margin:8px 0;break-inside:avoid;font-size:13px}
+.fila.sev-alta{border-left-color:var(--alta)}.fila.sev-media{border-left-color:var(--media)}
+.o-cab{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}.o-cab .pag{font-weight:700;color:var(--azul);background:#eef2f6;border-radius:4px;padding:0 6px}
+.o-cab .plazo{margin-left:auto;font-size:11px;color:var(--mut)}.fila .txt{margin:6px 0 2px;font-weight:600}
+.fila p{margin:3px 0}.o-cuerpo{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin-top:4px}
+.o-bl h4{margin:4px 0 1px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}.o-bl p,.o-bl ul{margin:2px 0}.o-bl ul{padding-left:18px}.o-full{grid-column:1/-1}
+.sug{background:#f4f8fc;border:1px dashed #9db8d2;border-radius:4px;padding:4px 8px}
+.o-pie{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:flex-end;margin-top:8px;padding-top:6px;border-top:1px solid var(--line)}.o-pie .est-col{display:flex;gap:4px 14px;flex-wrap:wrap}.o-pie .est-col label{margin:0}.o-pie .campo{flex:1 1 120px;width:auto;margin-bottom:2px}
+.flag.ok{background:#ecfdf3;border-color:#abefc6;color:var(--ok)}
+table.ruta,table.expe{font-size:12.5px}table.ruta th,table.expe th{background:#eef2f6;color:var(--azul);font-size:11px;text-transform:uppercase}
+table.ruta td,table.expe td{border-bottom:1px solid var(--line)}table.ruta td:nth-child(n+3):nth-child(-n+5){text-align:center;font-weight:700}
+.c-tengo{width:12%;text-align:center}.caja{display:inline-block;width:4.2mm;height:4.2mm;border:1.4px solid #444;border-radius:2px}
+.cod{font-weight:700;white-space:nowrap}.cita{margin:3px 0;font-size:12px;border-left:3px solid #b2ddff;padding-left:6px;color:#344054}.cita.sin{border-color:#fedf89;color:var(--mut)}.aplica{margin:3px 0;font-size:12px;color:var(--mut)}.flag.nueva{background:#eff8ff;border-color:#b2ddff;color:var(--baja)}.flag.persiste{background:#fef3f2;border-color:#fecdca;color:var(--alta)}.cmp{margin:10px 0;border:1px solid var(--line);border-radius:8px;padding:6px 12px;break-inside:avoid}.cmp h3{margin:4px 0}.cmp li{font-size:12px}.filtros{display:flex;gap:6px;align-items:center;margin:6px 0;font-size:13px}.filtros button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 12px;cursor:pointer}.filtros button.on{background:var(--azul);color:#fff;border-color:var(--azul)}.oculta{display:none!important}.txt{margin:3px 0}.flag{display:inline-block;font-size:11px;background:#fff7e6;border:1px solid #fedf89;border-radius:4px;padding:0 5px;color:var(--media)}
 .refs{font-size:12px;color:var(--mut)}a{color:#175cd3}a.ref{font-weight:700;text-decoration:none}
 .est-col label{display:flex;align-items:center;gap:6px;margin:2px 0;font-size:12px;cursor:pointer}
 .est-col input{position:absolute;opacity:0;pointer-events:none}
 .est-col i{width:4.2mm;height:4.2mm;min-width:4.2mm;border:1.4px solid #444;border-radius:2px;display:inline-block;position:relative;background:#fff}
 .est-col input:checked+i::after{content:"✓";position:absolute;left:0;top:-2px;font-style:normal;font-weight:800;font-size:15px;line-height:1}
 .campo{display:block;width:100%;border:0;border-bottom:1px solid #8a94a3;margin:2px 0 6px;padding:2px 0;font:12px system-ui;background:transparent}
-table.check tr.hecho td:not(.est-col):not(.cod){opacity:.55}
+.fila.hecho .o-cuerpo,.fila.hecho .txt{opacity:.55}
 table.anexo{font-size:12px}table.anexo th{background:#eef2f6;color:var(--azul);font-size:11px;text-transform:uppercase}table.anexo td{border-bottom:1px solid var(--line)}
 .url{font-size:10.5px;color:var(--mut);word-break:break-all}
 table.firmas th{width:22%;background:#eef2f6;color:var(--azul);font-size:12px;border:1px solid var(--line)}table.firmas td{border:1px solid var(--line);height:11mm}
@@ -574,10 +689,7 @@ table.firmas td.firma{height:22mm}table.firmas td.lineas{height:26mm}
 @media screen and (max-width:720px){
  .nav-pantalla{flex-wrap:nowrap;overflow-x:auto}.nav-pantalla a,.nav-pantalla button{white-space:nowrap}.nav-pantalla button{margin-left:0}
  .hoja{padding:12px;margin:0 0 16px;box-shadow:none}h1{font-size:20px}.datos th,.datos td{display:block;width:100%}
- table.check thead{display:none}table.check,table.check tbody,table.check tr,table.check td{display:block;width:100%}
- table.check tr.fila{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:4px 8px}
- table.check td{border:0;padding:4px 0}table.check td::before{content:attr(data-label);display:block;font-size:11px;color:var(--mut);text-transform:uppercase}
- table.check td.cod::before{display:none}tr.grupo{display:block}tr.grupo th{display:block;border-radius:6px}
+ .o-cuerpo{grid-template-columns:1fr}.o-cab .plazo{margin-left:0;width:100%}table.ruta thead{display:none}table.ruta,table.ruta tbody,table.ruta tr,table.ruta td{display:block;width:100%}table.ruta tr{border:1px solid var(--line);border-radius:8px;margin:6px 0;padding:4px 8px}table.ruta td{border:0!important;text-align:left!important}table.ruta td[data-label]::before{content:attr(data-label) ": ";color:var(--mut);font-weight:400}table.ruta td.vacio{display:none}
  table.anexo thead{display:none}table.anexo,table.anexo tbody,table.anexo tr,table.anexo td{display:block;width:100%}table.anexo tr{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:6px 8px}
  table.anexo td{border:0;padding:2px 0}
 }
@@ -586,8 +698,8 @@ table.firmas td.firma{height:22mm}table.firmas td.lineas{height:26mm}
  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
  body{background:#fff;font-size:9.5pt;line-height:1.35}.nav-pantalla,.pantalla,.pantalla-inline,.progreso,.filtros{display:none!important}
  .hoja{max-width:none;margin:0;padding:0;box-shadow:none}h1{font-size:19pt}h2{font-size:12pt}
- table.check{font-size:8.6pt}table.check thead{display:table-header-group}table.check tr,table.anexo tr,table.firmas tr{break-inside:avoid}
- tr.grupo{break-after:avoid}.estado-general,.tarjetas,.validacion{break-inside:avoid}
+ .fila{font-size:8.8pt}table.ruta tr,table.expe tr,table.anexo tr,table.firmas tr{break-inside:avoid}
+ h3.grupo{break-after:avoid}.estado-general,.tarjetas,.validacion{break-inside:avoid}
  a{color:inherit;text-decoration:none}a.ref{color:#000}.campo{border-bottom:1px solid #555}.campo::placeholder{color:transparent}
  .pie-impresion{display:block;position:fixed;bottom:0;left:0;right:0;font-size:7.5pt;color:#555;border-top:1px solid #bbb;padding-top:2px}
  section{margin-top:12px}
@@ -597,7 +709,7 @@ table.firmas td.firma{height:22mm}table.firmas td.lineas{height:26mm}
 _JS = """
 (function(){
 var est=document.querySelectorAll('input.est');
-function filas(){return document.querySelectorAll('tr.fila')}
+function filas(){return document.querySelectorAll('.fila')}
 function resumen(){var l=0,c=0;filas().forEach(function(tr){
  var a=tr.querySelector('input[data-v=lev]'),b=tr.querySelector('input[data-v=conf]'),d=tr.querySelector('input[data-v=na]');
  if(a&&a.checked){l++}if(b&&b.checked){c++}tr.classList.toggle('hecho',!!((a&&a.checked)||(d&&d.checked)))});
@@ -607,7 +719,7 @@ est.forEach(function(x){x.addEventListener('change',function(){
 document.querySelectorAll('.filtros button').forEach(function(bt){bt.addEventListener('click',function(){
  document.querySelectorAll('.filtros button').forEach(function(o){o.classList.remove('on')});bt.classList.add('on');
  var f=bt.dataset.f;filas().forEach(function(tr){var s=tr.dataset.sev;var ver=f==='todas'||(f==='alta'&&s==='alta')||(f==='media'&&(s==='alta'||s==='media'));tr.classList.toggle('oculta',!ver)});
- document.querySelectorAll('tr.grupo').forEach(function(g){var hay=false;filas().forEach(function(tr){if(tr.dataset.grupo===g.dataset.grupo&&!tr.classList.contains('oculta'))hay=true});g.classList.toggle('oculta',!hay)})})});
+ document.querySelectorAll('h3.grupo').forEach(function(g){var hay=false;filas().forEach(function(tr){if(tr.dataset.grupo===g.dataset.grupo&&!tr.classList.contains('oculta'))hay=true});g.classList.toggle('oculta',!hay)})})});
 var cp=document.getElementById('copiar');if(cp)cp.addEventListener('click',function(){
  var L=[],C=[],N=[];filas().forEach(function(tr){var id=tr.id.replace('obs-','');
   if(tr.querySelector('input[data-v=lev]').checked)L.push(id);if(tr.querySelector('input[data-v=conf]').checked)C.push(id);if(tr.querySelector('input[data-v=na]').checked)N.push(id)});

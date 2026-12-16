@@ -30,9 +30,17 @@ SYSTEM = (
     "genéricas que aplican a todo el manual. Cuando el texto del contexto lo permita, indica el artículo o numeral "
     "(\"articulo\") y copia una CITA TEXTUAL corta (\"cita\", máx. 200 caracteres) tomada literalmente del contexto "
     "que respalda la observación; si no puedes citar literalmente, deja ambos vacíos. "
+    "El procedimiento trae marcas [[Página N]]; indica en \"pagina\" la página del POES donde se debe corregir. "
+    "Escribe cada observación como la redactaría un supervisor de la DIRIS al levantar un acta: "
+    "\"en_poes\" = qué dice (o qué omite) el POES, \"accion\" = qué debe corregir el establecimiento, "
+    "\"texto_sugerido\" = redacción propuesta para insertar en el POES (máx. 350 caracteres), "
+    "\"evidencia\" = hasta 3 documentos o registros que sustentan el cumplimiento "
+    "(p. ej. acta de capacitación, registro de temperatura, resolución de autorización). "
+    "No inventes números de resolución ni formatos oficiales. "
     'Responde SOLO JSON: {"hallazgos":[{"tipo":"falta|desactualizado|inconsistente",'
     '"severidad":"alta|media|baja","descripcion":"...","norma_ref":"<clave del contexto>",'
-    '"articulo":"Art. 12 | Numeral 5.2 | ","cita":"<texto literal del contexto o vacío>"}]}'
+    '"articulo":"Art. 12 | Numeral 5.2 | ","cita":"<texto literal del contexto o vacío>",'
+    '"pagina":0,"en_poes":"...","accion":"...","texto_sugerido":"...","evidencia":["..."]}]}'
 )
 
 _PALABRA_ARTICULO = re.compile(r"(art[ií]culo|art\.?|numeral|cap[ií]tulo|inciso|literal|anexo|disposici[oó]n)", re.I)
@@ -77,6 +85,14 @@ class Hallazgo:
     # extracto de la norma entregado al modelo (anti-invencion).
     articulo: str | None = None
     cita: str | None = None
+    # Guia de levantamiento (sugerencias de la IA, no citas): pagina exacta del
+    # POES (validada dentro del rango del procedimiento), que dice el POES, que
+    # corregir, redaccion propuesta y documentos que sustentan.
+    pagina: int | None = None
+    en_poes: str | None = None
+    accion: str | None = None
+    texto_sugerido: str | None = None
+    evidencia: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -93,6 +109,30 @@ LlmFn = Callable[[str, str], str]  # (system, user) -> texto JSON
 def texto_de_procedimiento(paginas: list[str], proc: ProcedimientoPoes) -> str:
     ini = proc.pagina_inicio - 1
     return "\n".join(paginas[ini: ini + max(proc.paginas_fisicas, 1)])
+
+
+def texto_con_paginas(paginas: list[str], proc: ProcedimientoPoes) -> str:
+    """Como `texto_de_procedimiento`, pero con marcas [[Página N]] para que la IA
+    pueda indicar en que pagina del POES esta cada observacion."""
+    ini = proc.pagina_inicio - 1
+    return "\n".join(
+        f"[[Página {ini + i + 1}]]\n{t}" for i, t in enumerate(paginas[ini: ini + max(proc.paginas_fisicas, 1)])
+    )
+
+
+def _texto_corto(valor, limite: int) -> str | None:
+    texto = re.sub(r"\s+", " ", str(valor or "")).strip()
+    return texto[:limite] or None
+
+
+def _pagina_valida(valor, rango: tuple[int, int] | None) -> int | None:
+    try:
+        pagina = int(valor)
+    except (TypeError, ValueError):
+        return None
+    if rango and rango[0] <= pagina <= rango[1]:
+        return pagina
+    return None
 
 
 def titulo_de(texto: str, numero: int) -> str:
@@ -116,6 +156,7 @@ def parsear_hallazgos(
     claves_validas: set[str],
     procedimiento: str,
     extractos: dict[str, str] | None = None,
+    rango_paginas: tuple[int, int] | None = None,
 ) -> tuple[list[Hallazgo], int]:
     try:
         data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", respuesta.strip()))
@@ -136,10 +177,20 @@ def parsear_hallazgos(
             cita_ok = verificar_cita(cita, extracto) if extractos is not None else False
             articulo = str(it.get("articulo") or "").strip()[:60]
             art_ok = extractos is not None and verificar_articulo(articulo, extracto, cita if cita_ok else "")
+            evidencia_raw = it.get("evidencia")
+            evidencia = [
+                e for e in (_texto_corto(x, 120) for x in (evidencia_raw if isinstance(evidencia_raw, list) else []))
+                if e
+            ][:3]
             ok.append(Hallazgo(
                 procedimiento, tipo, sev, desc[:400], ref,
                 articulo=articulo if art_ok else None,
                 cita=cita if cita_ok else None,
+                pagina=_pagina_valida(it.get("pagina"), rango_paginas),
+                en_poes=_texto_corto(it.get("en_poes"), 300),
+                accion=_texto_corto(it.get("accion"), 300),
+                texto_sugerido=_texto_corto(it.get("texto_sugerido"), 400),
+                evidencia=evidencia,
             ))
         else:
             descartados += 1
@@ -168,7 +219,8 @@ def revisar_poes(
         if not normas:
             rep.errores.append(f"{titulo}: sin normas relacionadas en la base; no se revisó")
             continue
-        usuario = f"NORMAS DEL CONTEXTO:\n{_contexto(normas)}\n\nPROCEDIMIENTO ({titulo}):\n{texto[:12000]}"
+        marcado = texto_con_paginas(paginas, proc)
+        usuario = f"NORMAS DEL CONTEXTO:\n{_contexto(normas)}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}"
         try:
             respuesta = llm(SYSTEM, usuario)
         except Exception as exc:  # un procedimiento fallido no tumba la revision
@@ -177,6 +229,7 @@ def revisar_poes(
         h, d = parsear_hallazgos(
             respuesta, {n["document_key"] for n in normas[:8]}, titulo,
             {n["document_key"]: n.get("extracto") or "" for n in normas[:8]},
+            rango_paginas=(proc.pagina_inicio, proc.pagina_inicio + max(proc.paginas_fisicas, 1) - 1),
         )
         for hallazgo in h:
             hallazgo.numero = proc.numero

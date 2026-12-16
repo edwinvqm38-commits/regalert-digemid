@@ -99,3 +99,33 @@ class CitaYArticuloTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuiaDeLevantamientoTest(unittest.TestCase):
+    RESP = (
+        '{"hallazgos":[{"tipo":"falta","severidad":"alta","descripcion":"No registra la temperatura",'
+        '"norma_ref":"RM-1","pagina":%s,"en_poes":"El POE solo dice revisar el producto",'
+        '"accion":"Agregar el registro diario de temperatura","texto_sugerido":"Registrar la temperatura dos veces al dia",'
+        '"evidencia":["Registro de temperatura","Certificado de calibracion",""," ","Acta de capacitacion","Cuarto documento"]}]}'
+    )
+
+    def test_guarda_guia_y_limita_evidencia(self):
+        h, _ = parsear_hallazgos(self.RESP % 21, {"RM-1"}, "RECEPCION", {"RM-1": ""}, rango_paginas=(20, 24))
+        self.assertEqual(h[0].pagina, 21)
+        self.assertEqual(h[0].accion, "Agregar el registro diario de temperatura")
+        self.assertEqual(h[0].evidencia, ["Registro de temperatura", "Certificado de calibracion", "Acta de capacitacion"])
+
+    def test_pagina_fuera_del_procedimiento_se_descarta(self):
+        h, _ = parsear_hallazgos(self.RESP % 99, {"RM-1"}, "RECEPCION", {"RM-1": ""}, rango_paginas=(20, 24))
+        self.assertIsNone(h[0].pagina)
+        h, _ = parsear_hallazgos(self.RESP % '"x"', {"RM-1"}, "RECEPCION", {"RM-1": ""})
+        self.assertIsNone(h[0].pagina)
+
+    def test_texto_con_paginas_marca_cada_pagina(self):
+        from agents.poes_analisis import ProcedimientoPoes
+        from agents.poes_revision_ia import texto_con_paginas
+        proc = ProcedimientoPoes(numero=1, pagina_inicio=2, paginas_fisicas=2)
+        txt = texto_con_paginas(["uno", "dos", "tres", "cuatro"], proc)
+        self.assertIn("[[Página 2]]\ndos", txt)
+        self.assertIn("[[Página 3]]\ntres", txt)
+        self.assertNotIn("cuatro", txt)

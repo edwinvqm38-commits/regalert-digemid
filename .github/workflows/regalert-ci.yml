@@ -41,6 +41,7 @@ jobs:
           deno test --allow-read tests/telegram_deployment_workflow.test.ts
           deno test supabase/functions/telegram-bot/consulta_safety.test.ts
           deno test supabase/functions/telegram-bot/revision_safety.test.ts
+          deno test supabase/functions/telegram-bot/poes_avance.test.ts
           deno test supabase/functions/telegram-bot/consulta_runtime_safety.test.ts
 
   python-tests:

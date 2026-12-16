@@ -3,6 +3,7 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
 import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
+import { parsearAvancePoes } from "./poes_avance.ts";
 import { type ConsultaIntent, interpretConsultaIntent } from "./consulta_intent.ts";
 import { esConsultaDeUltimaNormativa } from "./consulta_routing.ts";
 import {
@@ -288,6 +289,7 @@ const COMANDOS_USUARIO: { command: string; description: string }[] = [
   { command: "miperfil", description: "Ver tu nombre y el estado de tu plan" },
   { command: "detalle", description: "Consultar una alerta por número" },
   { command: "poes", description: "Subir tu POES para análisis orientativo" },
+  { command: "poesavance", description: "Guardar el avance del checklist de tu POES" },
 ];
 
 const COMANDOS_ADMIN: { command: string; description: string }[] = [
@@ -1956,6 +1958,34 @@ const POES_PENDIENTE_MINUTOS = 30;
 const POES_MAX_POR_DIA = 3;
 const POES_MAX_BYTES = 15 * 1024 * 1024;
 
+/** Dispara un workflow de GitHub Actions de POES sin esperar al cron (que en
+ * GitHub corre con horas de retraso). Necesita el secreto GH_DISPATCH_TOKEN
+ * (token fine-grained con permiso Actions: write sobre este repo). Si falta o
+ * falla, no pasa nada: el cron lo procesa igual mas tarde. */
+async function dispararWorkflowPoes(archivo: string): Promise<void> {
+  const token = Deno.env.get("GH_DISPATCH_TOKEN");
+  if (!token) return;
+  const repo = Deno.env.get("GH_DISPATCH_REPO") ?? "edwinvqm38-commits/regalert-digemid";
+  try {
+    const respuesta = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/${archivo}/dispatches`,
+      {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Accept": "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body: JSON.stringify({ ref: "main" }),
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (!respuesta.ok) console.error("POES_DISPATCH_ERROR:", respuesta.status);
+  } catch (error) {
+    console.error("POES_DISPATCH_ERROR:", error);
+  }
+}
+
 /** true si este chat todavia puede subir un POES hoy (ultimas 24 h). */
 async function poesCupoDisponible(chatId: string): Promise<boolean> {
   if (isAdmin(chatId)) return true;
@@ -2057,9 +2087,53 @@ async function registrarPoesSubido(
     );
   }
 
+  await dispararWorkflowPoes("digemid-poes-analizar-pendientes.yml");
+
   return await sendMessage(
     chatId,
     "✅ Recibí tu POES. Lo estoy analizando — te aviso por aquí mismo en unos minutos con el resultado.",
+  );
+}
+
+/** Guarda el avance del checklist en el ultimo POES revisado de este chat. */
+async function guardarAvancePoes(chatId: string, texto: string): Promise<Response> {
+  const avance = parsearAvancePoes(texto);
+  if (!avance) {
+    return await sendMessage(
+      chatId,
+      "⚠️ No entendí ese avance. En tu informe toca «Copiar avance» y pega aquí el texto completo, " +
+        "por ejemplo: <code>/poesavance L:A-01,A-02 C:A-03 N:E-01</code>",
+    );
+  }
+
+  const { data: poes } = await supabase
+    .from("digemid_poes")
+    .select("id")
+    .eq("chat_id", chatId)
+    .eq("estado", "revisado")
+    .order("ultima_revision_ia_en", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!poes) {
+    return await sendMessage(chatId, "⚠️ Aún no tienes un POES revisado. Sube uno con /poes.");
+  }
+
+  const { error } = await supabase
+    .from("digemid_poes")
+    .update({ avance, avance_en: new Date().toISOString() })
+    .eq("id", poes.id)
+    .eq("chat_id", chatId);
+
+  if (error) {
+    console.error("POES_AVANCE_ERROR:", error);
+    return await sendMessage(chatId, "⚠️ No pude guardar tu avance. Intenta de nuevo en unos minutos.");
+  }
+
+  return await sendMessage(
+    chatId,
+    `✅ Avance guardado: ${avance.lev.length} levantada(s), ${avance.conf.length} por confirmar, ` +
+      `${avance.na.length} no aplica. En tu próxima revisión del mismo POES te muestro qué se resolvió.`,
   );
 }
 
@@ -2088,6 +2162,10 @@ async function resolverConfirmacionPoes(
       chatId,
       "⚠️ No pude procesar esa acción (puede que ya se haya resuelto antes). Escribe /poes para subir uno nuevo.",
     );
+  }
+
+  if (accion === "confirmar") {
+    await dispararWorkflowPoes("digemid-poes-revisar-confirmados.yml");
   }
 
   return await sendMessage(
@@ -3277,6 +3355,10 @@ function helpText(esAdmin = false) {
     "Sube tu POES (manual de procedimientos) en PDF para un análisis orientativo: completitud, vigencia e índice " +
       "contra el cuerpo, y normas citadas. Luego puedes confirmar una revisión más profunda con IA (tiene costo, " +
       "se te muestra el precio antes de cobrar nada).",
+    "",
+    "<b>/poesavance</b>",
+    "Guarda el avance del checklist de tu informe: en el informe toca «Copiar avance» y pega aquí el texto. " +
+      "En tu próxima revisión del mismo POES te muestro qué se resolvió y qué persiste.",
     "",
     "📌 <b>Opciones del menú</b>",
     "",
@@ -6454,6 +6536,10 @@ async function handleCommand(
 
   if (trimmed === "/poes") {
     return await enviarInstruccionPoes(chatId);
+  }
+
+  if (trimmed === "/poesavance" || trimmed.startsWith("/poesavance ")) {
+    return await guardarAvancePoes(chatId, trimmed.slice("/poesavance".length));
   }
 
   if (trimmed === "/normaestado" || trimmed.startsWith("/normaestado ")) {

@@ -137,3 +137,28 @@ Copia y pega esto al abrir una conversación nueva:
 > rama que no estén descritos en el documento (puede haber otra
 > conversación mía trabajando en paralelo). Dime qué falta antes de poder
 > usar esto en producción y qué decisiones tengo pendientes.
+
+## Informe de POES (PR #139): qué entrega y cómo se opera
+
+La revisión con IA manda al usuario un **informe PDF A4** (más una versión **HTML interactiva**).
+
+- **Estructura:** estado general (semáforo con texto), checklist de levantamiento (A contenido, N citas,
+  E estructura, R revisión incompleta) con casillas Levantada / Por confirmar / No aplica, anexo de
+  referencias con URL impresa y bloque de firma del Director Técnico.
+- **Cita exacta:** cada observación puede traer artículo y cita textual, pero solo si se verificaron
+  literalmente contra el extracto de la norma (`verificar_cita`/`verificar_articulo`); si no, el
+  informe dice «artículo no determinado con certeza». Nunca se confía en el modelo.
+- **Menos ruido:** el prompt pide máx. 4 observaciones por procedimiento y el informe agrupa las
+  casi idénticas (misma norma y tipo, texto ≥80 % parecido) en una fila «Aplica a POE …».
+- **Historial:** `buscar_revision_anterior` encuentra la última revisión del mismo documento del chat
+  (mismo nombre de fondo) y el informe marca cada observación NUEVA / PERSISTE y lista las resueltas.
+  La comparación usa la huella (n.º de procedimiento, norma, tipo): es aproximada, no semántica.
+- **Avance:** en el HTML, «Copiar avance» genera `/poesavance L:A-01 C:A-02 N:E-01`; pegado en el bot
+  se guarda en `digemid_poes.avance` y la próxima revisión avisa «la marcaste como levantada y sigue
+  apareciendo». Requiere `supabase/sql/2026_12_16_poes_avance.sql` aplicado.
+- **PDF desde el servidor:** `generar_pdf_informe` (Chromium vía playwright, instalado en el workflow
+  `digemid-poes-revisar-confirmados`). Si falla, se manda solo el HTML. `POES_CHROMIUM_PATH` permite
+  indicar un Chromium local.
+- **Enlaces:** `verificar_enlaces` oculta los que dan 404/410; 403/405/5xx se conservan.
+- **Disparo inmediato:** el bot dispara los workflows de POES al subir/confirmar si existe el secreto
+  `GH_DISPATCH_TOKEN` (token fine-grained, *Actions: Read and write*, solo este repo).

@@ -58,5 +58,44 @@ class CostoTest(unittest.TestCase):
         self.assertEqual(grande.precio_pen % 0.5, 0)
 
 
+class CitaYArticuloTest(unittest.TestCase):
+    EXTRACTO = "Artículo 12°.- Los POE deben ser aprobados por el Director Técnico del establecimiento farmacéutico."
+
+    def _resp(self, **extra):
+        item = {"tipo": "inconsistente", "severidad": "alta", "descripcion": "x", "norma_ref": "RM-1"}
+        item.update(extra)
+        return json.dumps({"hallazgos": [item]})
+
+    def test_cita_y_articulo_verificados_se_conservan(self):
+        h, _ = parsear_hallazgos(
+            self._resp(articulo="Art. 12", cita="Los POE deben ser aprobados por el Director Técnico"),
+            {"RM-1"}, "P", {"RM-1": self.EXTRACTO},
+        )
+        self.assertEqual(h[0].articulo, "Art. 12")
+        self.assertIn("Director Técnico", h[0].cita)
+
+    def test_cita_inventada_se_descarta_pero_el_hallazgo_queda(self):
+        h, d = parsear_hallazgos(
+            self._resp(articulo="Art. 99", cita="Esta frase no existe en la norma entregada"),
+            {"RM-1"}, "P", {"RM-1": self.EXTRACTO},
+        )
+        self.assertEqual(len(h), 1)
+        self.assertIsNone(h[0].cita)
+        self.assertIsNone(h[0].articulo)  # el 99 no aparece en el extracto
+
+    def test_sin_extractos_no_se_confia_en_el_modelo(self):
+        h, _ = parsear_hallazgos(self._resp(articulo="Art. 12", cita="Los POE deben ser aprobados"), {"RM-1"}, "P")
+        self.assertIsNone(h[0].articulo)
+        self.assertIsNone(h[0].cita)
+
+    def test_articulo_sin_palabra_clave_no_se_acepta(self):
+        h, _ = parsear_hallazgos(
+            self._resp(articulo="12", cita="Los POE deben ser aprobados por el Director Técnico"),
+            {"RM-1"}, "P", {"RM-1": self.EXTRACTO},
+        )
+        self.assertIsNone(h[0].articulo)
+        self.assertIsNotNone(h[0].cita)
+
+
 if __name__ == "__main__":
     unittest.main()

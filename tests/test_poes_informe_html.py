@@ -83,9 +83,20 @@ class InformeHtmlTest(unittest.TestCase):
         self.assertIn('href="#poe-2"', doc)
         self.assertIn("Páginas incompletas", doc)
 
+    def test_etiquetas_normalizadas_ds_rm_rd_resuelven_a_la_base(self):
+        doc = _informe()
+        # DS 14-2011 esta en la base (DS-014-2011-SA): debe llevar su titulo, no el buscador
+        self.assertIn("DS 14-2011 — DS 14-2011", doc)
+        self.assertNotIn("google.com/search?q=DS+14-2011", doc)
+
+    def test_revision_ia_fallida_no_se_presenta_como_limpia(self):
+        doc = _informe(reporte_ia={"hallazgos": [], "descartados": 0, "errores": ["RECEPCIÓN: falló la IA (RuntimeError)"]})
+        self.assertIn("Revisión con IA incompleta", doc)
+        self.assertNotIn("No se encontraron observaciones", doc)
+
     def test_sin_reporte_ia_no_falla(self):
         doc = _informe(reporte_ia=None, reporte_mecanico=None, procedimientos_meta=None, procedimiento_titulos=None)
-        self.assertIn("Sin observaciones de la revisión con IA", doc)
+        self.assertIn("La revisión con IA no devolvió observaciones", doc)
 
     def test_hallazgo_guarda_numero_de_procedimiento(self):
         h, _ = parsear_hallazgos('{"hallazgos":[{"tipo":"falta","severidad":"alta","descripcion":"x","norma_ref":"A"}]}', {"A"}, "T")

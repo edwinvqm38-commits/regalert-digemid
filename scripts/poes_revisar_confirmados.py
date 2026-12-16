@@ -74,6 +74,10 @@ def _resumen_chat(reporte_ia) -> str:
     lineas = [
         "<b>Revisión con IA de tu POES</b>",
         f"{len(hallazgos)} observaciones: {cuenta['alta']} alta(s), {cuenta['media']} media(s), {cuenta['baja']} baja(s).",
+        *(
+            [f"⚠️ <b>Revisión incompleta:</b> {len(reporte_ia.errores)} procedimiento(s) no se pudieron revisar; sin observaciones no significa conforme."]
+            if reporte_ia.errores else []
+        ),
         "Te adjunto el <b>informe</b> con el plan de actualización por norma, enlaces a cada norma y casillas para ir marcando lo ya corregido (ábrelo en el navegador del celular o compu).",
     ]
     for h in [h for h in hallazgos if h.severidad == "alta"][:3]:

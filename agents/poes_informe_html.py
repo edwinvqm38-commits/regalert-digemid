@@ -83,9 +83,25 @@ def _indexar_normas(normas: dict[str, dict]) -> dict[tuple[str, int, int | None]
     return indice
 
 
+_ETIQUETA_NORMALIZADA = re.compile(r"^\s*(DS|RM|RD|LEY|DU|DL)\s+0*(\d+)(?:\s*-\s*(\d{2,4}))?\s*$", re.I)
+
+
+def _citas_de_etiqueta(etiqueta: str) -> list[tuple[str, int, int | None]]:
+    """Las etiquetas que produce analizar_poes ('DS 14-2011', 'LEY 29459') se
+    leen directo; extraer_citas solo entiende el texto libre ('D.S. N° 14-2011')."""
+    m = _ETIQUETA_NORMALIZADA.match(etiqueta)
+    if m:
+        anio = int(m.group(3)) if m.group(3) else None
+        if anio is not None and anio < 100:
+            anio += 1900 if anio >= 30 else 2000
+        tipo = m.group(1).upper()
+        return [(tipo, int(m.group(2)), anio if tipo != "LEY" else None)]
+    return extraer_citas(etiqueta)
+
+
 def _resolver_cita(etiqueta: str, indice: dict) -> str | None:
     """'DS 15-2009' -> document_key de la base, o None si no esta."""
-    for tipo, num, anio in extraer_citas(etiqueta):
+    for tipo, num, anio in _citas_de_etiqueta(etiqueta):
         hallado = indice.get((tipo, num, anio))
         if not hallado and tipo == "LEY":
             hallado = next((c for (t, n, _a), c in indice.items() if t == "LEY" and n == num), None)
@@ -164,6 +180,8 @@ def construir_informe_html(
         + len(mec.get("paginas_sin_texto", []))
     )
 
+    errores_ia = [e for e in ia.get("errores", []) if e]
+
     out: list[str] = []
     w = out.append
     w("<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\">")
@@ -183,7 +201,12 @@ def construir_informe_html(
     w(f'<div class="tarjeta sev-baja"><b>{conteo["baja"]}</b><span>Prioridad baja</span></div>')
     w(f'<div class="tarjeta"><b>{len(derogadas)}</b><span>Citas a normas derogadas</span></div>')
     w(f'<div class="tarjeta"><b>{estructura}</b><span>Problemas de estructura</span></div>')
-    w('</div><p class="progreso">Avance: <b id="hechos">0</b> de <b id="total">0</b> puntos marcados como actualizados.</p>')
+    w("</div>")
+    if errores_ia:
+        w('<p class="aviso alerta"><b>Revisión con IA incompleta:</b> '
+          f"{len(errores_ia)} procedimiento(s) o temas no se pudieron revisar (ver «Estructura y vigencia»). "
+          "La ausencia de observaciones NO significa que el manual esté conforme.</p>")
+    w('<p class="progreso">Avance: <b id="hechos">0</b> de <b id="total">0</b> puntos marcados como actualizados.</p>')
     prioridades = []
     if derogadas:
         prioridades.append(f"Reemplaza las citas a normas <b>derogadas</b>: {_e(', '.join(derogadas))}.")
@@ -195,7 +218,7 @@ def construir_informe_html(
         prioridades.append("Corrige los problemas de <b>estructura</b> del documento (páginas faltantes, índice, vigencias vencidas).")
     if prioridades:
         w("<h3>Empieza por aquí</h3><ol>" + "".join(f"<li>{p}</li>" for p in prioridades) + "</ol>")
-    elif not hallazgos:
+    elif not hallazgos and not errores_ia:
         w("<p>No se encontraron observaciones. Aun así, valida el manual con tu Director Técnico.</p>")
     w("</section>")
 
@@ -205,7 +228,7 @@ def construir_informe_html(
     for h in hallazgos:
         por_norma.setdefault(h.get("norma_ref", "sin norma"), []).append(h)
     if not por_norma:
-        w("<p>Sin observaciones de la revisión con IA.</p>")
+        w("<p>La revisión con IA no devolvió observaciones" + (" y quedó incompleta (ver abajo)." if errores_ia else ".") + "</p>")
     for clave, items in sorted(por_norma.items(), key=lambda kv: min(ORDEN_SEV.get(h.get("severidad"), 3) for h in kv[1])):
         norma = normas.get(clave)
         w('<article class="norma">')
@@ -295,7 +318,7 @@ def construir_informe_html(
         w(f"<h3>Páginas sin texto legible</h3><p>{_e(', '.join(str(p) for p in mec['paginas_sin_texto']))}</p>")
     if not hay:
         w("<p>Sin problemas de estructura detectados.</p>")
-    errores = ia.get("errores", [])
+    errores = errores_ia
     if errores:
         w("<h3>No se pudo revisar con IA</h3><ul>" + "".join(f"<li>{_e(x)}</li>" for x in errores) + "</ul>")
     if ia.get("descartados"):
@@ -311,7 +334,7 @@ _CSS = """
 *{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}
 header.cab,section,footer,nav{max-width:920px;margin:0 auto;padding:16px}header.cab{padding-top:28px}
 h1{margin:0;font-size:24px}h2{margin:0 0 12px;font-size:20px;border-bottom:2px solid var(--line);padding-bottom:6px}h3{margin:16px 0 6px;font-size:16px}
-.sub,.meta{color:var(--mut);margin:4px 0}.aviso{background:#fffaeb;border:1px solid #fedf89;border-radius:8px;padding:8px 12px}
+.sub,.meta{color:var(--mut);margin:4px 0}.aviso.alerta{background:#fef3f2;border-color:#fecdca}.aviso{background:#fffaeb;border:1px solid #fedf89;border-radius:8px;padding:8px 12px}
 nav{display:flex;gap:8px;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);z-index:5}nav a{padding:6px 10px;border:1px solid var(--line);border-radius:999px;text-decoration:none;color:var(--ink);background:#fff;font-size:13px}
 section{background:#fff;border:1px solid var(--line);border-radius:12px;margin-bottom:14px}
 .tarjetas{display:flex;gap:10px;flex-wrap:wrap}.tarjeta{flex:1 1 130px;border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}

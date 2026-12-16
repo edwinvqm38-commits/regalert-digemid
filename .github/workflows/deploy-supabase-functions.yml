@@ -61,7 +61,7 @@ jobs:
 
       - name: Verificar seguridad y tipos del bot
         run: |
-          deno check supabase/functions/telegram-bot/index.ts
+          deno check --import-map=supabase/functions/import_map.json supabase/functions/telegram-bot/index.ts
           deno check supabase/functions/telegram-bot/consulta_safety.ts
           deno check supabase/functions/telegram-bot/revision_safety.ts
           deno test \

@@ -1950,12 +1950,39 @@ async function enviarInstruccionNormaPdf(chatId: string, documentKey: string): P
 
 const POES_STORAGE_BUCKET = "poes-usuarios";
 const POES_PENDIENTE_MINUTOS = 30;
+// Limites de uso: cada revision con IA la paga el dueno del bot, asi que se
+// acota cuantos POES puede subir un mismo chat por dia y el tamano del PDF.
+// Los administradores no tienen tope.
+const POES_MAX_POR_DIA = 3;
+const POES_MAX_BYTES = 15 * 1024 * 1024;
+
+/** true si este chat todavia puede subir un POES hoy (ultimas 24 h). */
+async function poesCupoDisponible(chatId: string): Promise<boolean> {
+  if (isAdmin(chatId)) return true;
+  const desde = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { count, error } = await supabase
+    .from("digemid_poes")
+    .select("id", { count: "exact", head: true })
+    .eq("chat_id", chatId)
+    .gte("created_at", desde);
+  if (error) {
+    console.error("POES_CUPO_ERROR:", error);
+    return false;
+  }
+  return (count ?? 0) < POES_MAX_POR_DIA;
+}
+
+const POES_MENSAJE_SIN_CUPO =
+  `⚠️ Llegaste al máximo de ${POES_MAX_POR_DIA} POES por día. Vuelve a intentarlo mañana.`;
 
 /** Deja registrado en digemid_poes_pendientes que este chat espera un PDF de
  * POES (mismo patron que digemid_normapdf_pendientes/enviarInstruccionNormaPdf),
  * y pide el archivo. A diferencia de /normapdf, esto NO esta restringido a
  * administradores: cualquier usuario puede registrar su propio POES. */
 async function enviarInstruccionPoes(chatId: string): Promise<Response> {
+  if (!(await poesCupoDisponible(chatId))) {
+    return await sendMessage(chatId, POES_MENSAJE_SIN_CUPO);
+  }
   const expiraEn = new Date(Date.now() + POES_PENDIENTE_MINUTOS * 60 * 1000).toISOString();
   await supabase
     .from("digemid_poes_pendientes")
@@ -1979,8 +2006,29 @@ async function registrarPoesSubido(
   fileId: string,
   fileName: string,
 ): Promise<Response> {
-  const bytes = await descargarArchivoTelegram(fileId);
-  const storagePath = `${chatId}/${Date.now()}_${fileName || "poes.pdf"}`;
+  if (!(await poesCupoDisponible(chatId))) {
+    return await sendMessage(chatId, POES_MENSAJE_SIN_CUPO);
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await descargarArchivoTelegram(fileId);
+  } catch (error) {
+    console.error("POES_DOWNLOAD_ERROR:", error);
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude descargar tu archivo desde Telegram. Intenta de nuevo con /poes.",
+    );
+  }
+  if (bytes.byteLength > POES_MAX_BYTES) {
+    return await sendMessage(
+      chatId,
+      `⚠️ Ese PDF pesa más de ${POES_MAX_BYTES / (1024 * 1024)} MB. Mándame uno más liviano.`,
+    );
+  }
+  // La clave de Storage NO usa el nombre que manda el usuario (tildes, espacios
+  // o "/" la harian invalida); el nombre original queda solo en file_name.
+  const storagePath = `${chatId}/${Date.now()}_${crypto.randomUUID()}.pdf`;
 
   const { error: uploadError } = await supabase.storage
     .from(POES_STORAGE_BUCKET)

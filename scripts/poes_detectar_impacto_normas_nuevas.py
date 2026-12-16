@@ -13,6 +13,7 @@ import argparse
 import functools
 import logging
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -45,12 +46,37 @@ def _mensaje_impacto(texto: str) -> str:
     )
 
 
-def revisar_impacto_uno(supabase, fila: dict, desde) -> None:
+def _parse_ts(valor) -> datetime | None:
+    if not valor:
+        return None
+    try:
+        ts = datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
+
+def desde_para(fila: dict, ventana_por_defecto: datetime) -> datetime:
+    """Punto desde el cual buscar normas nuevas para ESTE POES: donde quedo su
+    ultimo chequeo (o, si nunca se chequeo, su revision con IA). Asi una norma
+    no se avisa dos veces ni se pierde si el cron se atrasa; la ventana fija
+    solo se usa si el POES no tiene ninguna de las dos marcas."""
+    return (
+        _parse_ts(fila.get("impacto_revisado_hasta"))
+        or _parse_ts(fila.get("ultima_revision_ia_en"))
+        or ventana_por_defecto
+    )
+
+
+def revisar_impacto_uno(supabase, fila: dict, ventana_por_defecto: datetime) -> None:
     poes_id = fila["id"]
     chat_id = fila["chat_id"]
     titulos = fila.get("procedimiento_titulos") or []
     if not titulos:
         return
+
+    inicio_corrida = datetime.now(timezone.utc)
+    desde = desde_para(fila, ventana_por_defecto)
 
     try:
         reporte = revisar_poes(
@@ -61,10 +87,13 @@ def revisar_impacto_uno(supabase, fila: dict, desde) -> None:
             normas_recientes=functools.partial(normas_recientes_reales, supabase, desde),
             titulos_existentes=titulos,
         )
-        if not reporte.hallazgos:
-            return
-        enviar_mensaje_telegram_chat(chat_id, _mensaje_impacto(formatear_reporte_ia(reporte)))
-        logger.info("POES %s (%s): %s hallazgo(s) de impacto normativo", poes_id, chat_id, len(reporte.hallazgos))
+        if reporte.hallazgos:
+            if not enviar_mensaje_telegram_chat(chat_id, _mensaje_impacto(formatear_reporte_ia(reporte))):
+                # No se pudo avisar: NO se avanza la marca, para reintentar manana.
+                logger.warning("POES %s: hay impacto normativo pero no se pudo avisar a %s", poes_id, chat_id)
+                return
+            logger.info("POES %s (%s): %s hallazgo(s) de impacto normativo", poes_id, chat_id, len(reporte.hallazgos))
+        supabase.table(TABLE).update({"impacto_revisado_hasta": inicio_corrida.isoformat()}).eq("id", poes_id).execute()
     except Exception:
         logger.exception("Fallo revisando impacto normativo para POES %s", poes_id)
 
@@ -80,7 +109,7 @@ def main() -> None:
 
     revisados = (
         supabase.table(TABLE)
-        .select("id, chat_id, procedimiento_titulos")
+        .select("id, chat_id, procedimiento_titulos, impacto_revisado_hasta, ultima_revision_ia_en")
         .eq("estado", "revisado")
         .execute()
         .data

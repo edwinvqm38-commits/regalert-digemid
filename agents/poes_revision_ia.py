@@ -81,6 +81,8 @@ class Hallazgo:
     # manual completo o en reportes guardados antes de este campo).
     numero: int | None = None
     pagina_inicio: int | None = None
+    # True si el procedimiento es una seccion inferida (manual sin codigos de POE).
+    inferido: bool = False
     # Solo se llenan si la cita textual / el articulo se verificaron contra el
     # extracto de la norma entregado al modelo (anti-invencion).
     articulo: str | None = None
@@ -261,6 +263,7 @@ def revisar_poes(
         for hallazgo in h:
             hallazgo.numero = proc.numero
             hallazgo.pagina_inicio = proc.pagina_inicio
+            hallazgo.inferido = getattr(proc, "inferido", False)
         rep.hallazgos += h
         rep.descartados += d
 

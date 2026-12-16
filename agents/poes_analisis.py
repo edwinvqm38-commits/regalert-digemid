@@ -88,6 +88,9 @@ class ProcedimientoPoes:
     pagina_inicio: int  # 1-based, pagina fisica del PDF
     paginas_fisicas: int = 0
     paginas_declaradas: int | None = None
+    # True cuando el manual no usa codigos "POE-xx / pagina n de m" y se dividio
+    # por titulos o por bloques de paginas para poder revisarlo.
+    inferido: bool = False
 
     @property
     def completo(self) -> bool:
@@ -104,6 +107,7 @@ class ReportePoes:
     normas: dict[str, list[str]] = field(default_factory=dict)
     paginas_sin_texto: list[int] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
+    estructura_inferida: bool = False
 
     @property
     def lectura_pct(self) -> float:
@@ -146,6 +150,44 @@ def _procedimientos(paginas: list[str]) -> list[ProcedimientoPoes]:
     return procs
 
 
+# Largo maximo de una seccion inferida: la revision con IA lee ~12.000 caracteres
+# por seccion (unas 4 paginas), asi que mas largo dejaria texto sin revisar.
+MAX_PAGINAS_SECCION = 4
+_TITULO_SECCION = re.compile(r"^\s*(?:PROCEDIMIENTOS?|POES?|SOP|PROTOCOLO|INSTRUCTIVO)\b[^\n]{4,}", re.I)
+
+
+def _titulo_de_pagina(texto: str) -> str | None:
+    for linea in texto.splitlines()[:8]:
+        if _TITULO_SECCION.match(linea):
+            return re.sub(r"\s+", " ", linea).strip().lower()
+    return None
+
+
+def _secciones(paginas: list[str]) -> list[ProcedimientoPoes]:
+    """Divide un manual sin codigos de POE en secciones revisables: por titulos
+    "PROCEDIMIENTO ..." si hay al menos dos distintos; si no, en bloques de
+    MAX_PAGINAS_SECCION paginas. Ninguna seccion pasa de MAX_PAGINAS_SECCION."""
+    inicios: list[int] = []
+    anterior = None
+    for i, texto in enumerate(paginas, 1):
+        titulo = _titulo_de_pagina(texto)
+        if titulo and titulo != anterior:
+            inicios.append(i)
+        if titulo:
+            anterior = titulo
+    if len(inicios) < 2:
+        inicios = [1]
+    elif inicios[0] != 1:
+        inicios.insert(0, 1)  # portada / introduccion previa al primer titulo
+    secciones: list[ProcedimientoPoes] = []
+    for idx, ini in enumerate(inicios):
+        fin = (inicios[idx + 1] - 1) if idx + 1 < len(inicios) else len(paginas)
+        for desde in range(ini, fin + 1, MAX_PAGINAS_SECCION):
+            n = min(MAX_PAGINAS_SECCION, fin - desde + 1)
+            secciones.append(ProcedimientoPoes(len(secciones) + 1, desde, n, None, inferido=True))
+    return secciones
+
+
 def analizar_poes(
     paginas: list[str],
     catalogo: dict[str, str | None],
@@ -156,6 +198,9 @@ def analizar_poes(
     r = ReportePoes(total_paginas=len(paginas))
     r.paginas_sin_texto = [i for i, t in enumerate(paginas, 1) if len(t.strip()) < min_chars]
     r.procedimientos = _procedimientos(paginas)
+    if not r.procedimientos and paginas:
+        r.procedimientos = _secciones(paginas)
+        r.estructura_inferida = True
 
     for p in r.procedimientos:
         if not p.completo:
@@ -171,7 +216,7 @@ def analizar_poes(
             break
     en_indice = sorted({int(n) for n in _ENCABEZADO.findall(indice)})
     en_cuerpo = sorted({p.numero for p in r.procedimientos})
-    if en_indice and en_cuerpo:
+    if en_indice and en_cuerpo and not r.estructura_inferida:
         sobran = [n for n in en_indice if n not in en_cuerpo]
         faltan = [n for n in en_cuerpo if n not in en_indice]
         if sobran:
@@ -191,7 +236,13 @@ def analizar_poes(
         if fecha and fecha < hoy and etiqueta not in vistos:
             vistos.add(etiqueta)
             r.vigencia_vencida.append(etiqueta)
-    if not r.procedimientos:
+    if r.estructura_inferida:
+        r.avisos.append(
+            "El manual no usa códigos de POE ni 'página n de m': se dividió en "
+            f"{len(r.procedimientos)} secciones por títulos o por páginas para poder revisarlo. "
+            "No se verificó completitud ni índice."
+        )
+    elif not r.procedimientos:
         r.avisos.append("No se reconoció la estructura de procedimientos (códigos y 'página n de m'); revisión manual.")
 
     # Normas citadas
@@ -216,7 +267,11 @@ def analizar_poes(
 
 
 def formatear_reporte(r: ReportePoes) -> str:
-    lineas = [f"Páginas: {r.total_paginas} | Lectura de texto: {r.lectura_pct}%", f"Procedimientos detectados: {len(r.procedimientos)}"]
+    detectados = (
+        f"Secciones a revisar: {len(r.procedimientos)} (manual sin códigos de POE)"
+        if r.estructura_inferida else f"Procedimientos detectados: {len(r.procedimientos)}"
+    )
+    lineas = [f"Páginas: {r.total_paginas} | Lectura de texto: {r.lectura_pct}%", detectados]
     for titulo, items in (
         ("Incompleto", r.incompletos),
         ("Índice", r.indice_inconsistente),

@@ -84,3 +84,33 @@ class FormatoDistintoTest(unittest.TestCase):
     def test_estructura_irreconocible_se_avisa(self):
         r = analizar_poes(["texto libre sin codigos " * 10], {}, hoy=date(2026, 1, 1))
         self.assertTrue(r.avisos)
+
+
+class ManualSinCodigosTest(unittest.TestCase):
+    def test_divide_por_titulos_distintos(self):
+        paginas = ["PROCEDIMIENTO DE RECEPCION\ntexto"] * 2 + ["PROCEDIMIENTO DE ALMACENAMIENTO\ntexto"] * 3
+        r = analizar_poes(paginas, {})
+        self.assertTrue(r.estructura_inferida)
+        self.assertEqual([(p.pagina_inicio, p.paginas_fisicas) for p in r.procedimientos], [(1, 2), (3, 3)])
+        self.assertTrue(all(p.inferido for p in r.procedimientos))
+
+    def test_sin_titulos_usa_bloques_de_4_paginas(self):
+        r = analizar_poes(["texto sin titulo " * 5] * 10, {})
+        self.assertEqual([(p.pagina_inicio, p.paginas_fisicas) for p in r.procedimientos], [(1, 4), (5, 4), (9, 2)])
+
+    def test_seccion_larga_se_parte_en_4(self):
+        paginas = ["PROCEDIMIENTO A\nx"] * 9 + ["PROCEDIMIENTO B\nx"]
+        r = analizar_poes(paginas, {})
+        self.assertTrue(all(p.paginas_fisicas <= 4 for p in r.procedimientos))
+        self.assertEqual(sum(p.paginas_fisicas for p in r.procedimientos), 10)
+
+    def test_aviso_y_sin_falso_indice(self):
+        r = analizar_poes(["PROCEDIMIENTO A\nx"] * 3 + ["PROCEDIMIENTO B\nx"] * 3, {})
+        self.assertTrue(any("se dividió" in a for a in r.avisos))
+        self.assertEqual(r.indice_inconsistente, [])
+
+    def test_manual_con_codigos_no_se_infiere(self):
+        paginas = [f"POE-BF-001\nPÁG: {i} de 2\ntexto " * 3 for i in (1, 2)]
+        r = analizar_poes(paginas, {})
+        self.assertFalse(r.estructura_inferida)
+        self.assertFalse(any(p.inferido for p in r.procedimientos))

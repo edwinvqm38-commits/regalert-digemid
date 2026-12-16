@@ -177,7 +177,7 @@ def _huella(h: dict) -> tuple:
 
 def _etiqueta_poe(h: dict) -> str:
     if h.get("numero") is not None:
-        return f"POE {int(h['numero']):03d}"
+        return f"{'Sección' if h.get('inferido') else 'POE'} {int(h['numero']):03d}"
     return h.get("procedimiento") or "Manual completo"
 
 
@@ -443,12 +443,17 @@ def construir_informe_html(
     n_obs_a = sum(1 for f in filas if f.origen == "A")
     n_estructura = sum(1 for f in filas if f.origen == "E")
 
+    # Sin procedimientos revisados ni observaciones, la IA no evaluo el contenido:
+    # no debe leerse como "sin observaciones de contenido".
+    sin_revision_contenido = not (procedimiento_titulos or metas) and not ia.get("hallazgos")
     hay_derogada = bool(citadas.get("derogada"))
     hay_incompleto = bool(mec.get("incompletos"))
     if hay_derogada or conteo["alta"] or hay_incompleto:
         estado = ("REQUIERE ACTUALIZACIÓN", "rojo", "Hay observaciones de prioridad alta, citas derogadas o páginas faltantes.")
     elif errores_ia:
         estado = ("REVISIÓN INCOMPLETA", "ambar", "La IA no pudo revisar parte del manual: la ausencia de observaciones NO significa conformidad.")
+    elif sin_revision_contenido:
+        estado = ("REVISIÓN INCOMPLETA", "ambar", "No se revisó el contenido de ningún procedimiento con IA: la ausencia de observaciones NO significa conformidad.")
     elif filas:
         estado = ("OBSERVADO", "ambar", "Hay observaciones de prioridad media o baja por levantar.")
     else:
@@ -486,6 +491,10 @@ def construir_informe_html(
         w('<p class="aviso-ia"><b>Revisión con IA incompleta:</b> '
           f"{len(errores_ia)} procedimiento(s) o tema(s) no se pudieron revisar (filas R-). "
           "La ausencia de observaciones en ellos NO significa conformidad.</p>")
+    if sin_revision_contenido and not errores_ia:
+        w('<p class="aviso-ia"><b>Contenido no revisado con IA:</b> el análisis no identificó procedimientos para '
+          "revisar, por eso no hay observaciones de contenido. Solo se muestran las citas normativas y la estructura. "
+          "Vuelve a subir el POES para que se revise por secciones.</p>")
     w('<div class="tarjetas">')
     w(f'<div class="tarjeta"><b>{conteo["alta"]}</b><span>Obs. prioridad alta</span></div>')
     w(f'<div class="tarjeta"><b>{conteo["media"]}</b><span>Obs. prioridad media</span></div>')

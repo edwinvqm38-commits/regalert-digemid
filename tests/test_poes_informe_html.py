@@ -263,3 +263,30 @@ class RedaccionYReferenciaTest(unittest.TestCase):
         doc = self._doc(actual="<script>alert(1)</script> aprueba los POE")
         self.assertNotIn("<script>alert(1)", doc)
         self.assertIn("&lt;script&gt;alert(1)", doc)
+
+
+class SinRevisionDeContenidoTest(unittest.TestCase):
+    def _sin_ia(self, **extra):
+        return _informe(reporte_mecanico={"incompletos": [], "normas": {"vigente": ["LEY 29459"], "no_esta_en_base": ["LEY 26842"]},
+                                          "avisos": ["x"]},
+                        reporte_ia={"hallazgos": [], "descartados": 0, "errores": []},
+                        procedimientos_meta=[], procedimiento_titulos=[], **extra)
+
+    def test_sin_procedimientos_revisados_no_dice_observado(self):
+        doc = self._sin_ia()
+        self.assertIn("REVISIÓN INCOMPLETA", doc)
+        self.assertIn("Contenido no revisado con IA", doc)
+        self.assertNotIn(">OBSERVADO<", doc)
+
+    def test_con_procedimientos_revisados_y_sin_hallazgos_no_se_marca(self):
+        doc = _informe(reporte_mecanico={"incompletos": [], "normas": {}, "avisos": []},
+                       reporte_ia={"hallazgos": [], "descartados": 0, "errores": []},
+                       procedimientos_meta=[{"numero": 1, "pagina_inicio": 1, "paginas_fisicas": 3}],
+                       procedimiento_titulos=["RECEPCION"])
+        self.assertNotIn("Contenido no revisado con IA", doc)
+
+    def test_seccion_inferida_se_etiqueta_como_seccion(self):
+        hall = [{"procedimiento": "PROCEDIMIENTO A", "tipo": "falta", "severidad": "alta", "descripcion": "x",
+                 "norma_ref": "RM-1053-2020", "numero": 3, "pagina_inicio": 9, "inferido": True}]
+        doc = _informe(reporte_ia={"hallazgos": hall, "descartados": 0, "errores": []})
+        self.assertIn("Sección 003", doc)

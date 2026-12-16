@@ -78,5 +78,58 @@ class DesdeParaTest(unittest.TestCase):
         self.assertEqual(self.desde_para({}, self.default), self.default)
 
 
+class BaseNombrePoesTest(unittest.TestCase):
+    def test_versiones_y_copias_del_mismo_documento_coinciden(self):
+        from scripts.poes_integracion import base_nombre_poes
+        base = base_nombre_poes("Manual POES Botica.pdf")
+        for variante in ("manual-poes-botica_v2.pdf", "Manual POES Botica (1).pdf", "Manual POES Botica final 2026-12-01.pdf",
+                         "manual_poes_botica_compress.pdf", "MANUAL POES BOTICA rev 3.PDF"):
+            self.assertEqual(base_nombre_poes(variante), base, variante)
+
+    def test_documentos_distintos_no_coinciden(self):
+        from scripts.poes_integracion import base_nombre_poes
+        self.assertNotEqual(base_nombre_poes("Manual almacen.pdf"), base_nombre_poes("Manual botica.pdf"))
+
+    def test_nombre_de_informe_pdf_y_html(self):
+        from scripts.poes_integracion import nombre_archivo_informe
+        self.assertEqual(nombre_archivo_informe("Manual de Almacén.pdf", "pdf"), "Informe-POES-Manual-de-Almac-n.pdf")
+
+
+class RevisionAnteriorTest(unittest.TestCase):
+    class _Q:
+        def __init__(self, filas, fallar_con_avance=False):
+            self.filas, self.fallar, self.sel = filas, fallar_con_avance, ""
+        def table(self, _n): return self
+        def select(self, sel): self.sel = sel; return self
+        def eq(self, *_a): return self
+        def neq(self, *_a): return self
+        def order(self, *_a, **_k): return self
+        def limit(self, _n): return self
+        def execute(self):
+            if self.fallar and "avance" in self.sel:
+                raise RuntimeError("column avance does not exist")
+            return type("R", (), {"data": self.filas})()
+
+    FILAS = [
+        {"id": "1", "file_name": "otro documento.pdf", "reporte_ia": {"x": 1}, "reporte_mecanico": {}, "ultima_revision_ia_en": "2026-12-02"},
+        {"id": "2", "file_name": "Manual POES v1.pdf", "reporte_ia": {"hallazgos": []}, "reporte_mecanico": {}, "ultima_revision_ia_en": "2026-12-01", "avance": {"lev": ["A-01"]}},
+    ]
+
+    def test_encuentra_el_mismo_documento_y_trae_el_avance(self):
+        from scripts.poes_integracion import buscar_revision_anterior
+        r = buscar_revision_anterior(self._Q(self.FILAS), {"id": "9", "chat_id": "c", "file_name": "Manual POES v2.pdf"})
+        self.assertEqual(r["avance"], {"lev": ["A-01"]})
+        self.assertEqual(r["fecha"], "2026-12-01")
+
+    def test_si_falta_la_columna_avance_reintenta_sin_ella(self):
+        from scripts.poes_integracion import buscar_revision_anterior
+        r = buscar_revision_anterior(self._Q(self.FILAS, fallar_con_avance=True), {"id": "9", "chat_id": "c", "file_name": "Manual POES v2.pdf"})
+        self.assertIsNotNone(r)
+
+    def test_sin_coincidencia_devuelve_none(self):
+        from scripts.poes_integracion import buscar_revision_anterior
+        self.assertIsNone(buscar_revision_anterior(self._Q(self.FILAS), {"id": "9", "chat_id": "c", "file_name": "Nada que ver.pdf"}))
+
+
 if __name__ == "__main__":
     unittest.main()

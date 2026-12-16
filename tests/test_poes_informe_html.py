@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from agents.poes_informe_html import construir_informe_html
+from agents.poes_informe_html import codigos_a_huellas, construir_informe_html
 from agents.poes_revision_ia import Hallazgo, parsear_hallazgos
 from scripts.poes_integracion import nombre_archivo_informe
 
@@ -131,6 +131,66 @@ class InformeHtmlTest(unittest.TestCase):
     def test_nombre_archivo_ascii(self):
         self.assertEqual(nombre_archivo_informe("Manual de Almacén.pdf"), "Informe-POES-Manual-de-Almac-n.html")
         self.assertEqual(nombre_archivo_informe(""), "Informe-POES-poes.html")
+
+
+def _h(numero, texto, sev="media", tipo="falta", ref="RM-1053-2020", **extra):
+    base = {"procedimiento": f"P{numero}", "numero": numero, "pagina_inicio": numero * 5, "tipo": tipo,
+            "severidad": sev, "descripcion": texto, "norma_ref": ref}
+    base.update(extra)
+    return base
+
+
+MEC = {"total_paginas": 20, "normas": {}, "incompletos": [], "indice_inconsistente": [], "vigencia_vencida": [], "avisos": [], "paginas_sin_texto": []}
+
+
+class AgrupacionYComparacionTest(unittest.TestCase):
+    def _doc(self, hallazgos, **extra):
+        return _informe(reporte_mecanico=MEC, reporte_ia={"hallazgos": hallazgos, "descartados": 0, "errores": []},
+                        procedimientos_meta=[], procedimiento_titulos=[], **extra)
+
+    def test_observacion_repetida_en_varios_poe_es_una_sola_fila(self):
+        texto = "No describe la distribución de nuevas versiones al personal involucrado ni el registro correspondiente."
+        doc = self._doc([_h(1, texto), _h(2, texto), _h(3, texto)])
+        self.assertEqual(doc.count('class="fila '), 1)
+        self.assertIn("Aplica a: POE 001, POE 002, POE 003", doc)
+        self.assertIn("Observaciones que aplican a varios procedimientos", doc)
+
+    def test_observaciones_distintas_no_se_unen(self):
+        doc = self._doc([_h(1, "Falta el registro de temperatura del almacén."), _h(1, "La vigencia máxima de dos años contradice la norma.", tipo="desactualizado")])
+        self.assertEqual(doc.count('class="fila '), 2)
+
+    def test_cita_verificada_se_muestra_y_sin_ella_se_avisa(self):
+        con = self._doc([_h(1, "Contradice la aprobación.", articulo="Art. 12", cita="Los POE deben ser aprobados por el Director Técnico")])
+        self.assertIn("Art. 12", con)
+        self.assertIn("«Los POE deben ser aprobados por el Director Técnico»", con)
+        sin = self._doc([_h(1, "Contradice la aprobación.")])
+        self.assertIn("Artículo no determinado con certeza", sin)
+
+    def test_comparacion_resueltas_persistentes_y_nuevas(self):
+        ant = {"fecha": "2026-11-01T10:00:00+00:00", "reporte_mecanico": MEC,
+               "reporte_ia": {"hallazgos": [_h(1, "Falta A en el procedimiento uno."), _h(2, "Falta B resuelta después.", tipo="desactualizado")], "errores": []},
+               "avance": {"lev": ["A-01"]}}
+        doc = self._doc([_h(1, "Falta A en el procedimiento uno."), _h(3, "Falta C que es nueva en esta revisión.", tipo="inconsistente")], revision_anterior=ant)
+        self.assertIn("Comparación con la revisión del 2026-11-01", doc)
+        self.assertIn("<b>1</b> resueltas · <b>1</b> persisten · <b>1</b> nuevas", doc)
+        self.assertIn("NUEVA", doc)
+        self.assertIn("PERSISTE", doc)
+        self.assertIn("La marcaste como levantada y sigue apareciendo", doc)
+
+    def test_sin_revision_anterior_no_hay_comparacion(self):
+        self.assertNotIn("Comparación con la revisión", self._doc([_h(1, "Falta A.")]))
+
+    def test_codigos_a_huellas_es_determinista(self):
+        ia = {"hallazgos": [_h(1, "Falta A."), _h(2, "Otra cosa distinta por completo.", tipo="inconsistente")], "errores": []}
+        a = codigos_a_huellas(MEC, ia, NORMAS)
+        self.assertEqual(a, codigos_a_huellas(MEC, ia, NORMAS))
+        self.assertEqual(set(a), {"A-01", "A-02"})
+
+    def test_filtro_y_copiar_avance_en_pantalla(self):
+        doc = self._doc([_h(1, "Falta A.", sev="alta")])
+        self.assertIn('id="copiar"', doc)
+        self.assertIn("/poesavance", doc)
+        self.assertIn('data-f="alta"', doc)
 
 
 if __name__ == "__main__":

@@ -159,7 +159,7 @@ def buscar_normas_reales(supabase, texto: str, limite: int = 8) -> list[dict]:
         vistos[document_key] = {
             "document_key": document_key,
             "titulo": fila.get("title") or document_key,
-            "extracto": (fila.get("text_content") or "")[:900],
+            "extracto": (fila.get("text_content") or "")[:1400],
         }
         if len(vistos) >= limite:
             break
@@ -221,7 +221,7 @@ def normas_recientes_reales(supabase, desde: datetime, limite: int = 12) -> list
         resultado.append({
             "document_key": document_key,
             "titulo": f"{r['tipo_relacion']}: {r.get('descripcion_afectada') or ''}"[:200],
-            "extracto": (r.get("fragmento_fuente") or "")[:900],
+            "extracto": (r.get("fragmento_fuente") or "")[:1400],
             "estado_vigencia": norma.get("estado_vigencia") if norma else None,
         })
     return resultado
@@ -298,14 +298,106 @@ def enviar_mensaje_telegram_chat(chat_id: str, texto: str, teclado: list[list[di
         return False
 
 
-def nombre_archivo_informe(file_name: str) -> str:
+def base_nombre_poes(file_name: str) -> str:
+    """Nombre 'de fondo' de un POES para reconocer nuevas versiones del mismo
+    documento: sin extension, version (v2, rev 3), (1), fechas, 'copia', 'final'
+    ni 'compress'. 'Manual POES v2 (1).pdf' y 'manual-poes_final.pdf' coinciden."""
+    base = re.sub(r"\.pdf$", "", (file_name or "").strip(), flags=re.I).lower()
+    base = re.sub(r"\d{4}[-_.]\d{1,2}[-_.]\d{1,2}|\d{1,2}[-_.]\d{1,2}[-_.]\d{4}", " ", base)
+    base = re.sub(r"\((\d+)\)", " ", base)
+    base = re.sub(r"(?<![a-z])(v|ver|version|rev|revision)[\s._-]*\d+(?!\d)", " ", base)
+    base = re.sub(r"(?<![a-z])(copia|copy|final|compress|compressed|nuevo|actualizado)(?![a-z])", " ", base)
+    return re.sub(r"[^a-z0-9]+", "", base)
+
+
+def buscar_revision_anterior(supabase, fila: dict) -> dict | None:
+    """Ultima revision ya terminada del MISMO documento de este chat (mismo
+    nombre de fondo), para comparar y no volver a avisar lo ya resuelto."""
+    base = base_nombre_poes(fila.get("file_name") or "")
+    if not base:
+        return None
+    columnas = "id, file_name, reporte_mecanico, reporte_ia, ultima_revision_ia_en"
+    for sel in (columnas + ", avance", columnas):  # 'avance' puede no existir aun en la base
+        try:
+            filas = (
+                supabase.table("digemid_poes")
+                .select(sel)
+                .eq("chat_id", fila["chat_id"])
+                .eq("estado", "revisado")
+                .neq("id", fila["id"])
+                .order("ultima_revision_ia_en", desc=True)
+                .limit(10)
+                .execute()
+                .data
+                or []
+            )
+            break
+        except Exception:
+            logger.warning("No se pudo leer la revision anterior con columnas %r", sel)
+    else:
+        return None
+    for f in filas:
+        if base_nombre_poes(f.get("file_name") or "") == base:
+            return {
+                "fecha": f.get("ultima_revision_ia_en"),
+                "reporte_mecanico": f.get("reporte_mecanico"),
+                "reporte_ia": f.get("reporte_ia"),
+                "avance": f.get("avance"),
+            }
+    return None
+
+
+_FOOTER_PDF = (
+    '<div style="width:100%;font-size:7pt;color:#555;padding:0 11mm;display:flex;justify-content:space-between;'
+    'font-family:Arial,sans-serif"><span>RegAlert DIGEMID · {titulo} · Orientativo</span>'
+    '<span>Pág. <span class="pageNumber"></span> de <span class="totalPages"></span></span></div>'
+)
+
+
+def generar_pdf_informe(documento_html: str, titulo: str = "Informe de POES") -> bytes | None:
+    """HTML -> PDF A4 con Chromium (playwright). Devuelve None si playwright o
+    Chromium no estan disponibles: el informe HTML sigue entregandose igual."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        logger.warning("playwright no esta instalado; se manda solo el HTML")
+        return None
+    # El pie y la numeracion los pone Chromium; se oculta el pie del HTML para no duplicar.
+    documento_html = documento_html.replace("</head>", "<style>.pie-impresion{display:none!important}@page{@bottom-right{content:none}}</style></head>", 1)
+    try:
+        with sync_playwright() as p:
+            navegador = p.chromium.launch(
+                args=["--no-sandbox"], executable_path=os.getenv("POES_CHROMIUM_PATH") or None
+            )
+            try:
+                pagina = navegador.new_page()
+                pagina.set_content(documento_html, wait_until="load")
+                pagina.emulate_media(media="print")
+                return pagina.pdf(
+                    format="A4",
+                    print_background=True,
+                    display_header_footer=True,
+                    header_template="<span></span>",
+                    footer_template=_FOOTER_PDF.format(titulo=html.escape(titulo)[:80]),
+                    margin={"top": "12mm", "bottom": "16mm", "left": "11mm", "right": "11mm"},
+                )
+            finally:
+                navegador.close()
+    except Exception:
+        logger.exception("No se pudo generar el PDF del informe")
+        return None
+
+
+def nombre_archivo_informe(file_name: str, extension: str = "html") -> str:
     """Nombre ASCII seguro para el informe que se manda por Telegram."""
     base = re.sub(r"\.pdf$", "", file_name or "", flags=re.I)
     base = re.sub(r"[^A-Za-z0-9._-]+", "-", base).strip("-")[:60] or "poes"
-    return f"Informe-POES-{base}.html"
+    return f"Informe-POES-{base}.{extension}"
 
 
-def enviar_documento_telegram_chat(chat_id: str, nombre: str, contenido: bytes, caption: str = "") -> bool:
+def enviar_documento_telegram_chat(
+    chat_id: str, nombre: str, contenido: bytes, caption: str = "", mime: str = "text/html"
+) -> bool:
     """Manda un archivo (el informe HTML) a CUALQUIER chat_id. Devuelve si salio."""
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
@@ -315,7 +407,7 @@ def enviar_documento_telegram_chat(chat_id: str, nombre: str, contenido: bytes, 
         response = requests.post(
             f"https://api.telegram.org/bot{token}/sendDocument",
             data={"chat_id": chat_id, "caption": caption[:1000], "parse_mode": "HTML"},
-            files={"document": (nombre, contenido, "text/html")},
+            files={"document": (nombre, contenido, mime)},
             timeout=60,
         )
         response.raise_for_status()

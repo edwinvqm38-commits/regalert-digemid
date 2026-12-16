@@ -44,6 +44,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Instalar Chromium (PDF del informe)
+        # Si falla, el informe sale igual en HTML: generar_pdf_informe devuelve None.
+        continue-on-error: true
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
       - name: Revisar POES confirmados con IA
         run: |
           LIMITE="${{ github.event_name == 'schedule' && '5' || inputs.limite }}"

@@ -3,6 +3,7 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
 import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
+import { parsearAvancePoes } from "./poes_avance.ts";
 import { type ConsultaIntent, interpretConsultaIntent } from "./consulta_intent.ts";
 import { esConsultaDeUltimaNormativa } from "./consulta_routing.ts";
 import {
@@ -288,6 +289,7 @@ const COMANDOS_USUARIO: { command: string; description: string }[] = [
   { command: "miperfil", description: "Ver tu nombre y el estado de tu plan" },
   { command: "detalle", description: "Consultar una alerta por número" },
   { command: "poes", description: "Subir tu POES para análisis orientativo" },
+  { command: "poesavance", description: "Guardar el avance del checklist de tu POES" },
 ];
 
 const COMANDOS_ADMIN: { command: string; description: string }[] = [
@@ -2093,6 +2095,48 @@ async function registrarPoesSubido(
   );
 }
 
+/** Guarda el avance del checklist en el ultimo POES revisado de este chat. */
+async function guardarAvancePoes(chatId: string, texto: string): Promise<Response> {
+  const avance = parsearAvancePoes(texto);
+  if (!avance) {
+    return await sendMessage(
+      chatId,
+      "⚠️ No entendí ese avance. En tu informe toca «Copiar avance» y pega aquí el texto completo, " +
+        "por ejemplo: <code>/poesavance L:A-01,A-02 C:A-03 N:E-01</code>",
+    );
+  }
+
+  const { data: poes } = await supabase
+    .from("digemid_poes")
+    .select("id")
+    .eq("chat_id", chatId)
+    .eq("estado", "revisado")
+    .order("ultima_revision_ia_en", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!poes) {
+    return await sendMessage(chatId, "⚠️ Aún no tienes un POES revisado. Sube uno con /poes.");
+  }
+
+  const { error } = await supabase
+    .from("digemid_poes")
+    .update({ avance, avance_en: new Date().toISOString() })
+    .eq("id", poes.id)
+    .eq("chat_id", chatId);
+
+  if (error) {
+    console.error("POES_AVANCE_ERROR:", error);
+    return await sendMessage(chatId, "⚠️ No pude guardar tu avance. Intenta de nuevo en unos minutos.");
+  }
+
+  return await sendMessage(
+    chatId,
+    `✅ Avance guardado: ${avance.lev.length} levantada(s), ${avance.conf.length} por confirmar, ` +
+      `${avance.na.length} no aplica. En tu próxima revisión del mismo POES te muestro qué se resolvió.`,
+  );
+}
+
 /** Resuelve el boton "Confirmar revision con IA"/"Cancelar" que se manda
  * junto al analisis mecanico+cotizacion. El filtro por chat_id (ademas del
  * id) es defensa en profundidad: estos botones solo los ve el chat del
@@ -3311,6 +3355,10 @@ function helpText(esAdmin = false) {
     "Sube tu POES (manual de procedimientos) en PDF para un análisis orientativo: completitud, vigencia e índice " +
       "contra el cuerpo, y normas citadas. Luego puedes confirmar una revisión más profunda con IA (tiene costo, " +
       "se te muestra el precio antes de cobrar nada).",
+    "",
+    "<b>/poesavance</b>",
+    "Guarda el avance del checklist de tu informe: en el informe toca «Copiar avance» y pega aquí el texto. " +
+      "En tu próxima revisión del mismo POES te muestro qué se resolvió y qué persiste.",
     "",
     "📌 <b>Opciones del menú</b>",
     "",
@@ -6488,6 +6536,10 @@ async function handleCommand(
 
   if (trimmed === "/poes") {
     return await enviarInstruccionPoes(chatId);
+  }
+
+  if (trimmed === "/poesavance" || trimmed.startsWith("/poesavance ")) {
+    return await guardarAvancePoes(chatId, trimmed.slice("/poesavance".length));
   }
 
   if (trimmed === "/normaestado" || trimmed.startsWith("/normaestado ")) {

@@ -27,7 +27,9 @@ from scripts.poes_integracion import (  # noqa: E402
     buscar_normas_reales,
     call_deepseek_poes,
     cargar_normas_detalle,
+    buscar_revision_anterior,
     enviar_documento_telegram_chat,
+    generar_pdf_informe,
     enviar_mensaje_telegram_chat,
     escapar_html,
     get_supabase,
@@ -124,9 +126,24 @@ def _entregar_informe(supabase, fila: dict, reporte_ia_texto: str) -> None:
             normas=normas,
             informe_id=str(poes_id)[:8],
             enlaces_ok=verificar_enlaces([u for u in urls if u]),
-        ).encode("utf-8")
-        if enviar_documento_telegram_chat(
-            chat_id, nombre_archivo_informe(fila.get("file_name") or ""), documento, _resumen_chat(ia)
+            revision_anterior=buscar_revision_anterior(supabase, fila),
+        )
+        titulo = fila.get("file_name") or "POES"
+        pdf = generar_pdf_informe(documento, titulo)
+        html_bytes = documento.encode("utf-8")
+        if pdf:
+            # El PDF es el principal (listo para imprimir en A4); el HTML va aparte, con casillas interactivas.
+            enviado = enviar_documento_telegram_chat(
+                chat_id, nombre_archivo_informe(titulo, "pdf"), pdf, _resumen_chat(ia), "application/pdf"
+            )
+            enviar_documento_telegram_chat(
+                chat_id, nombre_archivo_informe(titulo, "html"), html_bytes,
+                "Versión interactiva: marca las casillas y toca «Copiar avance».",
+            )
+            if enviado:
+                return
+        elif enviar_documento_telegram_chat(
+            chat_id, nombre_archivo_informe(titulo, "html"), html_bytes, _resumen_chat(ia)
         ):
             return
     except Exception:

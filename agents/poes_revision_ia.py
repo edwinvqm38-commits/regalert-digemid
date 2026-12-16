@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable
 
 from agents.poes_analisis import ProcedimientoPoes
 
+EXTRACTO_MAX = 1400
 TIPOS = {"falta", "desactualizado", "inconsistente"}
 SEVERIDADES = {"alta", "media", "baja"}
 
@@ -24,9 +26,40 @@ SYSTEM = (
     "Eres revisor de POES (procedimientos operativos estándar) de establecimientos farmacéuticos de Perú. "
     "Compara el procedimiento con las NORMAS DEL CONTEXTO y nada más. No inventes normas ni artículos: "
     "cada observación debe citar una norma_ref que aparezca en el contexto. Si no hay base, no la incluyas. "
+    "Devuelve como máximo 4 observaciones, las más relevantes para este procedimiento; no repitas observaciones "
+    "genéricas que aplican a todo el manual. Cuando el texto del contexto lo permita, indica el artículo o numeral "
+    "(\"articulo\") y copia una CITA TEXTUAL corta (\"cita\", máx. 200 caracteres) tomada literalmente del contexto "
+    "que respalda la observación; si no puedes citar literalmente, deja ambos vacíos. "
     'Responde SOLO JSON: {"hallazgos":[{"tipo":"falta|desactualizado|inconsistente",'
-    '"severidad":"alta|media|baja","descripcion":"...","norma_ref":"<clave del contexto>"}]}'
+    '"severidad":"alta|media|baja","descripcion":"...","norma_ref":"<clave del contexto>",'
+    '"articulo":"Art. 12 | Numeral 5.2 | ","cita":"<texto literal del contexto o vacío>"}]}'
 )
+
+_PALABRA_ARTICULO = re.compile(r"(art[ií]culo|art\.?|numeral|cap[ií]tulo|inciso|literal|anexo|disposici[oó]n)", re.I)
+
+
+def _normalizar(texto: str) -> str:
+    """Minusculas, sin tildes ni signos, espacios colapsados: para comparar citas."""
+    sin_tildes = unicodedata.normalize("NFKD", texto or "").encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", " ", sin_tildes.lower()).strip()
+
+
+def verificar_cita(cita: str, extracto: str) -> bool:
+    """La cita textual debe aparecer literalmente (normalizada) en el extracto de la norma."""
+    c = _normalizar(cita)
+    return len(c) >= 15 and c in _normalizar(extracto)
+
+
+def verificar_articulo(articulo: str, extracto: str, cita: str = "") -> bool:
+    """El articulo/numeral solo se acepta si nombra un articulo y su numero aparece
+    en el extracto (o en la cita ya verificada); nunca se confia en el modelo."""
+    if not articulo or not _PALABRA_ARTICULO.search(articulo):
+        return False
+    numeros = re.findall(r"\d+(?:\.\d+)*", articulo)
+    if not numeros:
+        return False
+    fuente = _normalizar(extracto + " " + cita)
+    return all(re.search(rf"(?<!\d){re.escape(n.replace('.', ' '))}(?!\d)", fuente) for n in numeros)
 
 
 @dataclass
@@ -40,6 +73,10 @@ class Hallazgo:
     # manual completo o en reportes guardados antes de este campo).
     numero: int | None = None
     pagina_inicio: int | None = None
+    # Solo se llenan si la cita textual / el articulo se verificaron contra el
+    # extracto de la norma entregado al modelo (anti-invencion).
+    articulo: str | None = None
+    cita: str | None = None
 
 
 @dataclass
@@ -69,12 +106,17 @@ def titulo_de(texto: str, numero: int) -> str:
 def _contexto(normas: list[dict], limite: int = 8) -> str:
     return "\n".join(
         f"[{n['document_key']}] ({n.get('estado_vigencia') or 'estado desconocido'}) {n.get('titulo', '')}\n"
-        f"{(n.get('extracto') or '')[:900]}"
+        f"{(n.get('extracto') or '')[:EXTRACTO_MAX]}"
         for n in normas[:limite]
     )
 
 
-def parsear_hallazgos(respuesta: str, claves_validas: set[str], procedimiento: str) -> tuple[list[Hallazgo], int]:
+def parsear_hallazgos(
+    respuesta: str,
+    claves_validas: set[str],
+    procedimiento: str,
+    extractos: dict[str, str] | None = None,
+) -> tuple[list[Hallazgo], int]:
     try:
         data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", respuesta.strip()))
         items = data["hallazgos"]
@@ -89,7 +131,16 @@ def parsear_hallazgos(respuesta: str, claves_validas: set[str], procedimiento: s
         tipo, sev = it.get("tipo"), it.get("severidad")
         desc, ref = str(it.get("descripcion", "")).strip(), it.get("norma_ref")
         if tipo in TIPOS and sev in SEVERIDADES and desc and ref in claves_validas:
-            ok.append(Hallazgo(procedimiento, tipo, sev, desc[:400], ref))
+            extracto = (extractos or {}).get(ref, "")[:EXTRACTO_MAX]
+            cita = str(it.get("cita") or "").strip()[:240]
+            cita_ok = verificar_cita(cita, extracto) if extractos is not None else False
+            articulo = str(it.get("articulo") or "").strip()[:60]
+            art_ok = extractos is not None and verificar_articulo(articulo, extracto, cita if cita_ok else "")
+            ok.append(Hallazgo(
+                procedimiento, tipo, sev, desc[:400], ref,
+                articulo=articulo if art_ok else None,
+                cita=cita if cita_ok else None,
+            ))
         else:
             descartados += 1
     return ok, descartados
@@ -123,7 +174,10 @@ def revisar_poes(
         except Exception as exc:  # un procedimiento fallido no tumba la revision
             rep.errores.append(f"{titulo}: falló la IA ({type(exc).__name__})")
             continue
-        h, d = parsear_hallazgos(respuesta, {n["document_key"] for n in normas[:8]}, titulo)
+        h, d = parsear_hallazgos(
+            respuesta, {n["document_key"] for n in normas[:8]}, titulo,
+            {n["document_key"]: n.get("extracto") or "" for n in normas[:8]},
+        )
         for hallazgo in h:
             hallazgo.numero = proc.numero
             hallazgo.pagina_inicio = proc.pagina_inicio
@@ -140,7 +194,10 @@ def revisar_poes(
                 "(tipo=falta)."
             )
             try:
-                h, d = parsear_hallazgos(llm(SYSTEM, usuario), {n["document_key"] for n in recientes[:12]}, "Manual completo")
+                h, d = parsear_hallazgos(
+                    llm(SYSTEM, usuario), {n["document_key"] for n in recientes[:12]}, "Manual completo",
+                    {n["document_key"]: n.get("extracto") or "" for n in recientes[:12]},
+                )
                 rep.hallazgos += h
                 rep.descartados += d
             except Exception as exc:

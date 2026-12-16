@@ -95,11 +95,10 @@ manual.
 
 - **No se ha abierto PR ni se hizo merge a `main`.** Nada de esto está
   desplegado. Falta decidir: ¿merge directo, o PR para revisión?
-- **Precios de DeepSeek** en `scripts/poes_integracion.py`
-  (`POES_USD_POR_MILLON_*`) son un estimado, no verificado en vivo contra
-  la página de precios del proveedor (`api-docs.deepseek.com` también está
-  bloqueado desde este sandbox) — revisar antes de lanzar (son variables
-  de entorno, no requieren cambio de código). Sí se verificó, contra datos
+- **Precios de DeepSeek** (`POES_USD_POR_MILLON_*`): verificados el
+  2026-12-16 contra la página oficial; los defaults pasaron a la tarifa pico
+  de deepseek-flash (0.30 entrada / 1.20 salida US$ por millón). Siguen
+  siendo variables de entorno. Sí se verificó, contra datos
   reales de `digemid_bot_consultas`, que el nombre de modelo
   `"deepseek-chat"` sigue funcionando en producción (respuestas `status:
   "ok"` el 2026-12-07) — la idea de que fue retirado en julio 2026

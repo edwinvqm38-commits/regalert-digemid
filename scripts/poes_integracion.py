@@ -32,15 +32,17 @@ BUCKET_NAME = "poes-usuarios"
 DEEPSEEK_MODEL = "deepseek-chat"
 _CODIGOS_REINTENTABLES = {429, 500, 502, 503, 504}
 
-# Tarifa de referencia para deepseek-chat (precios publicados por DeepSeek al
-# momento de escribir esto; VERIFICAR contra https://api-docs.deepseek.com/quick_start/pricing
-# antes de lanzar, ya que estos costos cambian del lado del proveedor sin
-# aviso aqui). Todo es configurable por variable de entorno para no requerir
+# Tarifa de referencia para deepseek-chat (alias legado de deepseek-flash).
+# Verificado el 2026-12-16 contra https://api-docs.deepseek.com/quick_start/pricing:
+# tarifa PICO de deepseek-flash, US$0.30 entrada (sin cache) / US$1.20 salida por
+# millon de tokens (fuera de pico es la mitad). Se usa la tarifa pico para no
+# cotizar por debajo del costo. Estos precios cambian del lado del proveedor sin
+# aviso aqui: re-verificar de vez en cuando. Todo es configurable por variable de entorno para no requerir
 # un deploy de codigo si el precio real difiere.
 def tarifa_poes_desde_env() -> Tarifa:
     return Tarifa(
-        usd_por_millon_entrada=float(os.getenv("POES_USD_POR_MILLON_ENTRADA", "0.28")),
-        usd_por_millon_salida=float(os.getenv("POES_USD_POR_MILLON_SALIDA", "1.10")),
+        usd_por_millon_entrada=float(os.getenv("POES_USD_POR_MILLON_ENTRADA", "0.30")),
+        usd_por_millon_salida=float(os.getenv("POES_USD_POR_MILLON_SALIDA", "1.20")),
         usd_a_pen=float(os.getenv("POES_USD_A_PEN", "3.8")),
         multiplicador_margen=float(os.getenv("POES_MULTIPLICADOR_MARGEN", "3.0")),
         minimo_pen=float(os.getenv("POES_MINIMO_PEN", "15.0")),

@@ -59,5 +59,24 @@ class MensajeResultadoTest(unittest.TestCase):
         self.assertNotRegex(mensaje, r"&[a-z#0-9]{0,8}\.\.\.")
 
 
+class DesdeParaTest(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+        from scripts.poes_detectar_impacto_normas_nuevas import desde_para
+        self.desde_para = desde_para
+        self.default = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def test_prefiere_la_marca_de_impacto(self):
+        fila = {"impacto_revisado_hasta": "2026-12-10T14:00:00+00:00", "ultima_revision_ia_en": "2026-12-01T10:00:00+00:00"}
+        self.assertEqual(self.desde_para(fila, self.default).day, 10)
+
+    def test_cae_a_la_revision_con_ia(self):
+        fila = {"impacto_revisado_hasta": None, "ultima_revision_ia_en": "2026-12-01T10:00:00Z"}
+        self.assertEqual(self.desde_para(fila, self.default).day, 1)
+
+    def test_sin_marcas_usa_la_ventana(self):
+        self.assertEqual(self.desde_para({}, self.default), self.default)
+
+
 if __name__ == "__main__":
     unittest.main()

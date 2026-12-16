@@ -16,6 +16,7 @@ import os
 import re
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -104,6 +105,35 @@ def cargar_normas_detalle(supabase) -> dict[str, dict]:
         or []
     )
     return {f["document_key"]: f for f in filas}
+
+
+def _enlace_abre(url: str) -> bool:
+    """False SOLO si el enlace claramente no existe (404/410) o no responde.
+    403/405/429/5xx se tratan como 'abre': muchos sitios bloquean a servidores
+    o no admiten HEAD, y ocultar un enlace bueno seria peor que dejarlo."""
+    for metodo in (requests.head, requests.get):
+        try:
+            r = metodo(url, allow_redirects=True, timeout=8, stream=True, headers={"User-Agent": "Mozilla/5.0 RegAlert"})
+        except requests.RequestException:
+            return False
+        try:
+            if r.status_code in (404, 410):
+                return False
+            if r.status_code < 400 or r.status_code != 405:
+                return True
+        finally:
+            r.close()
+    return True
+
+
+def verificar_enlaces(urls: list[str], max_hilos: int = 8) -> dict[str, bool]:
+    """{url: abre?} para los enlaces del informe; se hace al generarlo para no
+    entregar PDFs rotos."""
+    unicas = sorted({u for u in urls if isinstance(u, str) and u.startswith(("http://", "https://"))})
+    if not unicas:
+        return {}
+    with ThreadPoolExecutor(max_workers=max_hilos) as pool:
+        return dict(zip(unicas, pool.map(_enlace_abre, unicas)))
 
 
 def buscar_normas_reales(supabase, texto: str, limite: int = 8) -> list[dict]:

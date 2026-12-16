@@ -33,6 +33,7 @@ from scripts.poes_integracion import (  # noqa: E402
     get_supabase,
     load_env,
     nombre_archivo_informe,
+    verificar_enlaces,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
@@ -67,6 +68,20 @@ def _mensaje_resultado(texto: str) -> str:
     )
 
 
+def _cita_en_reporte(clave: str, mecanico: dict | None) -> bool:
+    """True si la norma `clave` aparece entre las citas del analisis mecanico."""
+    from agents.poes_analisis import normalizar_clave
+    norm = normalizar_clave(clave)
+    if not norm or not mecanico:
+        return False
+    tipo, num, _anio = norm
+    for etiquetas in (mecanico.get("normas") or {}).values():
+        for etiqueta in etiquetas:
+            if etiqueta.upper().startswith(f"{tipo} {num}"):
+                return True
+    return False
+
+
 def _resumen_chat(reporte_ia) -> str:
     """Mensaje corto que acompana al informe: conteos y las observaciones altas."""
     hallazgos = reporte_ia.hallazgos
@@ -91,6 +106,14 @@ def _entregar_informe(supabase, fila: dict, reporte_ia_texto: str) -> None:
     poes_id = fila["id"]
     ia = fila["_reporte_ia"]
     try:
+        normas = cargar_normas_detalle(supabase)
+        # Solo se verifican las normas que el informe va a enlazar (las de la IA y las citadas).
+        urls: list[str] = []
+        usadas = {h.norma_ref for h in ia.hallazgos}
+        usadas |= {k for k in normas if _cita_en_reporte(k, fila.get("reporte_mecanico"))}
+        for clave in usadas:
+            n = normas.get(clave) or {}
+            urls += [n.get("pdf_url"), n.get("source_url")]
         documento = construir_informe_html(
             file_name=fila.get("file_name") or "POES",
             generado_en=datetime.now(timezone.utc),
@@ -98,7 +121,9 @@ def _entregar_informe(supabase, fila: dict, reporte_ia_texto: str) -> None:
             reporte_ia=asdict(ia),
             procedimientos_meta=fila.get("procedimientos_meta"),
             procedimiento_titulos=fila.get("procedimiento_titulos"),
-            normas=cargar_normas_detalle(supabase),
+            normas=normas,
+            informe_id=str(poes_id)[:8],
+            enlaces_ok=verificar_enlaces([u for u in urls if u]),
         ).encode("utf-8")
         if enviar_documento_telegram_chat(
             chat_id, nombre_archivo_informe(fila.get("file_name") or ""), documento, _resumen_chat(ia)

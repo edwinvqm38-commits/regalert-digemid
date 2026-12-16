@@ -67,7 +67,7 @@ class InformeHtmlTest(unittest.TestCase):
 
     def test_checklist_con_codigos_y_tres_estados(self):
         doc = _informe()
-        self.assertIn("Checklist de levantamiento de observaciones", doc)
+        self.assertIn("Hoja de levantamiento de observaciones", doc)
         for cod in ("A-01", "N-01", "E-01"):
             self.assertIn(f'id="obs-{cod}"', doc)
         for estado in ("Levantada", "Por confirmar", "No aplica"):
@@ -195,3 +195,71 @@ class AgrupacionYComparacionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuiaDeLevantamientoTest(unittest.TestCase):
+    def _doc(self):
+        hall = [
+            {"procedimiento": "ALMACEN", "tipo": "inconsistente", "severidad": "media", "descripcion": "Fija revision cada 2 anos",
+             "norma_ref": "RM-1053-2020", "numero": 5, "pagina_inicio": 30, "pagina": 32, "articulo": "Art. 4",
+             "cita": "Los POE deben estar actualizados", "en_poes": "Dice <i>cada 2 anos</i>", "accion": "Cambiar el plazo de revision",
+             "texto_sugerido": "Revisar al menos una vez al ano", "evidencia": ["Acta de aprobacion del DT", "Registro de capacitacion"]},
+            {"procedimiento": "RECEPCION", "tipo": "falta", "severidad": "alta", "descripcion": "Sin registro de temperatura",
+             "norma_ref": "RM-1053-2020", "numero": 2, "pagina_inicio": 10, "accion": "Agregar el registro",
+             "evidencia": ["Registro de capacitacion"]},
+        ]
+        return _informe(reporte_ia={"hallazgos": hall, "descartados": 0, "errores": []})
+
+    def test_muestra_pagina_que_dice_que_hacer_y_documentos(self):
+        doc = self._doc()
+        for texto in ("Pág. 32", "Qué dice su POES", "Qué exige la norma", "Qué hacer", "Documentos que lo sustentan",
+                      "Redacción propuesta", "Revisar al menos una vez al ano", "Plazo sugerido"):
+            self.assertIn(texto, doc)
+        self.assertNotIn("<i>cada 2 anos</i>", doc)  # escapado
+
+    def test_ruta_ordenada_por_pagina(self):
+        doc = self._doc()
+        ruta = doc[doc.index('id="ruta"'):doc.index('id="checklist"')]
+        self.assertLess(ruta.index("pág. 10"), ruta.index("pág. 32"))
+
+    def test_expediente_une_documentos_repetidos(self):
+        doc = self._doc()
+        expe = doc[doc.index('id="expediente"'):doc.index('id="anexo"')]
+        self.assertEqual(expe.count("Registro de capacitacion"), 1)
+        self.assertIn("Acta de aprobacion del DT", expe)
+
+    def test_reporte_viejo_sin_guia_no_falla(self):
+        doc = _informe()
+        self.assertIn("Qué hacer", doc)
+        self.assertNotIn("Documentos que lo sustentan", doc)
+        self.assertNotIn('id="expediente"', doc)
+
+
+class RedaccionYReferenciaTest(unittest.TestCase):
+    def _doc(self, actual="El propietario aprueba los POE", generado=datetime(2026, 12, 16, 19, 0, tzinfo=timezone.utc), fecha="2026-06-01"):
+        normas = {"RM-1053-2020": dict(NORMAS["RM-1053-2020"], fecha_publicacion=fecha)}
+        hall = [{"procedimiento": "POE", "tipo": "inconsistente", "severidad": "alta", "descripcion": "Aprobacion",
+                 "norma_ref": "RM-1053-2020", "numero": 1, "pagina_inicio": 7, "pagina": 8, "texto_actual": actual,
+                 "texto_sugerido": "Los POE los aprueba el Director Tecnico", "accion": "Cambiar el responsable"}]
+        return _informe(reporte_ia={"hallazgos": hall, "descartados": 0, "errores": []}, normas=normas, generado_en=generado)
+
+    def test_muestra_texto_actual_con_pagina_y_propuesta(self):
+        doc = self._doc()
+        self.assertIn("Texto actual en su POES (pág. 8)", doc)
+        self.assertIn("reemplaza el texto actual", doc)
+        self.assertIn("Director Técnico contra la norma", doc)
+
+    def test_sin_texto_actual_es_insertar(self):
+        doc = self._doc(actual=None)
+        self.assertIn("agregar en la pág. 8", doc)
+        self.assertNotIn("Texto actual en su POES", doc)
+
+    def test_marca_norma_reciente_solo_si_es_de_ultimo_ano(self):
+        self.assertIn("norma reciente", self._doc(fecha="2026-06-01"))
+        self.assertNotIn("norma reciente", self._doc(fecha="2020-12-01"))
+        self.assertIn("publicada 2026-06-01", self._doc(fecha="2026-06-01"))
+
+    def test_texto_actual_se_escapa(self):
+        doc = self._doc(actual="<script>alert(1)</script> aprueba los POE")
+        self.assertNotIn("<script>alert(1)", doc)
+        self.assertIn("&lt;script&gt;alert(1)", doc)

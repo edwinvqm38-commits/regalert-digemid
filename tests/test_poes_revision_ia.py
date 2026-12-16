@@ -99,3 +99,58 @@ class CitaYArticuloTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuiaDeLevantamientoTest(unittest.TestCase):
+    RESP = (
+        '{"hallazgos":[{"tipo":"falta","severidad":"alta","descripcion":"No registra la temperatura",'
+        '"norma_ref":"RM-1","pagina":%s,"en_poes":"El POE solo dice revisar el producto",'
+        '"accion":"Agregar el registro diario de temperatura","texto_sugerido":"Registrar la temperatura dos veces al dia",'
+        '"evidencia":["Registro de temperatura","Certificado de calibracion",""," ","Acta de capacitacion","Cuarto documento"]}]}'
+    )
+
+    def test_guarda_guia_y_limita_evidencia(self):
+        h, _ = parsear_hallazgos(self.RESP % 21, {"RM-1"}, "RECEPCION", {"RM-1": ""}, rango_paginas=(20, 24))
+        self.assertEqual(h[0].pagina, 21)
+        self.assertEqual(h[0].accion, "Agregar el registro diario de temperatura")
+        self.assertEqual(h[0].evidencia, ["Registro de temperatura", "Certificado de calibracion", "Acta de capacitacion"])
+
+    def test_pagina_fuera_del_procedimiento_se_descarta(self):
+        h, _ = parsear_hallazgos(self.RESP % 99, {"RM-1"}, "RECEPCION", {"RM-1": ""}, rango_paginas=(20, 24))
+        self.assertIsNone(h[0].pagina)
+        h, _ = parsear_hallazgos(self.RESP % '"x"', {"RM-1"}, "RECEPCION", {"RM-1": ""})
+        self.assertIsNone(h[0].pagina)
+
+    def test_texto_con_paginas_marca_cada_pagina(self):
+        from agents.poes_analisis import ProcedimientoPoes
+        from agents.poes_revision_ia import texto_con_paginas
+        proc = ProcedimientoPoes(numero=1, pagina_inicio=2, paginas_fisicas=2)
+        txt = texto_con_paginas(["uno", "dos", "tres", "cuatro"], proc)
+        self.assertIn("[[Página 2]]\ndos", txt)
+        self.assertIn("[[Página 3]]\ntres", txt)
+        self.assertNotIn("cuatro", txt)
+
+
+class TextoActualVerificadoTest(unittest.TestCase):
+    PAGINAS = {20: "Introduccion del procedimiento.", 21: "La aprobacion de los POE corresponde al propietario del establecimiento."}
+
+    def _resp(self, actual, pagina=20):
+        return json.dumps({"hallazgos": [{"tipo": "inconsistente", "severidad": "alta", "descripcion": "Aprobacion",
+                                           "norma_ref": "RM-1", "pagina": pagina, "texto_actual": actual,
+                                           "texto_sugerido": "Aprobados por el Director Tecnico"}]})
+
+    def test_frase_literal_fija_la_pagina_real(self):
+        h, _ = parsear_hallazgos(self._resp("la aprobación de los POE corresponde al PROPIETARIO del establecimiento"),
+                                 {"RM-1"}, "X", {"RM-1": ""}, rango_paginas=(20, 21), textos_paginas=self.PAGINAS)
+        self.assertEqual(h[0].pagina, 21)  # la del modelo (20) se corrige con la pagina donde esta la frase
+        self.assertIn("propietario", h[0].texto_actual.lower())
+
+    def test_frase_inventada_se_descarta(self):
+        h, _ = parsear_hallazgos(self._resp("El gerente firma todos los documentos de calidad"),
+                                 {"RM-1"}, "X", {"RM-1": ""}, rango_paginas=(20, 21), textos_paginas=self.PAGINAS)
+        self.assertIsNone(h[0].texto_actual)
+        self.assertEqual(h[0].pagina, 20)  # se conserva la pagina valida del modelo
+
+    def test_frase_corta_no_se_acepta(self):
+        h, _ = parsear_hallazgos(self._resp("POE"), {"RM-1"}, "X", {"RM-1": ""}, rango_paginas=(20, 21), textos_paginas=self.PAGINAS)
+        self.assertIsNone(h[0].texto_actual)

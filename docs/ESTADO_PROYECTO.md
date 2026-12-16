@@ -162,3 +162,11 @@ La revisión con IA manda al usuario un **informe PDF A4** (más una versión **
 - **Enlaces:** `verificar_enlaces` oculta los que dan 404/410; 403/405/5xx se conservan.
 - **Disparo inmediato:** el bot dispara los workflows de POES al subir/confirmar si existe el secreto
   `GH_DISPATCH_TOKEN` (token fine-grained, *Actions: Read and write*, solo este repo).
+
+
+## Informe de POES como hoja de levantamiento (guía para el usuario)
+
+- La IA ahora devuelve por observación: página exacta del POES (validada dentro del rango del procedimiento), qué dice el POES, qué corregir, redacción propuesta y hasta 3 documentos de sustento. Son sugerencias, no citas: la cita y el artículo siguen verificándose literalmente contra la norma.
+- El informe se ordena como un acta de supervisión: ruta de actualización por página, tarjetas (qué dice su POES / qué exige la norma / qué hacer / documentos que lo sustentan), plazo sugerido por prioridad (propuesta interna, no oficial), expediente de sustento consolidado y anexo de normas.
+- Reportes guardados antes de este cambio siguen renderizando (los bloques sin datos se omiten).
+- No es un formato oficial de DIRIS/DIGEMID; es una estructura inspirada en las actas de inspección (hallazgo, criterio, acción, evidencia).

@@ -32,7 +32,7 @@ SYSTEM = (
     "que respalda la observación; si no puedes citar literalmente, deja ambos vacíos. "
     "El procedimiento trae marcas [[Página N]]; indica en \"pagina\" la página del POES donde se debe corregir. "
     "Escribe cada observación como la redactaría un supervisor de la DIRIS al levantar un acta: "
-    "\"en_poes\" = qué dice (o qué omite) el POES, \"accion\" = qué debe corregir el establecimiento, "
+    "\"en_poes\" = qué dice (o qué omite) el POES, \"texto_actual\" = copia LITERAL (máx. 200 caracteres) de la frase del POES que debe reemplazarse, vacía si es una omisión, \"accion\" = qué debe corregir el establecimiento, "
     "\"texto_sugerido\" = redacción propuesta para insertar en el POES (máx. 350 caracteres), "
     "\"evidencia\" = hasta 3 documentos o registros que sustentan el cumplimiento "
     "(p. ej. acta de capacitación, registro de temperatura, resolución de autorización). "
@@ -40,7 +40,7 @@ SYSTEM = (
     'Responde SOLO JSON: {"hallazgos":[{"tipo":"falta|desactualizado|inconsistente",'
     '"severidad":"alta|media|baja","descripcion":"...","norma_ref":"<clave del contexto>",'
     '"articulo":"Art. 12 | Numeral 5.2 | ","cita":"<texto literal del contexto o vacío>",'
-    '"pagina":0,"en_poes":"...","accion":"...","texto_sugerido":"...","evidencia":["..."]}]}'
+    '"pagina":0,"en_poes":"...","texto_actual":"<frase literal del POES o vacío>","accion":"...","texto_sugerido":"...","evidencia":["..."]}]}'
 )
 
 _PALABRA_ARTICULO = re.compile(r"(art[ií]culo|art\.?|numeral|cap[ií]tulo|inciso|literal|anexo|disposici[oó]n)", re.I)
@@ -90,6 +90,9 @@ class Hallazgo:
     # corregir, redaccion propuesta y documentos que sustentan.
     pagina: int | None = None
     en_poes: str | None = None
+    # Frase literal del POES a reemplazar: solo se guarda si aparece (normalizada)
+    # en el texto de una pagina del procedimiento; esa pagina fija `pagina`.
+    texto_actual: str | None = None
     accion: str | None = None
     texto_sugerido: str | None = None
     evidencia: list[str] = field(default_factory=list)
@@ -135,6 +138,17 @@ def _pagina_valida(valor, rango: tuple[int, int] | None) -> int | None:
     return None
 
 
+def _pagina_de_cita(cita: str, textos_paginas: dict[int, str] | None) -> int | None:
+    """Pagina cuyo texto contiene la frase literal (normalizada), o None si no aparece."""
+    c = _normalizar(cita)
+    if len(c) < 15 or not textos_paginas:
+        return None
+    for pagina in sorted(textos_paginas):
+        if c in _normalizar(textos_paginas[pagina]):
+            return pagina
+    return None
+
+
 def titulo_de(texto: str, numero: int) -> str:
     for linea in texto.splitlines()[:12]:
         limpia = linea.strip()
@@ -157,6 +171,7 @@ def parsear_hallazgos(
     procedimiento: str,
     extractos: dict[str, str] | None = None,
     rango_paginas: tuple[int, int] | None = None,
+    textos_paginas: dict[int, str] | None = None,
 ) -> tuple[list[Hallazgo], int]:
     try:
         data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", respuesta.strip()))
@@ -182,11 +197,19 @@ def parsear_hallazgos(
                 e for e in (_texto_corto(x, 120) for x in (evidencia_raw if isinstance(evidencia_raw, list) else []))
                 if e
             ][:3]
+            pagina = _pagina_valida(it.get("pagina"), rango_paginas)
+            actual = _texto_corto(it.get("texto_actual"), 240)
+            pagina_actual = _pagina_de_cita(actual, textos_paginas) if actual else None
+            if pagina_actual is None:
+                actual = None
+            else:
+                pagina = pagina_actual  # la pagina donde se encontro la frase manda sobre la del modelo
             ok.append(Hallazgo(
                 procedimiento, tipo, sev, desc[:400], ref,
                 articulo=articulo if art_ok else None,
                 cita=cita if cita_ok else None,
-                pagina=_pagina_valida(it.get("pagina"), rango_paginas),
+                pagina=pagina,
+                texto_actual=actual,
                 en_poes=_texto_corto(it.get("en_poes"), 300),
                 accion=_texto_corto(it.get("accion"), 300),
                 texto_sugerido=_texto_corto(it.get("texto_sugerido"), 400),
@@ -230,6 +253,10 @@ def revisar_poes(
             respuesta, {n["document_key"] for n in normas[:8]}, titulo,
             {n["document_key"]: n.get("extracto") or "" for n in normas[:8]},
             rango_paginas=(proc.pagina_inicio, proc.pagina_inicio + max(proc.paginas_fisicas, 1) - 1),
+            textos_paginas={
+                proc.pagina_inicio + i: t
+                for i, t in enumerate(paginas[proc.pagina_inicio - 1: proc.pagina_inicio - 1 + max(proc.paginas_fisicas, 1)])
+            },
         )
         for hallazgo in h:
             hallazgo.numero = proc.numero

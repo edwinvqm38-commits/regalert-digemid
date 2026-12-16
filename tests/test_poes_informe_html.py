@@ -233,3 +233,33 @@ class GuiaDeLevantamientoTest(unittest.TestCase):
         self.assertIn("Qué hacer", doc)
         self.assertNotIn("Documentos que lo sustentan", doc)
         self.assertNotIn('id="expediente"', doc)
+
+
+class RedaccionYReferenciaTest(unittest.TestCase):
+    def _doc(self, actual="El propietario aprueba los POE", generado=datetime(2026, 12, 16, 19, 0, tzinfo=timezone.utc), fecha="2026-06-01"):
+        normas = {"RM-1053-2020": dict(NORMAS["RM-1053-2020"], fecha_publicacion=fecha)}
+        hall = [{"procedimiento": "POE", "tipo": "inconsistente", "severidad": "alta", "descripcion": "Aprobacion",
+                 "norma_ref": "RM-1053-2020", "numero": 1, "pagina_inicio": 7, "pagina": 8, "texto_actual": actual,
+                 "texto_sugerido": "Los POE los aprueba el Director Tecnico", "accion": "Cambiar el responsable"}]
+        return _informe(reporte_ia={"hallazgos": hall, "descartados": 0, "errores": []}, normas=normas, generado_en=generado)
+
+    def test_muestra_texto_actual_con_pagina_y_propuesta(self):
+        doc = self._doc()
+        self.assertIn("Texto actual en su POES (pág. 8)", doc)
+        self.assertIn("reemplaza el texto actual", doc)
+        self.assertIn("Director Técnico contra la norma", doc)
+
+    def test_sin_texto_actual_es_insertar(self):
+        doc = self._doc(actual=None)
+        self.assertIn("agregar en la pág. 8", doc)
+        self.assertNotIn("Texto actual en su POES", doc)
+
+    def test_marca_norma_reciente_solo_si_es_de_ultimo_ano(self):
+        self.assertIn("norma reciente", self._doc(fecha="2026-06-01"))
+        self.assertNotIn("norma reciente", self._doc(fecha="2020-12-01"))
+        self.assertIn("publicada 2026-06-01", self._doc(fecha="2026-06-01"))
+
+    def test_texto_actual_se_escapa(self):
+        doc = self._doc(actual="<script>alert(1)</script> aprueba los POE")
+        self.assertNotIn("<script>alert(1)", doc)
+        self.assertIn("&lt;script&gt;alert(1)", doc)

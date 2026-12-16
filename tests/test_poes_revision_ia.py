@@ -129,3 +129,28 @@ class GuiaDeLevantamientoTest(unittest.TestCase):
         self.assertIn("[[Página 2]]\ndos", txt)
         self.assertIn("[[Página 3]]\ntres", txt)
         self.assertNotIn("cuatro", txt)
+
+
+class TextoActualVerificadoTest(unittest.TestCase):
+    PAGINAS = {20: "Introduccion del procedimiento.", 21: "La aprobacion de los POE corresponde al propietario del establecimiento."}
+
+    def _resp(self, actual, pagina=20):
+        return json.dumps({"hallazgos": [{"tipo": "inconsistente", "severidad": "alta", "descripcion": "Aprobacion",
+                                           "norma_ref": "RM-1", "pagina": pagina, "texto_actual": actual,
+                                           "texto_sugerido": "Aprobados por el Director Tecnico"}]})
+
+    def test_frase_literal_fija_la_pagina_real(self):
+        h, _ = parsear_hallazgos(self._resp("la aprobación de los POE corresponde al PROPIETARIO del establecimiento"),
+                                 {"RM-1"}, "X", {"RM-1": ""}, rango_paginas=(20, 21), textos_paginas=self.PAGINAS)
+        self.assertEqual(h[0].pagina, 21)  # la del modelo (20) se corrige con la pagina donde esta la frase
+        self.assertIn("propietario", h[0].texto_actual.lower())
+
+    def test_frase_inventada_se_descarta(self):
+        h, _ = parsear_hallazgos(self._resp("El gerente firma todos los documentos de calidad"),
+                                 {"RM-1"}, "X", {"RM-1": ""}, rango_paginas=(20, 21), textos_paginas=self.PAGINAS)
+        self.assertIsNone(h[0].texto_actual)
+        self.assertEqual(h[0].pagina, 20)  # se conserva la pagina valida del modelo
+
+    def test_frase_corta_no_se_acepta(self):
+        h, _ = parsear_hallazgos(self._resp("POE"), {"RM-1"}, "X", {"RM-1": ""}, rango_paginas=(20, 21), textos_paginas=self.PAGINAS)
+        self.assertIsNone(h[0].texto_actual)

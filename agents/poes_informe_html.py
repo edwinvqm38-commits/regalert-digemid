@@ -165,8 +165,10 @@ class Fila:
     pagina: str = ""  # texto listo para mostrar: "pág. 21" o "desde la pág. 21"
     pagina_num: int | None = None
     en_poes: str | None = None
+    texto_actual: str | None = None  # frase literal verificada del POES
     texto_sugerido: str | None = None
     evidencia: list[str] = field(default_factory=list)
+    referencia: str = ""  # norma, vigencia y fecha de publicacion (de la base, no de la IA)
 
 
 def _huella(h: dict) -> tuple:
@@ -195,7 +197,7 @@ def _agrupar_hallazgos(hallazgos: list[dict]) -> list[list[dict]]:
     return [items for _c, _t, items in grupos]
 
 
-def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referencias) -> list[Fila]:
+def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referencias, hoy: datetime | None = None) -> list[Fila]:
     """Filas del checklist, deterministas: la misma entrada da los mismos codigos
     (A-01, N-02...), asi el avance que el usuario reporta se puede mapear despues."""
     indice = _indexar_normas(normas)
@@ -244,7 +246,8 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
             texto=principal.get("descripcion", ""),
             accion=guia.get("accion") or ACCION_TIPO.get(principal.get("tipo", ""), "Revisar este punto."),
             pagina=pagina_txt, pagina_num=min(nums) if nums else None,
-            en_poes=guia.get("en_poes") or None, texto_sugerido=guia.get("texto_sugerido") or None,
+            en_poes=guia.get("en_poes") or None, texto_actual=guia.get("texto_actual") or None,
+            texto_sugerido=guia.get("texto_sugerido") or None, referencia=_describir_referencia(norma, hoy),
             evidencia=evidencia[:4],
             banderas=banderas, articulo=con_cita.get("articulo"), cita=con_cita.get("cita"),
             aplica_a=aplica if len(aplica) > 1 else [], huellas=[_huella(i) for i in items],
@@ -362,6 +365,27 @@ def _comparar(filas: list[Fila], anterior: dict | None, normas: dict[str, dict])
     return {"fecha": anterior.get("fecha"), "nuevas": nuevas, "persistentes": persistentes, "resueltas": resueltas}
 
 
+def _describir_referencia(norma: dict | None, hoy: datetime | None) -> str:
+    """Titulo, vigencia y fecha de publicacion tomados de la base de normas. Marca
+    como reciente la norma publicada en los ultimos 12 meses."""
+    if not norma:
+        return ""
+    partes = [str(norma.get("titulo") or "").strip()]
+    vig = (norma.get("estado_vigencia") or "").strip().lower()
+    if vig:
+        partes.append(ETIQUETA_VIGENCIA.get(vig, (vig.capitalize(), ""))[0])
+    fecha = str(norma.get("fecha_publicacion") or "")[:10]
+    if fecha:
+        partes.append(f"publicada {fecha}")
+        try:
+            dias = (hoy.replace(tzinfo=None) - datetime.strptime(fecha, "%Y-%m-%d")).days if hoy else None
+        except ValueError:
+            dias = None
+        if dias is not None and 0 <= dias <= 365:
+            partes.append("norma reciente: revisa si su POES ya la incorpora")
+    return " · ".join(p for p in partes if p)
+
+
 def _ruta(filas: list[Fila]) -> list[dict]:
     """Resumen por procedimiento/tema, ordenado por pagina del POES."""
     grupos: dict[str, dict] = {}
@@ -412,7 +436,7 @@ def construir_informe_html(
     errores_ia = [e for e in ia.get("errores", []) if e]
     citadas = mec.get("normas", {}) or {}
     refs = _Referencias()
-    filas = construir_filas(mec, ia, normas, refs)
+    filas = construir_filas(mec, ia, normas, refs, generado_en)
     comparacion = _comparar(filas, revision_anterior, normas)
 
     conteo = {s: sum(1 for f in filas if f.origen == "A" and f.sev == s) for s in ORDEN_SEV}
@@ -540,7 +564,8 @@ def construir_informe_html(
             else:
                 norma_html = ""
             if f.refs and norma_html and f.origen == "A":
-                norma_html += f'<p class="meta">Norma completa: {_chips_ref(f.refs)} (ver Anexo)</p>'
+                referencia = f"Referencia: {_e(f.referencia)}. " if f.referencia else ""
+                norma_html += f'<p class="meta">{referencia}Norma completa: {_chips_ref(f.refs)} (ver Anexo)</p>'
             aplica = (f'<p class="aplica">Aplica a: {_e(", ".join(f.aplica_a))}</p>' if f.aplica_a else "")
             bloques = []
             if f.en_poes:
@@ -549,7 +574,15 @@ def construir_informe_html(
                 bloques.append(f'<div class="o-bl"><h4>Qué exige la norma</h4>{norma_html}</div>')
             hacer = f"<p>{_e(f.accion)}</p>"
             if f.texto_sugerido:
-                hacer += f'<p class="sug"><b>Redacción propuesta:</b> «{_e(f.texto_sugerido)}»</p>'
+                num = f.pagina_num if f.pagina.startswith("pág.") else None
+                if f.texto_actual:
+                    donde_txt = f" (pág. {num})" if num else ""
+                    hacer += (f'<p class="antes"><b>Texto actual en su POES{donde_txt}:</b> «{_e(f.texto_actual)}»</p>'
+                              f'<p class="sug"><b>Redacción propuesta (reemplaza el texto actual):</b> «{_e(f.texto_sugerido)}»</p>')
+                else:
+                    donde_txt = f" en la pág. {num}" if num else " en el procedimiento"
+                    hacer += f'<p class="sug"><b>Redacción propuesta (agregar{donde_txt}):</b> «{_e(f.texto_sugerido)}»</p>'
+                hacer += '<p class="meta">Borrador de la IA: valídalo con el Director Técnico contra la norma antes de incorporarlo.</p>'
             bloques.append(f'<div class="o-bl o-full"><h4>Qué hacer</h4>{hacer}</div>')
             if f.evidencia:
                 items = "".join(f"<li>{_e(e)}</li>" for e in f.evidencia)
@@ -667,7 +700,7 @@ h3.grupo{margin:16px 0 6px;padding:5px 10px;background:#eef2f6;color:var(--azul)
 .o-cab .plazo{margin-left:auto;font-size:11px;color:var(--mut)}.fila .txt{margin:6px 0 2px;font-weight:600}
 .fila p{margin:3px 0}.o-cuerpo{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;margin-top:4px}
 .o-bl h4{margin:4px 0 1px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}.o-bl p,.o-bl ul{margin:2px 0}.o-bl ul{padding-left:18px}.o-full{grid-column:1/-1}
-.sug{background:#f4f8fc;border:1px dashed #9db8d2;border-radius:4px;padding:4px 8px}
+.antes{background:#fff5f5;border:1px dashed #e4a5a0;border-radius:4px;padding:4px 8px}.sug{background:#f4f8fc;border:1px dashed #9db8d2;border-radius:4px;padding:4px 8px}
 .o-pie{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:flex-end;margin-top:8px;padding-top:6px;border-top:1px solid var(--line)}.o-pie .est-col{display:flex;gap:4px 14px;flex-wrap:wrap}.o-pie .est-col label{margin:0}.o-pie .campo{flex:1 1 120px;width:auto;margin-bottom:2px}
 .flag.ok{background:#ecfdf3;border-color:#abefc6;color:var(--ok)}
 table.ruta,table.expe{font-size:12.5px}table.ruta th,table.expe th{background:#eef2f6;color:var(--azul);font-size:11px;text-transform:uppercase}

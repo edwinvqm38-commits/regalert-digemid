@@ -1956,6 +1956,34 @@ const POES_PENDIENTE_MINUTOS = 30;
 const POES_MAX_POR_DIA = 3;
 const POES_MAX_BYTES = 15 * 1024 * 1024;
 
+/** Dispara un workflow de GitHub Actions de POES sin esperar al cron (que en
+ * GitHub corre con horas de retraso). Necesita el secreto GH_DISPATCH_TOKEN
+ * (token fine-grained con permiso Actions: write sobre este repo). Si falta o
+ * falla, no pasa nada: el cron lo procesa igual mas tarde. */
+async function dispararWorkflowPoes(archivo: string): Promise<void> {
+  const token = Deno.env.get("GH_DISPATCH_TOKEN");
+  if (!token) return;
+  const repo = Deno.env.get("GH_DISPATCH_REPO") ?? "edwinvqm38-commits/regalert-digemid";
+  try {
+    const respuesta = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/${archivo}/dispatches`,
+      {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Accept": "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body: JSON.stringify({ ref: "main" }),
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (!respuesta.ok) console.error("POES_DISPATCH_ERROR:", respuesta.status);
+  } catch (error) {
+    console.error("POES_DISPATCH_ERROR:", error);
+  }
+}
+
 /** true si este chat todavia puede subir un POES hoy (ultimas 24 h). */
 async function poesCupoDisponible(chatId: string): Promise<boolean> {
   if (isAdmin(chatId)) return true;
@@ -2057,6 +2085,8 @@ async function registrarPoesSubido(
     );
   }
 
+  await dispararWorkflowPoes("digemid-poes-analizar-pendientes.yml");
+
   return await sendMessage(
     chatId,
     "✅ Recibí tu POES. Lo estoy analizando — te aviso por aquí mismo en unos minutos con el resultado.",
@@ -2088,6 +2118,10 @@ async function resolverConfirmacionPoes(
       chatId,
       "⚠️ No pude procesar esa acción (puede que ya se haya resuelto antes). Escribe /poes para subir uno nuevo.",
     );
+  }
+
+  if (accion === "confirmar") {
+    await dispararWorkflowPoes("digemid-poes-revisar-confirmados.yml");
   }
 
   return await sendMessage(

@@ -36,6 +36,10 @@ class Hallazgo:
     severidad: str
     descripcion: str
     norma_ref: str
+    # Numero y pagina del procedimiento revisado (None en observaciones del
+    # manual completo o en reportes guardados antes de este campo).
+    numero: int | None = None
+    pagina_inicio: int | None = None
 
 
 @dataclass
@@ -120,6 +124,9 @@ def revisar_poes(
             rep.errores.append(f"{titulo}: falló la IA ({type(exc).__name__})")
             continue
         h, d = parsear_hallazgos(respuesta, {n["document_key"] for n in normas[:8]}, titulo)
+        for hallazgo in h:
+            hallazgo.numero = proc.numero
+            hallazgo.pagina_inicio = proc.pagina_inicio
         rep.hallazgos += h
         rep.descartados += d
 

@@ -92,6 +92,20 @@ def cargar_catalogo_normas(supabase) -> dict[str, str | None]:
     return {f["document_key"]: f.get("estado_vigencia") for f in filas}
 
 
+def cargar_normas_detalle(supabase) -> dict[str, dict]:
+    """{document_key: {titulo, tipo_norma, fecha_publicacion, estado_vigencia,
+    source_url, pdf_url}} de toda digemid_normas, para armar los enlaces del
+    informe HTML de POES."""
+    filas = (
+        supabase.table("digemid_normas")
+        .select("document_key, titulo, tipo_norma, fecha_publicacion, estado_vigencia, source_url, pdf_url")
+        .execute()
+        .data
+        or []
+    )
+    return {f["document_key"]: f for f in filas}
+
+
 def buscar_normas_reales(supabase, texto: str, limite: int = 8) -> list[dict]:
     """Implementacion real de NormasFn (agents/poes_revision_ia.py): busqueda
     de texto completo contra el mismo RPC que ya usa /consulta
@@ -251,6 +265,33 @@ def enviar_mensaje_telegram_chat(chat_id: str, texto: str, teclado: list[list[di
         return True
     except requests.RequestException:
         logger.exception("No se pudo mandar mensaje de POES a %s", chat_id)
+        return False
+
+
+def nombre_archivo_informe(file_name: str) -> str:
+    """Nombre ASCII seguro para el informe que se manda por Telegram."""
+    base = re.sub(r"\.pdf$", "", file_name or "", flags=re.I)
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", base).strip("-")[:60] or "poes"
+    return f"Informe-POES-{base}.html"
+
+
+def enviar_documento_telegram_chat(chat_id: str, nombre: str, contenido: bytes, caption: str = "") -> bool:
+    """Manda un archivo (el informe HTML) a CUALQUIER chat_id. Devuelve si salio."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token:
+        logger.warning("Falta TELEGRAM_BOT_TOKEN; no se pudo mandar el informe a %s", chat_id)
+        return False
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{token}/sendDocument",
+            data={"chat_id": chat_id, "caption": caption[:1000], "parse_mode": "HTML"},
+            files={"document": (nombre, contenido, "text/html")},
+            timeout=60,
+        )
+        response.raise_for_status()
+        return True
+    except requests.RequestException:
+        logger.exception("No se pudo mandar el informe de POES a %s", chat_id)
         return False
 
 

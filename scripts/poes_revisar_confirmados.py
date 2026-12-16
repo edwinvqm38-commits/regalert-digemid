@@ -21,14 +21,18 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
 
 from agents.poes_analisis import ProcedimientoPoes  # noqa: E402
+from agents.poes_informe_html import construir_informe_html  # noqa: E402
 from agents.poes_revision_ia import formatear_reporte_ia, revisar_poes  # noqa: E402
 from scripts.poes_integracion import (  # noqa: E402
     buscar_normas_reales,
     call_deepseek_poes,
+    cargar_normas_detalle,
+    enviar_documento_telegram_chat,
     enviar_mensaje_telegram_chat,
     escapar_html,
     get_supabase,
     load_env,
+    nombre_archivo_informe,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
@@ -63,6 +67,44 @@ def _mensaje_resultado(texto: str) -> str:
     )
 
 
+def _resumen_chat(reporte_ia) -> str:
+    """Mensaje corto que acompana al informe: conteos y las observaciones altas."""
+    hallazgos = reporte_ia.hallazgos
+    cuenta = {s: sum(1 for h in hallazgos if h.severidad == s) for s in ("alta", "media", "baja")}
+    lineas = [
+        "<b>Revisión con IA de tu POES</b>",
+        f"{len(hallazgos)} observaciones: {cuenta['alta']} alta(s), {cuenta['media']} media(s), {cuenta['baja']} baja(s).",
+        "Te adjunto el <b>informe</b> con el plan de actualización por norma, enlaces a cada norma y casillas para ir marcando lo ya corregido (ábrelo en el navegador del celular o compu).",
+    ]
+    for h in [h for h in hallazgos if h.severidad == "alta"][:3]:
+        lineas.append(f"• {escapar_html(h.descripcion[:160])}")
+    return "\n".join(lineas)[:1000]
+
+
+def _entregar_informe(supabase, fila: dict, reporte_ia_texto: str) -> None:
+    """Manda el informe HTML por Telegram; si no se puede, cae al texto plano."""
+    chat_id = fila["chat_id"]
+    poes_id = fila["id"]
+    ia = fila["_reporte_ia"]
+    try:
+        documento = construir_informe_html(
+            file_name=fila.get("file_name") or "POES",
+            generado_en=datetime.now(timezone.utc),
+            reporte_mecanico=fila.get("reporte_mecanico"),
+            reporte_ia=asdict(ia),
+            procedimientos_meta=fila.get("procedimientos_meta"),
+            procedimiento_titulos=fila.get("procedimiento_titulos"),
+            normas=cargar_normas_detalle(supabase),
+        ).encode("utf-8")
+        if enviar_documento_telegram_chat(
+            chat_id, nombre_archivo_informe(fila.get("file_name") or ""), documento, _resumen_chat(ia)
+        ):
+            return
+    except Exception:
+        logger.exception("No se pudo construir el informe HTML del POES %s", poes_id)
+    enviar_mensaje_telegram_chat(chat_id, _mensaje_resultado(reporte_ia_texto))
+
+
 def procesar_confirmado(supabase, fila: dict) -> None:
     poes_id = fila["id"]
     chat_id = fila["chat_id"]
@@ -77,6 +119,7 @@ def procesar_confirmado(supabase, fila: dict) -> None:
             llm=call_deepseek_poes,
         )
         reporte_ia_texto = formatear_reporte_ia(reporte_ia)
+        fila["_reporte_ia"] = reporte_ia
 
         supabase.table(TABLE).update({
             "estado": "revisado",
@@ -86,7 +129,7 @@ def procesar_confirmado(supabase, fila: dict) -> None:
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }).eq("id", poes_id).execute()
 
-        enviar_mensaje_telegram_chat(chat_id, _mensaje_resultado(reporte_ia_texto))
+        _entregar_informe(supabase, fila, reporte_ia_texto)
         logger.info(
             "POES %s (%s) revisado con IA: %s hallazgo(s)", poes_id, chat_id, len(reporte_ia.hallazgos)
         )
@@ -114,7 +157,7 @@ def main() -> None:
 
     confirmados = (
         supabase.table(TABLE)
-        .select("id, chat_id, paginas_texto, procedimientos_meta")
+        .select("id, chat_id, file_name, paginas_texto, procedimientos_meta, procedimiento_titulos, reporte_mecanico")
         .eq("estado", "confirmado_ia")
         .order("updated_at")
         .limit(args.limite)

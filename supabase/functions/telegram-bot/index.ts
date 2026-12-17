@@ -270,6 +270,96 @@ function listaAdminChatIds(): string[] {
     .filter((item: string) => item.length > 0);
 }
 
+const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, string][] }[] = [
+  { titulo: "Alertas", admin: false, items: [
+    ["/ultimas", "Últimas alertas registradas.", "Para ver qué hay nuevo."],
+    ["/hoy", "Alertas publicadas hoy.", "Revisión diaria."],
+    ["/semana", "Alertas de esta semana.", "Resumen semanal."],
+    ["/mes", "Alertas de este mes.", "Resumen mensual."],
+    ["/recientes", "Alertas registradas recientemente (aunque se publicaron antes).", "Cuando no ves algo que esperabas en /hoy."],
+    ["/buscar palabra", "Busca alertas por palabra clave.", "Ej.: /buscar psicotrópicos"],
+    ["/detalle N", "Abre una alerta por su número.", "Cuando una lista te muestra el número."],
+  ] },
+  { titulo: "Normas e IA", admin: false, items: [
+    ["/normas", "Últimas leyes, reglamentos y decretos registrados.", "Para ver normas nuevas."],
+    ["/norma CLAVE", "Ficha y estado de una norma. Ej.: /norma RM-554-2022-MINSA", "Para saber si está vigente y qué dice."],
+    ["/consulta pregunta", "Pregunta con IA; responde citando la norma o alerta fuente.", "Dudas normativas. Solo cita lo que está en la base."],
+  ] },
+  { titulo: "POES (manuales)", admin: false, items: [
+    ["/poes", "Instrucciones para subir tu POES en PDF y recibir el análisis.", "Inicio de todo el flujo: análisis, cotización, revisión con IA, informe."],
+    ["/poesavance", "Guarda el avance del checklist del informe.", "Después de marcar casillas en el HTML con «Copiar avance»."],
+  ] },
+  { titulo: "Cuenta", admin: false, items: [
+    ["/suscribirme", "Solicita activar un plan pagado.", "Para contratar."],
+    ["/pague", "Reporta tu código de operación Yape.", "Después de pagar."],
+    ["/registrarme", "Registra el nombre de tu cuenta.", "Primera vez."],
+    ["/miperfil", "Tu nombre y estado de plan.", "Para ver si tu plan sigue activo."],
+  ] },
+  { titulo: "Ayuda", admin: false, items: [
+    ["/start", "Bienvenida.", ""],
+    ["/menu", "Menú principal con botones.", "Para volver al inicio."],
+    ["/ayuda", "Guía larga de comandos.", ""],
+    ["/comandos [grupo]", "Esta wiki: para qué sirve cada comando.", "Cuando no recuerdas un comando."],
+  ] },
+  { titulo: "Admin · usuarios y cobros", admin: true, items: [
+    ["/activar chat_id [nivel dias pago]", "Activa un plan pagado (sin datos, muestra botones).", "Tras confirmar un pago."],
+    ["/desactivar chat_id", "Cancela la suscripción.", ""],
+    ["/usuarios", "Resumen de usuarios por estado y nivel.", ""],
+    ["/membresias", "Lista completa de suscripciones.", ""],
+    ["/directorio", "Usuarios por estado, con recordatorio.", "Para cobrar renovaciones."],
+    ["/ingresos", "Ingresos del mes por plan.", ""],
+    ["/invitar", "Genera una invitación para un usuario nuevo.", ""],
+    ["/renombrar", "Cambia el nombre de un usuario.", ""],
+    ["/gratis", "Acceso gratis permanente a un usuario.", ""],
+    ["/pagosyape", "Suma los pagos Yape reportados este mes.", ""],
+    ["/saldodeepseek", "Saldo de la API de DeepSeek.", "Antes de lotes grandes de revisión con IA."],
+  ] },
+  { titulo: "Admin · base de normas", admin: true, items: [
+    ["/chequeo", "Qué falta o necesita revisión y nivel de confianza de la IA y de POES.", "Empieza aquí: te dice el siguiente paso."],
+    ["/normassinpdf", "Normas sin PDF confirmado.", "Para saber qué PDF subir."],
+    ["/normapdf CLAVE", "Instrucciones para subir el PDF de una norma.", "Cuando falta el PDF o hay que reemplazarlo."],
+    ["/normaestado [CLAVE]", "Fidelidad del texto (global o de una norma).", "Para decidir si fiarse de una norma."],
+    ["/normasrevisar", "Páginas de calidad muy baja por corregir.", ""],
+    ["/tablasrevisar", "Tablas sin verificar.", ""],
+    ["/revision", "Bandeja guiada de revisión documental.", "Corregir páginas con ayuda de ChatGPT."],
+    ["/guia", "Guía rápida del flujo de revisión.", ""],
+    ["/normavigencia CLAVE", "Trazabilidad de vigencia de una norma.", ""],
+    ["/derogacionespendientes", "Derogaciones/modificaciones detectadas por IA por confirmar.", ""],
+    ["/reportenormas", "Reporte maestro HTML de todas las normas.", ""],
+  ] },
+  { titulo: "Admin · POES y requisitos", admin: true, items: [
+    ["/requisitos", "Valida requisitos de la matriz uno por uno (validar/descartar/saltar).", "Solo los validados se usan en la revisión de POES."],
+    ["/normasfaltantes [descartar ETIQUETA]", "Normas citadas por POES que no están en la base.", "Para saber qué cargar; descartar las que no corresponden."],
+    ["/poesdiagnostico", "Comprueba que el disparo inmediato del análisis funciona.", "Si un POES demora en procesarse."],
+    ["/actualizarcomandos", "Refresca el menú de comandos de Telegram.", "Después de agregar comandos."],
+  ] },
+];
+
+function textoComandosWiki(esAdmin: boolean, filtro: string): string {
+  const visibles = COMANDOS_WIKI.filter((g) => esAdmin || !g.admin);
+  const f = filtro.trim().toLowerCase();
+  if (!f) {
+    return [
+      "📖 <b>Wiki de comandos</b>",
+      "",
+      ...visibles.map((g, i) => `${i + 1}. <b>${escapeHtml(g.titulo)}</b> — ${g.items.length} comandos`),
+      "",
+      "Usa <code>/comandos 2</code> (número) o <code>/comandos poes</code> (palabra) para ver el detalle.",
+    ].join("\n");
+  }
+  const numero = Number(f);
+  const elegidos = Number.isInteger(numero) && numero >= 1 && numero <= visibles.length
+    ? [visibles[numero - 1]]
+    : visibles.filter((g) =>
+      g.titulo.toLowerCase().includes(f) || g.items.some(([c, u]) => c.toLowerCase().includes(f) || u.toLowerCase().includes(f))
+    );
+  if (!elegidos.length) return `No encontré comandos para «${escapeHtml(filtro)}». Usa /comandos para ver los grupos.`;
+  return elegidos.map((g) =>
+    [`<b>${escapeHtml(g.titulo)}</b>`, ...g.items.map(([c, u, w]) =>
+      `• <code>${escapeHtml(c)}</code> — ${escapeHtml(u)}${w ? ` <i>${escapeHtml(w)}</i>` : ""}`)].join("\n")
+  ).join("\n\n");
+}
+
 const COMANDOS_USUARIO: { command: string; description: string }[] = [
   { command: "start", description: "Inicia el bot y muestra la bienvenida" },
   { command: "menu", description: "Menú principal con botones" },
@@ -290,6 +380,7 @@ const COMANDOS_USUARIO: { command: string; description: string }[] = [
   { command: "detalle", description: "Consultar una alerta por número" },
   { command: "poes", description: "Subir tu POES para análisis orientativo" },
   { command: "poesavance", description: "Guardar el avance del checklist de tu POES" },
+  { command: "comandos", description: "Wiki: para qué sirve cada comando" },
 ];
 
 const COMANDOS_ADMIN: { command: string; description: string }[] = [
@@ -6020,6 +6111,10 @@ async function handleCommand(
         : mainMenuText(),
       mainMenu(esComandoStart),
     );
+  }
+
+  if (trimmed === "/comandos" || trimmed.startsWith("/comandos ")) {
+    return await sendMessage(chatId, textoComandosWiki(isAdmin(chatId), trimmed.slice("/comandos".length)));
   }
 
   if (trimmed === "/ayuda") {

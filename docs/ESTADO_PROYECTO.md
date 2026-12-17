@@ -170,3 +170,12 @@ La revisión con IA manda al usuario un **informe PDF A4** (más una versión **
 - El informe se ordena como un acta de supervisión: ruta de actualización por página, tarjetas (qué dice su POES / qué exige la norma / qué hacer / documentos que lo sustentan), plazo sugerido por prioridad (propuesta interna, no oficial), expediente de sustento consolidado y anexo de normas.
 - Reportes guardados antes de este cambio siguen renderizando (los bloques sin datos se omiten).
 - No es un formato oficial de DIRIS/DIGEMID; es una estructura inspirada en las actas de inspección (hallazgo, criterio, acción, evidencia).
+
+
+## Manuales sin códigos de POE y cola de normas faltantes
+
+- **Formato no reconocido:** si el manual no usa códigos "POE-xx / página n de m", el análisis ya no se queda sin revisar: lo divide en secciones por títulos "PROCEDIMIENTO ..." (o por bloques de 4 páginas) y la IA revisa cada sección. Las observaciones se etiquetan "Sección NNN". No se verifica completitud ni índice en esos manuales (se avisa).
+- **Estado honesto:** si no se revisó el contenido de ningún procedimiento, el informe dice "REVISIÓN INCOMPLETA" y lo explica, en vez de "Observado" con 0 observaciones de contenido.
+- **Cola de normas faltantes:** cada análisis registra en `digemid_normas_faltantes` las normas citadas que no están en `digemid_normas` (cuántas veces y en qué POES). `/normasfaltantes` (admin) las lista de más a menos citada; `/normasfaltantes descartar LEY 26842` saca una que no corresponde. Cuando la norma ya existe en la base, pasa sola a "cargada" en el siguiente análisis.
+- Migración: `supabase/sql/2026_12_17_poes_normas_faltantes.sql` (debe aplicarse antes de usar el comando; el análisis no falla si falta, solo no registra).
+- Pendiente: matriz de requisitos por tipo de establecimiento (modelo de comparación explícito, validado por un químico farmacéutico).

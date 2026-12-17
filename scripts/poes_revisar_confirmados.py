@@ -52,6 +52,7 @@ def _procedimientos_desde_meta(meta: list[dict]) -> list[ProcedimientoPoes]:
             pagina_inicio=m["pagina_inicio"],
             paginas_fisicas=m.get("paginas_fisicas", 0),
             paginas_declaradas=m.get("paginas_declaradas"),
+            inferido=bool(m.get("inferido", False)),
         )
         for m in meta
     ]

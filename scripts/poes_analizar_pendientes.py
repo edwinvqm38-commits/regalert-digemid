@@ -23,6 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from agents.pdf_extract import extract_pdf  # noqa: E402
 from agents.poes_analisis import analizar_poes, formatear_reporte  # noqa: E402
 from agents.poes_costo import cotizar  # noqa: E402
+from agents.poes_normas_faltantes import marcar_cargadas, registrar_faltantes  # noqa: E402
 from agents.poes_revision_ia import texto_de_procedimiento, titulo_de  # noqa: E402
 from scripts.poes_integracion import (  # noqa: E402
     cargar_catalogo_normas,
@@ -70,6 +71,11 @@ def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
         paginas_texto = [p.text for p in extracciones]
 
         reporte = analizar_poes(paginas_texto, catalogo)
+        try:
+            marcar_cargadas(supabase, catalogo)
+            registrar_faltantes(supabase, poes_id, reporte.normas.get("no_esta_en_base", []))
+        except Exception:  # la cola nunca debe tumbar el analisis (p. ej. migracion pendiente)
+            logger.warning("POES %s: no se pudo registrar la cola de normas faltantes", poes_id, exc_info=True)
         reporte_texto = formatear_reporte(reporte)
         titulos = [
             titulo_de(texto_de_procedimiento(paginas_texto, p), p.numero)
@@ -83,6 +89,7 @@ def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
                 "pagina_inicio": p.pagina_inicio,
                 "paginas_fisicas": p.paginas_fisicas,
                 "paginas_declaradas": p.paginas_declaradas,
+                "inferido": p.inferido,
             }
             for p in reporte.procedimientos
         ]

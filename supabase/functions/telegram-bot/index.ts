@@ -308,6 +308,7 @@ const COMANDOS_ADMIN: { command: string; description: string }[] = [
   { command: "revision", description: "Bandeja guiada de revisión documental" },
   { command: "guia", description: "Guía rápida de comandos y revisión" },
   { command: "normassinpdf", description: "Normas sin PDF confirmado" },
+  { command: "normasfaltantes", description: "Normas citadas por POES que faltan en la base" },
   { command: "derogacionespendientes", description: "Revisar derogaciones/modificaciones detectadas por IA" },
   { command: "normaestado", description: "Reporte de fidelidad (global o por norma)" },
   { command: "normavigencia", description: "Cadena de trazabilidad de vigencia de una norma" },
@@ -3451,6 +3452,10 @@ function helpText(esAdmin = false) {
     "<b>/normassinpdf</b>",
     "Lista las normas sin PDF confirmado, con botón para subirlo a mano una por una.",
     "",
+    "<b>/normasfaltantes</b>",
+    "Lista las normas que los POES citan y que no están en la base, de la más citada a la menos citada. " +
+      "Con <code>/normasfaltantes descartar LEY 26842</code> sacas una que no corresponde.",
+    "",
     "<b>/derogacionespendientes</b>",
     "Vuelve a mandar las relaciones de derogación/modificación detectadas por IA que aún no confirmaste o rechazaste.",
     "",
@@ -6532,6 +6537,63 @@ async function handleCommand(
     }
 
     return await enviarInstruccionNormaPdf(chatId, documentKey);
+  }
+
+  if (trimmed === "/normasfaltantes" || trimmed.startsWith("/normasfaltantes ")) {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+
+    const argumento = trimmed.slice("/normasfaltantes".length).trim();
+    const descartar = argumento.match(/^descartar\s+(.+)$/i);
+
+    if (descartar) {
+      const etiqueta = descartar[1].trim().toUpperCase();
+      const { data: filas, error: errorDescartar } = await supabase
+        .from("digemid_normas_faltantes")
+        .update({ estado: "descartada" })
+        .eq("etiqueta", etiqueta)
+        .select("etiqueta");
+
+      if (errorDescartar) {
+        return await sendMessage(chatId, `⚠️ Error al descartar: ${escapeHtml(errorDescartar.message)}`);
+      }
+
+      if (!filas || !filas.length) {
+        return await sendMessage(chatId, `No encontré <code>${escapeHtml(etiqueta)}</code> en la lista.`);
+      }
+
+      return await sendMessage(chatId, `🗑️ <code>${escapeHtml(etiqueta)}</code> descartada: no volverá a aparecer en la lista.`);
+    }
+
+    const { data: faltantes, error: errorFaltantes } = await supabase
+      .from("digemid_normas_faltantes")
+      .select("etiqueta, veces_citada")
+      .eq("estado", "pendiente")
+      .order("veces_citada", { ascending: false })
+      .limit(25);
+
+    if (errorFaltantes) {
+      return await sendMessage(chatId, `⚠️ Error al consultar: ${escapeHtml(errorFaltantes.message)}`);
+    }
+
+    if (!faltantes || !faltantes.length) {
+      return await sendMessage(chatId, "✅ No hay normas citadas por POES que falten en la base.");
+    }
+
+    const lineasFaltantes = [
+      "📚 <b>Normas citadas por POES que no están en la base</b>",
+      "",
+      ...faltantes.map((n: any, i: number) =>
+        `${i + 1}. <b>${escapeHtml(n.etiqueta)}</b> — citada en ${Number(n.veces_citada)} POES`
+      ),
+      "",
+      "Para cargar una: regístrala en la base y sube su PDF con <code>/normapdf CLAVE</code>. " +
+        "Cuando exista en la base, sale sola de esta lista en el siguiente análisis.",
+      "Si una no corresponde: <code>/normasfaltantes descartar LEY 26842</code>.",
+    ];
+
+    return await sendMessage(chatId, lineasFaltantes.join("\n"));
   }
 
   if (trimmed === "/poes") {

@@ -12,6 +12,7 @@
  * el contexto no alcanza, en vez de completar con conocimiento propio.
  */
 
+import { type ConfianzaRespuesta, evaluarConfianza } from "./confianza.ts";
 import { getLatestNormativa, tipoNormativa } from "./digemid-datos.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -306,7 +307,7 @@ async function responderNormaPuntual(
   if (config.deepseekApiKey) {
     try {
       const interpretacion = await callDeepseek(config.deepseekApiKey, systemPrompt, userContent);
-      return { answer: `${interpretacion}${bloqueVisual}${relacionesTexto}${avisoOcr}`, sources, sinEvidencia: false };
+      return { answer: `${interpretacion}${bloqueVisual}${relacionesTexto}${avisoOcr}`, sources, sinEvidencia: false, confianza: evaluarConfianza(chunks) };
     } catch (error) {
       console.error("DeepSeek falló, probando respaldo Gemini:", error);
     }
@@ -314,7 +315,7 @@ async function responderNormaPuntual(
 
   if (config.geminiApiKey) {
     const interpretacion = await callGemini(config.geminiApiKey, config.geminiModel, systemPrompt, userContent);
-    return { answer: `${interpretacion}${bloqueVisual}${relacionesTexto}${avisoOcr}`, sources, sinEvidencia: false };
+    return { answer: `${interpretacion}${bloqueVisual}${relacionesTexto}${avisoOcr}`, sources, sinEvidencia: false, confianza: evaluarConfianza(chunks) };
   }
 
   throw new Error("Falta configurar DEEPSEEK_API_KEY (principal) o GEMINI_API_KEY (respaldo)");
@@ -680,6 +681,8 @@ export type RespuestaConsulta = {
    * proviene de la base: el canal debe presentarla como tal, nunca como una
    * conclusion regulatoria. */
   sinEvidencia: boolean;
+  /** Confianza de las fuentes, calculada por codigo; ausente si no hubo contexto documental. */
+  confianza?: ConfianzaRespuesta;
 };
 
 const PROMPT_REFORMULACION =
@@ -785,6 +788,7 @@ export async function answerConsulta(
         answer: await callDeepseek(config.deepseekApiKey, systemPrompt, userContent),
         sources,
         sinEvidencia: false,
+        confianza: evaluarConfianza(chunks),
       };
     } catch (error) {
       console.error("DeepSeek falló, probando respaldo Gemini:", error);
@@ -796,6 +800,7 @@ export async function answerConsulta(
       answer: await callGemini(config.geminiApiKey, config.geminiModel, systemPrompt, userContent),
       sources,
       sinEvidencia: false,
+      confianza: evaluarConfianza(chunks),
     };
   }
 

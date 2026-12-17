@@ -1,3 +1,4 @@
+import { type ConfianzaRespuesta, evaluarConfianza } from "../_shared/confianza.ts";
 import {
   type ConsultaEvidence,
   evaluateConsultaSafety,
@@ -22,6 +23,8 @@ export type ConsultaRespuesta = {
   reportHtml?: string;
   reportFileName?: string;
   blocked?: boolean;
+  /** Confianza de las fuentes usadas, calculada por codigo (no por el modelo). */
+  confianza?: ConfianzaRespuesta;
 };
 
 export function hasRecoverableText(chunk: ConsultaChunk): boolean {
@@ -385,6 +388,7 @@ export async function answerConsultaRuntime(
         answer: answerWithOcrWarning,
         sources: deps.sources(safeChunks),
         blocked: false,
+        confianza: evaluarConfianza(safeChunks),
       };
       if (exact) {
         const permittedPages = new Set(

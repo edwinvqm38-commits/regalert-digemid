@@ -49,3 +49,14 @@ class CoberturaTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfianzaFilaTest(unittest.TestCase):
+    def test_reglas(self):
+        from agents.poes_informe_html import calcular_confianza
+        vigente = {"estado_vigencia": "vigente"}
+        self.assertEqual(calcular_confianza("cita literal", vigente, True)[0], "alta")
+        self.assertEqual(calcular_confianza("cita literal", vigente, False)[0], "media")
+        self.assertEqual(calcular_confianza(None, vigente, True)[0], "baja")
+        self.assertEqual(calcular_confianza("cita", None, True)[0], "baja")
+        self.assertEqual(calcular_confianza("cita", {"estado_vigencia": "derogada"}, True)[0], "baja")

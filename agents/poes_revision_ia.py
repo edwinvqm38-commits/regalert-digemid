@@ -98,6 +98,9 @@ class Hallazgo:
     accion: str | None = None
     texto_sugerido: str | None = None
     evidencia: list[str] = field(default_factory=list)
+    # "ia" (observacion propuesta por el modelo) o "requisito_validado" (nace de un requisito de la matriz
+    # que una persona ya valido).
+    origen: str = "ia"
 
 
 @dataclass
@@ -291,6 +294,7 @@ def parsear_cobertura(
             en_poes=_texto_corto(it.get("poes_cita"), 300),
             accion=_texto_corto(it.get("accion"), 300),
             texto_sugerido=_texto_corto(it.get("texto_sugerido"), 400),
+            origen="requisito_validado",
         ))
     return ok, descartados
 

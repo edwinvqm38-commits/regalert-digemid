@@ -169,6 +169,23 @@ class Fila:
     texto_sugerido: str | None = None
     evidencia: list[str] = field(default_factory=list)
     referencia: str = ""  # norma, vigencia y fecha de publicacion (de la base, no de la IA)
+    confianza: str = ""  # alta | media | baja (calculada por codigo, no por la IA)
+    confianza_motivo: str = ""
+
+
+
+def calcular_confianza(cita: str | None, norma: dict | None, validado: bool) -> tuple[str, str]:
+    """Confianza de una observacion, calculada con reglas (nunca decidida por la IA).
+    Mide el respaldo documental, no que la interpretacion sea juridicamente correcta."""
+    if not cita:
+        return "baja", "sin cita literal verificable en la norma: confirma el artículo con el Director Técnico"
+    if not norma:
+        return "baja", "la norma citada no está en la base: no se pudo comprobar su vigencia"
+    if (norma.get("estado_vigencia") or "").lower() != "vigente":
+        return "baja", "la norma citada no figura como vigente: verifica su vigencia antes de actuar"
+    if validado:
+        return "alta", "cita literal verificada en una norma vigente y requisito validado por una persona"
+    return "media", "cita literal verificada en una norma vigente; la interpretación es de la IA"
 
 
 def _huella(h: dict) -> tuple:
@@ -240,8 +257,11 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
                 paginas.append(f"desde la pág. {int(ini)}")
         pagina_txt = ", ".join(dict.fromkeys(paginas))
         nums = [int(i.get("pagina") or i.get("pagina_inicio")) for i in items if i.get("pagina") or i.get("pagina_inicio")]
+        conf, conf_motivo = calcular_confianza(
+            con_cita.get("cita"), norma, any(i.get("origen") == "requisito_validado" for i in items)
+        )
         return Fila(
-            origen="A", grupo=grupo, sev=principal.get("severidad", "baja"),
+            origen="A", grupo=grupo, confianza=conf, confianza_motivo=conf_motivo, sev=principal.get("severidad", "baja"),
             titulo=ETIQUETA_TIPO.get(principal.get("tipo", ""), principal.get("tipo", "")),
             texto=principal.get("descripcion", ""),
             accion=guia.get("accion") or ACCION_TIPO.get(principal.get("tipo", ""), "Revisar este punto."),
@@ -561,8 +581,10 @@ def construir_informe_html(
                 if f.levantada_antes:
                     banderas += '<span class="flag persiste">La marcaste como levantada y sigue apareciendo</span> '
             if f.origen == "A":
-                banderas += ('<span class="flag ok">Sustentada en la norma</span> ' if f.cita
-                             else '<span class="flag">Orientativa: confirmar con el Director Técnico</span> ')
+                etiqueta = {"alta": "ALTA", "media": "MEDIA", "baja": "BAJA"}.get(f.confianza, "BAJA")
+                clase = "flag ok" if f.confianza == "alta" else "flag"
+                banderas += (f'<span class="{clase}">Confianza {etiqueta}</span> '
+                             f'<span class="meta">{_e(f.confianza_motivo)}</span> ')
             refs_html = f' <span class="refs">Base: {_chips_ref(f.refs)}</span>' if f.refs else ""
             if f.cita and f.articulo:
                 norma_html = f'<p class="cita"><b>{_e(f.articulo)}</b> — «{_e(f.cita)}»</p>'

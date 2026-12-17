@@ -152,6 +152,20 @@ def _entregar_informe(supabase, fila: dict, reporte_ia_texto: str) -> None:
     enviar_mensaje_telegram_chat(chat_id, _mensaje_resultado(reporte_ia_texto))
 
 
+def cargar_requisitos_validados(supabase) -> list[dict]:
+    """Matriz validada por una persona; si falla la lectura, la revision sigue sin ella."""
+    try:
+        return (
+            supabase.table("digemid_poes_requisitos")
+            .select("id, tema, requisito, norma_ref, articulo, cita, pagina_norma")
+            .eq("estado", "validado").eq("tipo_establecimiento", "botica_farmacia")
+            .limit(300).execute().data or []
+        )
+    except Exception:
+        logger.exception("No se pudieron leer los requisitos validados")
+        return []
+
+
 def procesar_confirmado(supabase, fila: dict) -> None:
     poes_id = fila["id"]
     chat_id = fila["chat_id"]
@@ -164,6 +178,7 @@ def procesar_confirmado(supabase, fila: dict) -> None:
             procedimientos,
             buscar_normas=functools.partial(buscar_normas_reales, supabase),
             llm=call_deepseek_poes,
+            requisitos=cargar_requisitos_validados(supabase),
         )
         reporte_ia_texto = formatear_reporte_ia(reporte_ia)
         fila["_reporte_ia"] = reporte_ia

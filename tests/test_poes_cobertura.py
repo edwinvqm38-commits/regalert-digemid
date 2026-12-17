@@ -1,0 +1,51 @@
+import json
+import unittest
+
+from agents.poes_analisis import ProcedimientoPoes
+from agents.poes_revision_ia import parsear_cobertura, revisar_poes, seleccionar_requisitos
+
+REQS = [
+    {"id": "r1", "tema": "Temperatura", "requisito": "Registrar la temperatura y humedad del almacén diariamente",
+     "norma_ref": "RM-554-2022-MINSA", "articulo": "Numeral 5.1", "cita": "se debe registrar la temperatura"},
+    {"id": "r2", "tema": "Capacitación", "requisito": "Capacitar al personal en buenas prácticas",
+     "norma_ref": "RM-810-2024-MINSA", "articulo": "", "cita": "el personal debe ser capacitado"},
+]
+
+
+class CoberturaTest(unittest.TestCase):
+    def test_seleccion_por_palabras(self):
+        sel = seleccionar_requisitos("Control de temperatura y humedad del almacén", REQS)
+        self.assertEqual([r["id"] for r in sel], ["r1"])
+
+    def test_parcial_y_falta_se_vuelven_observaciones_con_respaldo_del_requisito(self):
+        resp = json.dumps({"cobertura": [
+            {"id": "r1", "estado": "falta", "pagina": 2, "accion": "Agregar registro", "texto_sugerido": "Se registra a diario."},
+            {"id": "r2", "estado": "cubre", "poes_cita": "x"},
+            {"id": "zzz", "estado": "falta"},
+        ]})
+        h, d = parsear_cobertura(resp, REQS, "POE 001", rango_paginas=(1, 3))
+        self.assertEqual(len(h), 1)
+        self.assertEqual((h[0].norma_ref, h[0].articulo, h[0].cita, h[0].severidad, h[0].pagina),
+                         ("RM-554-2022-MINSA", "Numeral 5.1", "se debe registrar la temperatura", "alta", 2))
+        self.assertEqual(d, 1)
+
+    def test_respuesta_invalida_no_rompe(self):
+        self.assertEqual(parsear_cobertura("no json", REQS, "P"), ([], 0))
+
+    def test_revisar_poes_incluye_cobertura(self):
+        paginas = ["PROCEDIMIENTO DE ALMACENAMIENTO\nControl de temperatura y humedad del almacén"]
+        proc = ProcedimientoPoes(numero=1, pagina_inicio=1, paginas_fisicas=1, paginas_declaradas=None)
+        normas = [{"document_key": "N1", "titulo": "t", "extracto": "x", "estado_vigencia": "vigente"}]
+
+        def llm(system, user):
+            if "REQUISITOS VALIDADOS" in user:
+                return json.dumps({"cobertura": [{"id": "r1", "estado": "parcial", "pagina": 1, "accion": "a"}]})
+            return json.dumps({"hallazgos": []})
+
+        rep = revisar_poes(paginas, [proc], lambda _t: normas, llm, requisitos=REQS)
+        self.assertEqual([h.norma_ref for h in rep.hallazgos], ["RM-554-2022-MINSA"])
+        self.assertEqual(rep.hallazgos[0].numero, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

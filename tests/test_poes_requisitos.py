@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from agents.poes_requisitos import MIN_CHARS_NORMA, Requisito, extraer_requisitos, parsear_requisitos
+from agents.poes_requisitos import MIN_CHARS_NORMA, Requisito, es_definicion_o_titulo, extraer_requisitos, parsear_requisitos
 
 PAG = {
     1: "Artículo 12.- Los establecimientos deben registrar la temperatura del refrigerador dos veces al día. " + "relleno " * 400,
@@ -72,6 +72,33 @@ class ExtraerRequisitosTest(unittest.TestCase):
             raise RuntimeError("x")
         res = extraer_requisitos("DS-X", PAG, malo)
         self.assertIn("falló la IA", res.motivo_omitida)
+
+
+class DefinicionTest(unittest.TestCase):
+    def test_definiciones_y_titulos_se_descartan(self):
+        for cita in (
+            "Cámara de refrigeración. - Cuarto frío programado para mantener la temperatura entre 2°C y 8°C.",
+            "Atención farmacéutica. - Actos del profesional Químico Farmacéutico para la mejora de la salud.",
+            "Acción correctiva. - Acción tomada para eliminar la causa de una no conformidad detectada.",
+            "INFRAESTRUCTURA Y EQUIPAMIENTO",
+            "Documentación",
+        ):
+            self.assertTrue(es_definicion_o_titulo(cita), cita)
+
+    def test_obligaciones_listas_de_poe_y_preguntas_se_conservan(self):
+        for cita in (
+            "El personal debe recibir capacitación anual documentada sobre buenas prácticas",
+            "Procedimiento operativo estándar de inducción al personal nuevo y capacitación permanente.",
+            "¿Se procede a trasladar al área de devoluciones los productos que no cumplan las características de calidad?",
+            "Las funciones y responsabilidades del personal estén claramente especificadas en las descripciones de puestos",
+        ):
+            self.assertFalse(es_definicion_o_titulo(cita), cita)
+
+    def test_definicion_se_descarta_al_parsear(self):
+        paginas = {1: "Cámara de refrigeración. - Cuarto frío programado para mantener la temperatura entre dos y ocho grados. " + "relleno " * 400}
+        resp = json.dumps({"requisitos": [{"tema": "Frío", "requisito": "Usar cámara de refrigeración.", "articulo": "",
+                                           "cita": "Cámara de refrigeración. - Cuarto frío programado para mantener la temperatura entre dos y ocho grados"}]})
+        self.assertEqual(parsear_requisitos(resp, "DS-X", paginas, [1]), ([], 1))
 
 
 if __name__ == "__main__":

@@ -196,3 +196,16 @@ La revisión con IA manda al usuario un **informe PDF A4** (más una versión **
 - `digemid-poes-requisitos-generar.yml` corre cada lunes y a mano: genera borradores solo para normas **sin requisitos aún** (`--forzar` para regenerar) y avisa por Telegram al administrador cuántos hay por validar y qué normas no tienen texto suficiente (con la instrucción `/normapdf CLAVE`). Usa los secretos `TELEGRAM_BOT_TOKEN` y `TELEGRAM_ADMIN_CHAT_ID`.
 - **Fuentes (diagnóstico 2026-12-17):** `DS-014-2011-SA` tiene `pdf_url` de DIGEMID pero nunca se descargó a Drive (`has_file=false`, solo manifest): falta correr `digemid-normativa-pdf-download` en modo `apply` y luego `digemid-normativa-text-extraction`. `RM-554-2022-MINSA` ya tiene el PDF del anexo (`pdf_original:documento_tecnico_anexo`) pero solo se extrajo el texto de la resolución (4 páginas): falta extraer el anexo (el Manual de Buenas Prácticas de Oficina Farmacéutica). Ambos flujos escriben en producción, por eso van en `apply` solo con autorización.
 - **Siguiente etapa:** usar los requisitos validados al revisar un POES (cobertura: cubre / parcial / falta, con cita literal del POES verificada) y convertir los faltantes en observaciones del informe.
+
+### Filtro de definiciones en la matriz de requisitos
+
+El generador descarta como requisito (a) definiciones de glosario ("Término. - Es el conjunto de…"), (b) citas de menos de 6 palabras y (c) títulos en MAYÚSCULAS. Las preguntas de autoinspección y los POE exigidos se conservan. Consulta SQL equivalente para limpiar borradores (nunca toca `validado`):
+
+```sql
+delete from digemid_poes_requisitos
+where estado = 'borrador'
+  and (cita ~ '^\s*[^.\n]{2,70}\.\s*[-–—]\s+\S'
+       or array_length(regexp_split_to_array(btrim(cita), '\s+'), 1) < 6
+       or (cita = upper(cita) and cita <> lower(cita)));
+```
+Previsualización: se borran 20 (RM-1053: 4, RM-554: 16) y quedan 208.

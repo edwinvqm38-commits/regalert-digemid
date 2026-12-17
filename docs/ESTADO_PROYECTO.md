@@ -213,3 +213,7 @@ Previsualización: se borran 20 (RM-1053: 4, RM-554: 16) y quedan 208.
 ### Revisión de POES contra la matriz de requisitos validados
 
 `revisar_poes(..., requisitos=[...])` (`agents/poes_revision_ia.py`): por cada procedimiento elige hasta 6 requisitos **validados** parecidos (palabras en común) y hace una segunda consulta a la IA para marcar cada uno como cubre / parcial / falta. Solo `parcial` y `falta` pasan al informe como observaciones; norma, artículo y cita salen del requisito validado por una persona (no del modelo) y los ids desconocidos se descartan. `scripts/poes_revisar_confirmados.py` lee los requisitos con `estado='validado'`; si no hay ninguno o falla la lectura, la revisión sigue como antes. Costo: hasta una consulta adicional a DeepSeek por procedimiento (la cotización aún no la incluye).
+
+### `/chequeo` (solo admin)
+
+Panel de solo lectura en Telegram: normas sin texto (con PDF por extraer / sin PDF), páginas esperando OCR, calidad baja y tablas sin verificar, derogaciones sin analizar, normas citadas por POES que no están registradas, estado de la matriz de requisitos y un nivel de confianza (alto/medio/bajo) para las consultas con IA (según % de páginas de calidad alta y normas sin texto) y para la revisión de POES (según requisitos validados). Sugiere el siguiente paso.

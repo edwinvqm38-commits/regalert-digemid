@@ -1,0 +1,46 @@
+name: DIGEMID - POES generar requisitos (borradores)
+
+# Solo manual: genera borradores de la matriz de requisitos con IA (gasta DeepSeek).
+# Los borradores no se usan para revisar POES hasta que una persona los valide.
+on:
+  workflow_dispatch:
+    inputs:
+      normas:
+        description: "document_key separados por coma (vacio = normas base de botica)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Solo mostrar, no guardar"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: digemid-poes-requisitos-generar
+  cancel-in-progress: false
+
+jobs:
+  generar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      NORMAS: ${{ inputs.normas }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+      - name: Generar requisitos
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then EXTRA="--dry-run"; else EXTRA=""; fi
+          python scripts/poes_requisitos_generar.py --normas "$NORMAS" $EXTRA

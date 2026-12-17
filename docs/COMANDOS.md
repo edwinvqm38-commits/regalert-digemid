@@ -69,6 +69,7 @@ Flujo típico de POES: `/poes` (subir PDF) → análisis y cotización → confi
 
 | Comando | Qué hace | Cuándo usarlo |
 |---|---|---|
+| `/normaextraer [CLAVE]` | Lanza la extracción de texto y OCR de normas pendientes (hasta 5 por vez). | Cuando /chequeo muestra normas sin texto u OCR pendiente. |
 | `/chequeo` | Qué falta o necesita revisión y nivel de confianza de la IA y de POES. | Empieza aquí: te dice el siguiente paso. |
 | `/normassinpdf` | Normas sin PDF confirmado. | Para saber qué PDF subir. |
 | `/normapdf CLAVE` | Instrucciones para subir el PDF de una norma. | Cuando falta el PDF o hay que reemplazarlo. |

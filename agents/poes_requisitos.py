@@ -39,10 +39,28 @@ SYSTEM = (
     "(obligaciones de recepción, almacenamiento, dispensación, registros, capacitación, farmacovigilancia, "
     "control de temperatura, devoluciones, productos vencidos, etc.). Usa SOLO el texto entregado; no agregues "
     f"requisitos de memoria. Máximo {MAX_REQ_POR_CHUNK} requisitos, solo los claros y obligatorios. "
+    "IGNORA las definiciones y glosarios (frases tipo «X. - Es el conjunto de...») y los títulos sueltos: un requisito es "
+    "una obligación, prohibición, procedimiento exigido o punto de verificación del establecimiento. "
     'Responde SOLO JSON: {"requisitos":[{"tema":"<2-5 palabras>","requisito":"<qué debe contener o hacer el POE, '
     'máx. 220 caracteres>","articulo":"Art. 12 | Numeral 5.2 | ","cita":"<frase copiada LITERALMENTE del texto, '
     'máx. 240 caracteres>"}]}'
 )
+
+
+# No es requisito: una DEFINICION de glosario ("Termino. - Es el conjunto de...") ni un titulo suelto.
+# Se descartan solo esos dos casos: las preguntas de autoinspeccion y las listas de POE exigidos
+# SI son utiles para revisar un POES aunque no lleven "debe". Mantener igual a la consulta SQL
+# de limpieza documentada en docs/ESTADO_PROYECTO.md.
+_DEFINICION = re.compile(r"^\s*[^.\n]{2,70}\.\s*[-\u2013\u2014]\s+\S")
+MIN_PALABRAS_CITA = 6
+
+
+def es_definicion_o_titulo(cita: str) -> bool:
+    texto = (cita or "").strip()
+    if _DEFINICION.match(texto):
+        return True
+    palabras = texto.split()
+    return len(palabras) < MIN_PALABRAS_CITA or (texto.upper() == texto and not texto.islower())
 
 
 @dataclass
@@ -119,7 +137,7 @@ def parsear_requisitos(respuesta: str, norma_ref: str, paginas: dict[int, str], 
         requisito = re.sub(r"\s+", " ", str(it.get("requisito") or "")).strip()[:240]
         cita = re.sub(r"\s+", " ", str(it.get("cita") or "")).strip()[:260]
         pagina = _pagina_de(cita, paginas, candidatas) if cita else None
-        if not (tema and requisito and pagina):
+        if not (tema and requisito and pagina) or es_definicion_o_titulo(cita):
             descartados += 1
             continue
         articulo = str(it.get("articulo") or "").strip()[:60]

@@ -315,6 +315,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
     ["/saldodeepseek", "Saldo de la API de DeepSeek.", "Antes de lotes grandes de revisión con IA."],
   ] },
   { titulo: "Admin · base de normas", admin: true, items: [
+    ["/normaextraer [CLAVE]", "Lanza la extracción de texto y OCR de normas pendientes (hasta 5 por vez).", "Cuando /chequeo muestra normas sin texto u OCR pendiente."],
     ["/chequeo", "Qué falta o necesita revisión y nivel de confianza de la IA y de POES.", "Empieza aquí: te dice el siguiente paso."],
     ["/normassinpdf", "Normas sin PDF confirmado.", "Para saber qué PDF subir."],
     ["/normapdf CLAVE", "Instrucciones para subir el PDF de una norma.", "Cuando falta el PDF o hay que reemplazarlo."],
@@ -400,6 +401,7 @@ const COMANDOS_ADMIN: { command: string; description: string }[] = [
   { command: "guia", description: "Guía rápida de comandos y revisión" },
   { command: "normassinpdf", description: "Normas sin PDF confirmado" },
   { command: "normasfaltantes", description: "Normas citadas por POES que faltan en la base" },
+  { command: "normaextraer", description: "Extraer texto y OCR de normas pendientes" },
   { command: "chequeo", description: "Qué falta o necesita revisión en la base y nivel de confianza" },
   { command: "poesdiagnostico", description: "Comprobar el disparo inmediato del análisis de POES" },
   { command: "requisitos", description: "Validar requisitos de la matriz de POES" },
@@ -2057,7 +2059,7 @@ const POES_MAX_BYTES = 15 * 1024 * 1024;
  * GitHub corre con horas de retraso). Necesita el secreto GH_DISPATCH_TOKEN
  * (token fine-grained con permiso Actions: write sobre este repo). Si falta o
  * falla, no pasa nada: el cron lo procesa igual mas tarde. */
-async function dispararWorkflowPoes(archivo: string): Promise<boolean> {
+async function dispararWorkflowPoes(archivo: string, inputs?: Record<string, string>): Promise<boolean> {
   const token = Deno.env.get("GH_DISPATCH_TOKEN");
   if (!token) {
     console.error("POES_DISPATCH_SIN_TOKEN: falta el secreto GH_DISPATCH_TOKEN; el workflow esperara al cron");
@@ -2074,7 +2076,7 @@ async function dispararWorkflowPoes(archivo: string): Promise<boolean> {
           "Accept": "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
         },
-        body: JSON.stringify({ ref: "main" }),
+        body: JSON.stringify(inputs ? { ref: "main", inputs } : { ref: "main" }),
         signal: AbortSignal.timeout(5000),
       },
     );
@@ -3118,6 +3120,79 @@ async function construirReporteEstadoNorma(documentKey: string): Promise<string>
   return lineas.join("\n");
 }
 
+const MAX_EXTRACCIONES_POR_ORDEN = 5;
+
+/** Lanza desde Telegram la extraccion de texto (con OCR) de las normas que tienen PDF
+ * pero les falta texto o tienen paginas esperando OCR. Un workflow por norma. */
+async function extraerTextoPendiente(chatId: string, clave?: string): Promise<unknown> {
+  const { data: normas, error } = await supabase
+    .from("digemid_normas")
+    .select("id, document_key, pdf_url, file_storage_path, drive_file_id");
+  if (error) return await sendMessage(chatId, `⚠️ Error al consultar: ${escapeHtml(error.message)}`);
+
+  const paginasPorNorma = new Map<string, number>();
+  const primeraPendiente = new Map<string, number>();
+  for (let desde = 0; ; desde += 1000) {
+    const { data, error: errPag } = await supabase
+      .from("digemid_norma_paginas")
+      .select("norma_id, page_number, extraction_method")
+      .order("id")
+      .range(desde, desde + 999);
+    if (errPag) return await sendMessage(chatId, `⚠️ Error al consultar páginas: ${escapeHtml(errPag.message)}`);
+    for (const f of data ?? []) {
+      paginasPorNorma.set(f.norma_id, (paginasPorNorma.get(f.norma_id) ?? 0) + 1);
+      if (f.extraction_method === "pending_ocr") {
+        const previa = primeraPendiente.get(f.norma_id);
+        if (previa === undefined || f.page_number < previa) primeraPendiente.set(f.norma_id, f.page_number);
+      }
+    }
+    if (!data || data.length < 1000) break;
+  }
+
+  const candidatas = (normas ?? []).filter((n: any) => !clave || n.document_key.toUpperCase() === clave.toUpperCase());
+  if (clave && !candidatas.length) return await sendMessage(chatId, `No encontré la norma <code>${escapeHtml(clave)}</code>.`);
+
+  const trabajos: { key: string; inicio: number; motivo: string }[] = [];
+  const sinPdf: string[] = [];
+  for (const n of candidatas as any[]) {
+    const tienePdf = Boolean(n.pdf_url || n.file_storage_path || n.drive_file_id);
+    const sinTexto = !paginasPorNorma.has(n.id);
+    const pendiente = primeraPendiente.get(n.id);
+    if (sinTexto) {
+      if (tienePdf) trabajos.push({ key: n.document_key, inicio: 1, motivo: "sin texto" });
+      else sinPdf.push(n.document_key);
+    } else if (pendiente !== undefined) {
+      trabajos.push({ key: n.document_key, inicio: pendiente, motivo: "OCR pendiente" });
+    }
+  }
+
+  if (!trabajos.length) {
+    return await sendMessage(chatId, [
+      "✅ No hay normas con texto o OCR pendiente de extraer.",
+      sinPdf.length ? `Falta subir PDF (<code>/normapdf CLAVE</code>): ${sinPdf.slice(0, 10).map(escapeHtml).join(", ")}${sinPdf.length > 10 ? `… (+${sinPdf.length - 10})` : ""}` : "",
+    ].filter(Boolean).join("\n"));
+  }
+
+  const lanzados = trabajos.slice(0, MAX_EXTRACCIONES_POR_ORDEN);
+  const lineas: string[] = ["🛠️ <b>Extracción de texto</b>", ""];
+  for (const t of lanzados) {
+    const ok = await dispararWorkflowPoes("digemid-normativa-text-extraction.yml", {
+      mode: "apply",
+      document_key: t.key,
+      enable_ocr: "true",
+      ocr_max_pages: "50",
+      start_page: String(t.inicio),
+      force: "false",
+    });
+    lineas.push(`${ok ? "▶️" : "⚠️ no se pudo lanzar"} <b>${escapeHtml(t.key)}</b> (${t.motivo}, desde la pág. ${t.inicio})`);
+  }
+  if (trabajos.length > lanzados.length) {
+    lineas.push("", `Quedan ${trabajos.length - lanzados.length} por lanzar: repite <code>/normaextraer</code> en unos minutos.`);
+  }
+  lineas.push("", "Tarda unos minutos (OCR por tandas de 50 páginas). Cuando termine, mira <code>/chequeo</code>; si queda OCR pendiente, repite el comando.");
+  return await sendMessage(chatId, lineas.join("\n"));
+}
+
 /** Chequeo general de la base: que falta, que necesita revision y que tanta
  * confianza darle a las respuestas de IA y a la revision de POES. Solo lee. */
 const NORMAS_FUENTE_REQUISITOS = ["DS-014-2011-SA", "DS-008-2025-SA", "RM-554-2022-MINSA", "RM-810-2024-MINSA", "RM-1053-2020"];
@@ -3209,7 +3284,7 @@ async function construirChequeoBase(): Promise<string> {
   ].filter((l) => l !== "");
 
   const siguiente = sinTextoConPdf.length || pendientesOcr
-    ? "Siguiente paso: correr la extracción (workflow de normas) para lo pendiente de OCR/texto."
+    ? "Siguiente paso: toca «Extraer texto pendiente» (o /normaextraer)."
     : reqBorrador ? "Siguiente paso: validar requisitos con /requisitos." : "Todo al día.";
   lineas.push("", siguiente);
   return lineas.join("\n");
@@ -3787,6 +3862,9 @@ function helpText(esAdmin = false) {
     "",
     "<b>/requisitos</b>",
     "Muestra, uno por uno, los requisitos de POES generados por la IA para que los valides o descartes. Solo los validados se usan en las revisiones.",
+    "",
+    "<b>/normaextraer [CLAVE]</b>",
+    "Lanza la extracción de texto y OCR de las normas pendientes (hasta 5 por vez).",
     "",
     "<b>/chequeo</b>",
     "Qué normas faltan o necesitan revisión y qué nivel de confianza tienen la IA y la revisión de POES.",
@@ -6949,12 +7027,21 @@ async function handleCommand(
     return await mostrarRequisitoPendiente(chatId);
   }
 
+  if (trimmed === "/normaextraer" || trimmed.startsWith("/normaextraer ")) {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+    return await extraerTextoPendiente(chatId, trimmed.slice("/normaextraer".length).trim() || undefined);
+  }
+
   if (trimmed === "/chequeo") {
     if (!isAdmin(chatId)) {
       return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
     }
     try {
-      return await sendMessage(chatId, await construirChequeoBase());
+      return await sendMessage(chatId, await construirChequeoBase(), {
+        inline_keyboard: [[{ text: "▶️ Extraer texto pendiente", callback_data: "ext:todo" }]],
+      });
     } catch (error) {
       return await sendMessage(chatId, `⚠️ Error en el chequeo: ${escapeHtml(String(error))}`);
     }
@@ -7602,6 +7689,13 @@ async function handleCallback(update: TelegramUpdate) {
 
     const documentKey = data.slice("tablarevisar:".length);
     return await enviarRevisionTablas(chatId, documentKey);
+  }
+
+  if (data === "ext:todo") {
+    if (!isAdmin(chatId)) {
+      return;
+    }
+    return await extraerTextoPendiente(chatId);
   }
 
   if (data.startsWith("normapdf:")) {

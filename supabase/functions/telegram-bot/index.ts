@@ -309,6 +309,7 @@ const COMANDOS_ADMIN: { command: string; description: string }[] = [
   { command: "guia", description: "Guía rápida de comandos y revisión" },
   { command: "normassinpdf", description: "Normas sin PDF confirmado" },
   { command: "normasfaltantes", description: "Normas citadas por POES que faltan en la base" },
+  { command: "poesdiagnostico", description: "Comprobar el disparo inmediato del análisis de POES" },
   { command: "derogacionespendientes", description: "Revisar derogaciones/modificaciones detectadas por IA" },
   { command: "normaestado", description: "Reporte de fidelidad (global o por norma)" },
   { command: "normavigencia", description: "Cadena de trazabilidad de vigencia de una norma" },
@@ -1963,9 +1964,12 @@ const POES_MAX_BYTES = 15 * 1024 * 1024;
  * GitHub corre con horas de retraso). Necesita el secreto GH_DISPATCH_TOKEN
  * (token fine-grained con permiso Actions: write sobre este repo). Si falta o
  * falla, no pasa nada: el cron lo procesa igual mas tarde. */
-async function dispararWorkflowPoes(archivo: string): Promise<void> {
+async function dispararWorkflowPoes(archivo: string): Promise<boolean> {
   const token = Deno.env.get("GH_DISPATCH_TOKEN");
-  if (!token) return;
+  if (!token) {
+    console.error("POES_DISPATCH_SIN_TOKEN: falta el secreto GH_DISPATCH_TOKEN; el workflow esperara al cron");
+    return false;
+  }
   const repo = Deno.env.get("GH_DISPATCH_REPO") ?? "edwinvqm38-commits/regalert-digemid";
   try {
     const respuesta = await fetch(
@@ -1981,9 +1985,55 @@ async function dispararWorkflowPoes(archivo: string): Promise<void> {
         signal: AbortSignal.timeout(5000),
       },
     );
-    if (!respuesta.ok) console.error("POES_DISPATCH_ERROR:", respuesta.status);
+    if (!respuesta.ok) {
+      console.error("POES_DISPATCH_ERROR:", respuesta.status);
+      return false;
+    }
+    return true;
   } catch (error) {
     console.error("POES_DISPATCH_ERROR:", error);
+    return false;
+  }
+}
+
+/**
+ * Diagnostico del disparo inmediato, sin efectos: comprueba que el secreto exista
+ * y que GitHub lo acepte leyendo el workflow (GET), sin lanzar ninguna corrida.
+ * Nunca devuelve ni registra el valor del token.
+ */
+async function diagnosticarDispatchPoes(): Promise<string> {
+  const token = Deno.env.get("GH_DISPATCH_TOKEN");
+  const repo = Deno.env.get("GH_DISPATCH_REPO") ?? "edwinvqm38-commits/regalert-digemid";
+  if (!token) {
+    return "❌ <b>Disparo inmediato desactivado.</b> No existe el secreto <code>GH_DISPATCH_TOKEN</code> en las " +
+      "Edge Functions de Supabase. Sin él, el análisis espera al cron de GitHub (puede tardar horas).";
+  }
+  try {
+    const respuesta = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/digemid-poes-analizar-pendientes.yml`,
+      {
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Accept": "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (respuesta.ok) {
+      return `✅ <b>Disparo inmediato listo.</b> El token existe y GitHub lo acepta para <code>${escapeHtml(repo)}</code>. ` +
+        "Si algún análisis tarda, revisa que el token tenga permiso «Actions: Read and write».";
+    }
+    if (respuesta.status === 401) {
+      return "❌ El token existe pero GitHub lo rechaza (401): está vencido o mal copiado. Crea uno nuevo.";
+    }
+    if (respuesta.status === 403 || respuesta.status === 404) {
+      return `❌ El token existe pero no puede usar este repo (${respuesta.status}). Debe ser un token fine-grained ` +
+        `con acceso a <code>${escapeHtml(repo)}</code> y permiso «Actions: Read and write».`;
+    }
+    return `⚠️ GitHub respondió ${respuesta.status}. Intenta de nuevo en unos minutos.`;
+  } catch (error) {
+    return `⚠️ No pude contactar a GitHub: ${escapeHtml(String(error))}`;
   }
 }
 
@@ -2088,11 +2138,14 @@ async function registrarPoesSubido(
     );
   }
 
-  await dispararWorkflowPoes("digemid-poes-analizar-pendientes.yml");
+  const disparado = await dispararWorkflowPoes("digemid-poes-analizar-pendientes.yml");
 
   return await sendMessage(
     chatId,
-    "✅ Recibí tu POES. Lo estoy analizando — te aviso por aquí mismo en unos minutos con el resultado.",
+    disparado
+      ? "✅ Recibí tu POES. Lo estoy analizando — te aviso por aquí mismo en unos minutos con el resultado."
+      : "✅ Recibí tu POES. El análisis quedó en cola y puede tardar más de lo normal; te aviso por aquí mismo " +
+        "apenas termine.",
   );
 }
 
@@ -3451,6 +3504,9 @@ function helpText(esAdmin = false) {
     "",
     "<b>/normassinpdf</b>",
     "Lista las normas sin PDF confirmado, con botón para subirlo a mano una por una.",
+    "",
+    "<b>/poesdiagnostico</b>",
+    "Comprueba si el análisis de POES se dispara al instante (token de GitHub) o espera al cron.",
     "",
     "<b>/normasfaltantes</b>",
     "Lista las normas que los POES citan y que no están en la base, de la más citada a la menos citada. " +
@@ -6594,6 +6650,13 @@ async function handleCommand(
     ];
 
     return await sendMessage(chatId, lineasFaltantes.join("\n"));
+  }
+
+  if (trimmed === "/poesdiagnostico") {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+    return await sendMessage(chatId, await diagnosticarDispatchPoes());
   }
 
   if (trimmed === "/poes") {

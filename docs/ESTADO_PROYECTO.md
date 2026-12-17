@@ -179,3 +179,12 @@ La revisión con IA manda al usuario un **informe PDF A4** (más una versión **
 - **Cola de normas faltantes:** cada análisis registra en `digemid_normas_faltantes` las normas citadas que no están en `digemid_normas` (cuántas veces y en qué POES). `/normasfaltantes` (admin) las lista de más a menos citada; `/normasfaltantes descartar LEY 26842` saca una que no corresponde. Cuando la norma ya existe en la base, pasa sola a "cargada" en el siguiente análisis.
 - Migración: `supabase/sql/2026_12_17_poes_normas_faltantes.sql` (debe aplicarse antes de usar el comando; el análisis no falla si falta, solo no registra).
 - Pendiente: matriz de requisitos por tipo de establecimiento (modelo de comparación explícito, validado por un químico farmacéutico).
+
+
+## Matriz de requisitos para POES (en construcción) y diagnóstico del disparo
+
+- **Modelo de comparación:** hasta ahora la IA compara cada procedimiento contra las 8 páginas de normas más parecidas (búsqueda de texto), sin un modelo explícito. La matriz lo reemplaza: requisitos por tipo de establecimiento, cada uno con norma, artículo y **cita literal verificada** contra el texto de la página de la norma (`agents/poes_requisitos.py`).
+- **Flujo:** `scripts/poes_requisitos_generar.py` (workflow manual `digemid-poes-requisitos-generar.yml`, gasta DeepSeek) crea **borradores** en `digemid_poes_requisitos` (migración `supabase/sql/2026_12_17_poes_requisitos.sql`). Solo una persona (idealmente un químico farmacéutico) los pasa a `validado`; solo los validados se usarán para revisar POES. Re-correr es seguro (huella única).
+- **Huecos de fuentes detectados (2026-12-17):** `DS-014-2011-SA` figura en la base con 0 páginas de texto, y `RM-554-2022-MINSA` solo trae 4 páginas (la resolución, no el anexo del Manual de Buenas Prácticas de Oficina Farmacéutica). 52 de 350 normas no tienen texto. El generador omite y reporta las normas con texto insuficiente en vez de inventar. Hay que cargar esos PDF completos.
+- **Pendiente de la matriz:** validación por Telegram (`/requisitos`) y usar los requisitos validados en `revisar_poes` (cobertura por requisito).
+- **Disparo inmediato:** `/poesdiagnostico` (admin) comprueba, sin lanzar nada, si existe `GH_DISPATCH_TOKEN` y si GitHub lo acepta. Si falta, el bot avisa al usuario que el análisis queda en cola.

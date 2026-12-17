@@ -222,6 +222,79 @@ def parsear_hallazgos(
     return ok, descartados
 
 
+# --- Cobertura de requisitos VALIDADOS (matriz) -----------------------------
+MAX_REQUISITOS_POR_PROCEDIMIENTO = 6
+_VACIAS = {"para", "como", "esta", "este", "estos", "estas", "debe", "deben", "sobre", "entre", "cada", "tipo",
+           "todo", "toda", "todos", "todas", "tener", "contar", "segun", "mediante", "dicho", "dicha"}
+
+SYSTEM_COBERTURA = (
+    "Eres revisor de POES de establecimientos farmacéuticos de Perú. Para CADA requisito normativo validado "
+    "(con su id) indica si el PROCEDIMIENTO lo cubre: \"cubre\", \"parcial\" o \"falta\". Solo juzga lo que "
+    "está escrito en el procedimiento; no inventes. Si cubre o es parcial, \"poes_cita\" = frase LITERAL del "
+    "procedimiento (máx. 200 caracteres) que lo respalda. Si es parcial o falta: \"pagina\" = página del POES "
+    "donde corregir (marcas [[Página N]]), \"accion\" = qué debe corregir el establecimiento y "
+    "\"texto_sugerido\" = redacción propuesta (máx. 350 caracteres). No inventes números de resolución. "
+    'Responde SOLO JSON: {"cobertura":[{"id":"<id>","estado":"cubre|parcial|falta","poes_cita":"",'
+    '"pagina":0,"accion":"","texto_sugerido":""}]}'
+)
+
+
+def _palabras(texto: str) -> set[str]:
+    return {w for w in _normalizar(texto).split() if len(w) >= 5 and w not in _VACIAS}
+
+
+def seleccionar_requisitos(texto: str, requisitos: list[dict], k: int = MAX_REQUISITOS_POR_PROCEDIMIENTO) -> list[dict]:
+    """Requisitos validados mas parecidos al procedimiento (por palabras en comun)."""
+    base = _palabras(texto)
+    puntuados = []
+    for r in requisitos:
+        comunes = len(base & _palabras(f"{r.get('tema', '')} {r.get('requisito', '')}"))
+        if comunes >= 2:
+            puntuados.append((comunes, r))
+    puntuados.sort(key=lambda x: -x[0])
+    return [r for _, r in puntuados[:k]]
+
+
+def parsear_cobertura(
+    respuesta: str,
+    requisitos: list[dict],
+    procedimiento: str,
+    rango_paginas: tuple[int, int] | None = None,
+    textos_paginas: dict[int, str] | None = None,
+) -> tuple[list[Hallazgo], int]:
+    """Convierte 'parcial'/'falta' en observaciones. El respaldo (norma, articulo, cita) sale del
+    requisito ya validado por una persona, nunca del modelo; los ids desconocidos se descartan."""
+    try:
+        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", respuesta.strip()))
+        items = data["cobertura"]
+        assert isinstance(items, list)
+    except Exception:
+        return [], 0
+    por_id = {str(r["id"]): r for r in requisitos}
+    ok, descartados = [], 0
+    for it in items:
+        req = por_id.get(str(it.get("id"))) if isinstance(it, dict) else None
+        estado = it.get("estado") if isinstance(it, dict) else None
+        if req is None or estado not in {"cubre", "parcial", "falta"}:
+            descartados += 1
+            continue
+        if estado == "cubre":
+            continue
+        pagina = _pagina_valida(it.get("pagina"), rango_paginas)
+        ok.append(Hallazgo(
+            procedimiento, "falta", "alta" if estado == "falta" else "media",
+            f"{'No se encuentra' if estado == 'falta' else 'Se cubre solo en parte'}: {req['requisito']}"[:400],
+            req["norma_ref"],
+            articulo=req.get("articulo") or None,
+            cita=req.get("cita") or None,
+            pagina=pagina,
+            en_poes=_texto_corto(it.get("poes_cita"), 300),
+            accion=_texto_corto(it.get("accion"), 300),
+            texto_sugerido=_texto_corto(it.get("texto_sugerido"), 400),
+        ))
+    return ok, descartados
+
+
 def revisar_poes(
     paginas: list[str],
     procedimientos: list[ProcedimientoPoes],
@@ -229,6 +302,7 @@ def revisar_poes(
     llm: LlmFn,
     normas_recientes: Callable[[], list[dict]] | None = None,
     titulos_existentes: list[str] | None = None,
+    requisitos: list[dict] | None = None,
 ) -> ReporteIA:
     """`titulos_existentes` permite correr SOLO el chequeo de "normas_recientes"
     (monitoreo diario de un POES ya revisado antes) sin repetir la revision
@@ -266,6 +340,25 @@ def revisar_poes(
             hallazgo.inferido = getattr(proc, "inferido", False)
         rep.hallazgos += h
         rep.descartados += d
+
+        # Cobertura contra la matriz de requisitos validados (segunda consulta, solo si hay candidatos).
+        seleccion = seleccionar_requisitos(titulo + "\n" + texto, requisitos or [])
+        if seleccion:
+            lista = "\n".join(f"- id={r['id']} | {r['tema']}: {r['requisito']}" for r in seleccion)
+            try:
+                rc = llm(SYSTEM_COBERTURA, f"REQUISITOS VALIDADOS:\n{lista}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}")
+                hc, dc = parsear_cobertura(
+                    rc, seleccion, titulo,
+                    rango_paginas=(proc.pagina_inicio, proc.pagina_inicio + max(proc.paginas_fisicas, 1) - 1),
+                )
+                for hallazgo in hc:
+                    hallazgo.numero = proc.numero
+                    hallazgo.pagina_inicio = proc.pagina_inicio
+                    hallazgo.inferido = getattr(proc, "inferido", False)
+                rep.hallazgos += hc
+                rep.descartados += dc
+            except Exception as exc:
+                rep.errores.append(f"{titulo}: falló la cobertura de requisitos ({type(exc).__name__})")
 
     if normas_recientes and titulos:
         recientes = normas_recientes()

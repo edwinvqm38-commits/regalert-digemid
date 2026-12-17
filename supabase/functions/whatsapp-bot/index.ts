@@ -26,6 +26,7 @@ import {
   searchAlerts,
 } from "../_shared/digemid-datos.ts";
 import { answerConsulta } from "../_shared/consulta-ia.ts";
+import { textoConfianza } from "../_shared/confianza.ts";
 import { type ComandoAdmin, type ComandoParseado, parsearComando, parsearComandoAdmin } from "./comandos.ts";
 import {
   cerrarMensaje,
@@ -157,7 +158,7 @@ async function ejecutarConsultaIa(
     }
   }
 
-  const { answer, sources, sinEvidencia } = await answerConsulta(supabase, pregunta, {
+  const { answer, sources, sinEvidencia, confianza } = await answerConsulta(supabase, pregunta, {
     deepseekApiKey: DEEPSEEK_API_KEY,
     geminiApiKey: GEMINI_API_KEY,
     geminiModel: GEMINI_MODEL,
@@ -179,7 +180,8 @@ async function ejecutarConsultaIa(
     : "\n\n📌 Respuesta informativa basada en los documentos citados. No reemplaza al " +
       "Químico Farmacéutico Director Técnico ni a DIGEMID.";
 
-  await responder(contexto, `${cuerpo}${cierre}`);
+  const etiquetaConfianza = confianza ? textoConfianza(confianza, "whatsapp") : "";
+  await responder(contexto, `${cuerpo}${etiquetaConfianza}${cierre}`);
 }
 
 async function enviarMiPerfil(

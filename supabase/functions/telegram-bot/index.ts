@@ -2,6 +2,7 @@ import { frasePorRuta, routeConsultaConIA } from "./consulta_router_ia.ts";
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
 import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
+import { textoConfianza } from "../_shared/confianza.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
 import { type ConsultaIntent, interpretConsultaIntent } from "./consulta_intent.ts";
@@ -7553,7 +7554,7 @@ async function handleCommand(
         );
       }
 
-      const { answer, sources, reportHtml, reportFileName } = await answerConsulta(question);
+      const { answer, sources, reportHtml, reportFileName, confianza } = await answerConsulta(question);
 
       const consultaId = await logConsulta({
         chatId,
@@ -7596,7 +7597,8 @@ async function handleCommand(
         pie += "\n\n💡 Prueba nombrando la norma o el artículo (ej. <code>Resolución Ministerial 123-2026</code>) para una respuesta verificable.";
       }
 
-      await sendMessage(chatId, `🤖 ${encabezadoUltimaNorma}${formatConsultaAnswer(answer)}${pie}`, sourceButtons);
+      const etiquetaConfianza = confianza ? textoConfianza(confianza, "html") : "";
+      await sendMessage(chatId, `🤖 ${encabezadoUltimaNorma}${formatConsultaAnswer(answer)}${etiquetaConfianza}${pie}`, sourceButtons);
 
       // Cuando la pregunta cito una norma puntual (resolverNormaPuntual
       // dentro de answerConsulta) hay un reporte HTML con el detalle completo

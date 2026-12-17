@@ -31,6 +31,7 @@ jobs:
           deno check supabase/functions/telegram-bot/consulta_safety.ts
           deno check supabase/functions/telegram-bot/revision_safety.ts
           deno check supabase/functions/telegram-bot/consulta_runtime.ts
+          deno check supabase/functions/_shared/confianza.ts
 
       - name: Ejecutar pruebas de seguridad y runtime con Deno
         run: |
@@ -43,6 +44,7 @@ jobs:
           deno test supabase/functions/telegram-bot/revision_safety.test.ts
           deno test supabase/functions/telegram-bot/poes_avance.test.ts
           deno test supabase/functions/telegram-bot/consulta_runtime_safety.test.ts
+          deno test supabase/functions/_shared/confianza_test.ts
 
   python-tests:
     name: Tests Python

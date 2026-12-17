@@ -217,3 +217,8 @@ Previsualización: se borran 20 (RM-1053: 4, RM-554: 16) y quedan 208.
 ### `/chequeo` (solo admin)
 
 Panel de solo lectura en Telegram: normas sin texto (con PDF por extraer / sin PDF), páginas esperando OCR, calidad baja y tablas sin verificar, derogaciones sin analizar, normas citadas por POES que no están registradas, estado de la matriz de requisitos y un nivel de confianza (alto/medio/bajo) para las consultas con IA (según % de páginas de calidad alta y normas sin texto) y para la revisión de POES (según requisitos validados). Sugiere el siguiente paso.
+
+### Etiqueta de confianza (consultas con IA e informe de POES)
+
+- `supabase/functions/_shared/confianza.ts`: calcula con código (no con el modelo) el nivel ALTA/MEDIA/BAJA de una respuesta a partir de las páginas usadas: vigencia de la norma (derogada/suspendida = baja; parcial o desconocida = media), calidad de la transcripción, OCR sin revisar, tablas y fórmulas; el peor caso manda y una página revisada a mano no penaliza. Se anexa a las respuestas de `/consulta` en Telegram (vía `consulta_runtime.ts`) y de WhatsApp, junto con un descargo: mide fidelidad del texto y vigencia, no garantiza la interpretación.
+- Informe de POES: cada observación lleva «Confianza ALTA/MEDIA/BAJA» (`calcular_confianza`): sin cita literal verificada, norma fuera de la base o no vigente = BAJA; cita verificada en norma vigente = MEDIA; además requisito validado por una persona = ALTA. Las observaciones nacidas de la matriz llevan `origen="requisito_validado"`.

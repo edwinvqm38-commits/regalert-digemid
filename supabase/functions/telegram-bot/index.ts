@@ -3120,6 +3120,24 @@ async function construirReporteEstadoNorma(documentKey: string): Promise<string>
   return lineas.join("\n");
 }
 
+/** Normas con el PDF original ya descargado a Drive (lo que exige la extraccion de texto). */
+async function normasConPdfDescargado(): Promise<Set<string>> {
+  const conAsset = new Set<string>();
+  for (let desde = 0; ; desde += 1000) {
+    const { data, error } = await supabase
+      .from("digemid_norma_assets")
+      .select("norma_id")
+      .eq("asset_tipo", "pdf_original")
+      .not("drive_file_id", "is", null)
+      .order("id")
+      .range(desde, desde + 999);
+    if (error) throw new Error(error.message);
+    for (const f of data ?? []) conAsset.add(f.norma_id);
+    if (!data || data.length < 1000) break;
+  }
+  return conAsset;
+}
+
 const MAX_EXTRACCIONES_POR_ORDEN = 5;
 
 /** Lanza desde Telegram la extraccion de texto (con OCR) de las normas que tienen PDF
@@ -3149,19 +3167,26 @@ async function extraerTextoPendiente(chatId: string, clave?: string): Promise<un
     if (!data || data.length < 1000) break;
   }
 
+  let conAsset: Set<string>;
+  try {
+    conAsset = await normasConPdfDescargado();
+  } catch (e) {
+    return await sendMessage(chatId, `⚠️ Error al consultar PDFs: ${escapeHtml(String((e as Error).message ?? e))}`);
+  }
+
   const candidatas = (normas ?? []).filter((n: any) => !clave || n.document_key.toUpperCase() === clave.toUpperCase());
   if (clave && !candidatas.length) return await sendMessage(chatId, `No encontré la norma <code>${escapeHtml(clave)}</code>.`);
 
-  const trabajos: { key: string; inicio: number; motivo: string }[] = [];
+  const trabajos: { key: string; inicio: number; motivo: string; descargar?: boolean }[] = [];
   const sinPdf: string[] = [];
   for (const n of candidatas as any[]) {
-    const tienePdf = Boolean(n.pdf_url || n.file_storage_path || n.drive_file_id);
     const sinTexto = !paginasPorNorma.has(n.id);
     const pendiente = primeraPendiente.get(n.id);
     if (sinTexto) {
-      if (tienePdf) trabajos.push({ key: n.document_key, inicio: 1, motivo: "sin texto" });
+      if (conAsset.has(n.id)) trabajos.push({ key: n.document_key, inicio: 1, motivo: "sin texto" });
+      else if (n.pdf_url) trabajos.push({ key: n.document_key, inicio: 1, motivo: "falta descargar el PDF", descargar: true });
       else sinPdf.push(n.document_key);
-    } else if (pendiente !== undefined) {
+    } else if (pendiente !== undefined && conAsset.has(n.id)) {
       trabajos.push({ key: n.document_key, inicio: pendiente, motivo: "OCR pendiente" });
     }
   }
@@ -3176,20 +3201,22 @@ async function extraerTextoPendiente(chatId: string, clave?: string): Promise<un
   const lanzados = trabajos.slice(0, MAX_EXTRACCIONES_POR_ORDEN);
   const lineas: string[] = ["🛠️ <b>Extracción de texto</b>", ""];
   for (const t of lanzados) {
-    const ok = await dispararWorkflowPoes("digemid-normativa-text-extraction.yml", {
-      mode: "apply",
-      document_key: t.key,
-      enable_ocr: "true",
-      ocr_max_pages: "50",
-      start_page: String(t.inicio),
-      force: "false",
-    });
-    lineas.push(`${ok ? "▶️" : "⚠️ no se pudo lanzar"} <b>${escapeHtml(t.key)}</b> (${t.motivo}, desde la pág. ${t.inicio})`);
+    const ok = t.descargar
+      ? await dispararWorkflowPoes("digemid-normativa-pdf-download.yml", { mode: "apply", document_key: t.key, force: "true" })
+      : await dispararWorkflowPoes("digemid-normativa-text-extraction.yml", {
+        mode: "apply",
+        document_key: t.key,
+        enable_ocr: "true",
+        ocr_max_pages: "50",
+        start_page: String(t.inicio),
+        force: "false",
+      });
+    lineas.push(`${ok ? "▶️" : "⚠️ no se pudo lanzar"} <b>${escapeHtml(t.key)}</b> (${t.motivo}${t.descargar ? "" : `, desde la pág. ${t.inicio}`})`);
   }
   if (trabajos.length > lanzados.length) {
     lineas.push("", `Quedan ${trabajos.length - lanzados.length} por lanzar: repite <code>/normaextraer</code> en unos minutos.`);
   }
-  lineas.push("", "Tarda unos minutos (OCR por tandas de 50 páginas). Cuando termine, mira <code>/chequeo</code>; si queda OCR pendiente, repite el comando.");
+  lineas.push("", "Tarda unos minutos. Las que dicen «falta descargar» primero bajan el PDF: repite <code>/normaextraer</code> cuando terminen para extraer su texto. Con OCR (tandas de 50 páginas) también repite si queda pendiente. Mira <code>/chequeo</code> para ver el avance.");
   return await sendMessage(chatId, lineas.join("\n"));
 }
 
@@ -3237,9 +3264,10 @@ async function construirChequeoBase(): Promise<string> {
     contar("digemid_poes_requisitos", (q) => q.eq("estado", "descartado")),
   ]);
 
+  const conAssetPdf = await normasConPdfDescargado();
   const sinTexto = listaNormas.filter((n: any) => !conTexto.has(n.id));
-  const sinTextoConPdf = sinTexto.filter((n: any) => n.pdf_url || n.file_storage_path || n.drive_file_id);
-  const sinTextoSinPdf = sinTexto.filter((n: any) => !(n.pdf_url || n.file_storage_path || n.drive_file_id));
+  const sinTextoConPdf = sinTexto.filter((n: any) => conAssetPdf.has(n.id) || n.pdf_url);
+  const sinTextoSinPdf = sinTexto.filter((n: any) => !(conAssetPdf.has(n.id) || n.pdf_url));
   const sinDerogacion = listaNormas.filter((n: any) => !n.derogacion_analizada).length;
 
   const { count: faltantes } = await supabase
@@ -3265,7 +3293,7 @@ async function construirChequeoBase(): Promise<string> {
     "🩺 <b>Chequeo general de la base</b>",
     "",
     `<b>Normas</b>: ${listaNormas.length} registradas, ${total} páginas.`,
-    `• Sin texto en la base: <b>${sinTexto.length}</b> (${sinTextoConPdf.length} con PDF por extraer, ${sinTextoSinPdf.length} sin PDF)`,
+    `• Sin texto en la base: <b>${sinTexto.length}</b> (${sinTextoConPdf.length} con PDF/enlace por procesar, ${sinTextoSinPdf.length} sin PDF ni enlace)`,
     sinTextoConPdf.length ? `   Por extraer: ${nombres(sinTextoConPdf)}` : "",
     sinTextoSinPdf.length ? `   Falta subir PDF (/normapdf): ${nombres(sinTextoSinPdf)}` : "",
     `• Páginas esperando OCR: <b>${pendientesOcr}</b>`,

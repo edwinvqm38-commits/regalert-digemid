@@ -310,6 +310,7 @@ const COMANDOS_ADMIN: { command: string; description: string }[] = [
   { command: "normassinpdf", description: "Normas sin PDF confirmado" },
   { command: "normasfaltantes", description: "Normas citadas por POES que faltan en la base" },
   { command: "poesdiagnostico", description: "Comprobar el disparo inmediato del análisis de POES" },
+  { command: "requisitos", description: "Validar requisitos de la matriz de POES" },
   { command: "derogacionespendientes", description: "Revisar derogaciones/modificaciones detectadas por IA" },
   { command: "normaestado", description: "Reporte de fidelidad (global o por norma)" },
   { command: "normavigencia", description: "Cadena de trazabilidad de vigencia de una norma" },
@@ -2149,6 +2150,96 @@ async function registrarPoesSubido(
   );
 }
 
+/**
+ * Validacion de la matriz de requisitos para POES (solo administradores).
+ * Los requisitos nacen como 'borrador' con cita literal verificada; una persona
+ * los valida o descarta uno por uno. Solo los validados se usan para revisar POES.
+ */
+async function mostrarRequisitoPendiente(chatId: string, despuesDeId?: string): Promise<Response> {
+  const { count } = await supabase
+    .from("digemid_poes_requisitos")
+    .select("id", { count: "exact", head: true })
+    .eq("estado", "borrador");
+
+  if (!count) {
+    const { count: validados } = await supabase
+      .from("digemid_poes_requisitos")
+      .select("id", { count: "exact", head: true })
+      .eq("estado", "validado");
+    return await sendMessage(
+      chatId,
+      `✅ No hay requisitos por validar. Requisitos validados: <b>${Number(validados ?? 0)}</b>.`,
+    );
+  }
+
+  let filas: any[] | null = null;
+  if (despuesDeId) {
+    const siguiente = await supabase
+      .from("digemid_poes_requisitos")
+      .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita")
+      .eq("estado", "borrador")
+      .gt("id", despuesDeId)
+      .order("id", { ascending: true })
+      .limit(1);
+    filas = siguiente.data;
+  }
+  if (!filas || !filas.length) {
+    // Primero de la lista (o dimos la vuelta completa).
+    const primero = await supabase
+      .from("digemid_poes_requisitos")
+      .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita")
+      .eq("estado", "borrador")
+      .order("id", { ascending: true })
+      .limit(1);
+    filas = primero.data;
+  }
+  const r: any = filas?.[0];
+  if (!r) return await sendMessage(chatId, "✅ No hay requisitos por validar.");
+
+  const texto = [
+    `📋 <b>Requisito por validar</b> (${Number(count)} pendientes)`,
+    "",
+    `<b>Tema:</b> ${escapeHtml(r.tema)}`,
+    `<b>Requisito:</b> ${escapeHtml(r.requisito)}`,
+    "",
+    `<b>Norma:</b> <code>${escapeHtml(r.norma_ref)}</code>${r.articulo ? " · " + escapeHtml(r.articulo) : ""} · pág. ${Number(r.pagina_norma)}`,
+    `<b>Cita textual:</b> «${escapeHtml(r.cita)}»`,
+    "",
+    "Valida solo si el requisito refleja lo que dice la norma y aplica a una botica/farmacia.",
+  ].join("\n");
+
+  return await sendMessage(chatId, texto, {
+    inline_keyboard: [[
+      { text: "✅ Validar", callback_data: `req:validar:${r.id}` },
+      { text: "❌ Descartar", callback_data: `req:descartar:${r.id}` },
+      { text: "⏭ Saltar", callback_data: `req:saltar:${r.id}` },
+    ]],
+  });
+}
+
+async function resolverRequisito(chatId: string, requisitoId: string, accion: "validar" | "descartar" | "saltar"): Promise<Response> {
+  if (accion !== "saltar") {
+    const { data: filas, error } = await supabase
+      .from("digemid_poes_requisitos")
+      .update({
+        estado: accion === "validar" ? "validado" : "descartado",
+        validado_por: chatId,
+        validado_en: new Date().toISOString(),
+      })
+      .eq("id", requisitoId)
+      .eq("estado", "borrador")
+      .select("id");
+
+    if (error) {
+      return await sendMessage(chatId, `⚠️ Error al guardar: ${escapeHtml(error.message)}`);
+    }
+    if (!filas || !filas.length) {
+      await sendMessage(chatId, "ℹ️ Ese requisito ya estaba resuelto. Sigo con el siguiente.");
+    }
+  }
+  return await mostrarRequisitoPendiente(chatId, accion === "saltar" ? requisitoId : undefined);
+}
+
 /** Guarda el avance del checklist en el ultimo POES revisado de este chat. */
 async function guardarAvancePoes(chatId: string, texto: string): Promise<Response> {
   const avance = parsearAvancePoes(texto);
@@ -3504,6 +3595,9 @@ function helpText(esAdmin = false) {
     "",
     "<b>/normassinpdf</b>",
     "Lista las normas sin PDF confirmado, con botón para subirlo a mano una por una.",
+    "",
+    "<b>/requisitos</b>",
+    "Muestra, uno por uno, los requisitos de POES generados por la IA para que los valides o descartes. Solo los validados se usan en las revisiones.",
     "",
     "<b>/poesdiagnostico</b>",
     "Comprueba si el análisis de POES se dispara al instante (token de GitHub) o espera al cron.",
@@ -6652,6 +6746,13 @@ async function handleCommand(
     return await sendMessage(chatId, lineasFaltantes.join("\n"));
   }
 
+  if (trimmed === "/requisitos") {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+    return await mostrarRequisitoPendiente(chatId);
+  }
+
   if (trimmed === "/poesdiagnostico") {
     if (!isAdmin(chatId)) {
       return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
@@ -7313,6 +7414,16 @@ async function handleCallback(update: TelegramUpdate) {
     const accion = data.startsWith("derog:confirmar:") ? "confirmar" : "rechazar";
     const relacionId = data.slice(`derog:${accion}:`.length);
     await resolverRelacionDerogacion(chatId, callback.message?.message_id, relacionId, accion);
+    return;
+  }
+
+  if (data.startsWith("req:validar:") || data.startsWith("req:descartar:") || data.startsWith("req:saltar:")) {
+    if (!isAdmin(chatId)) {
+      return;
+    }
+
+    const accionReq = data.startsWith("req:validar:") ? "validar" : data.startsWith("req:descartar:") ? "descartar" : "saltar";
+    await resolverRequisito(chatId, data.slice(`req:${accionReq}:`.length), accionReq);
     return;
   }
 

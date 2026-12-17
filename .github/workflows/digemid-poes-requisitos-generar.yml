@@ -3,6 +3,10 @@ name: DIGEMID - POES generar requisitos (borradores)
 # Solo manual: genera borradores de la matriz de requisitos con IA (gasta DeepSeek).
 # Los borradores no se usan para revisar POES hasta que una persona los valide.
 on:
+  # Semanal: genera borradores solo para normas que aun no tienen requisitos y avisa
+  # por Telegram al administrador (lo que debe validar y lo que falta cargar).
+  schedule:
+    - cron: "23 13 * * 1"
   workflow_dispatch:
     inputs:
       normas:
@@ -28,6 +32,8 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
       NORMAS: ${{ inputs.normas }}
       DRY_RUN: ${{ inputs.dry_run }}
     steps:

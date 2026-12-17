@@ -188,3 +188,11 @@ La revisión con IA manda al usuario un **informe PDF A4** (más una versión **
 - **Huecos de fuentes detectados (2026-12-17):** `DS-014-2011-SA` figura en la base con 0 páginas de texto, y `RM-554-2022-MINSA` solo trae 4 páginas (la resolución, no el anexo del Manual de Buenas Prácticas de Oficina Farmacéutica). 52 de 350 normas no tienen texto. El generador omite y reporta las normas con texto insuficiente en vez de inventar. Hay que cargar esos PDF completos.
 - **Pendiente de la matriz:** validación por Telegram (`/requisitos`) y usar los requisitos validados en `revisar_poes` (cobertura por requisito).
 - **Disparo inmediato:** `/poesdiagnostico` (admin) comprueba, sin lanzar nada, si existe `GH_DISPATCH_TOKEN` y si GitHub lo acepta. Si falta, el bot avisa al usuario que el análisis queda en cola.
+
+
+## Matriz de requisitos: validación por Telegram y generación semanal
+
+- `/requisitos` (admin): muestra uno por uno los borradores con tema, requisito, norma, artículo, página y cita textual, con botones Validar / Descartar / Saltar (`req:validar|descartar|saltar:<id>`). Solo los `validado` se usarán para revisar POES.
+- `digemid-poes-requisitos-generar.yml` corre cada lunes y a mano: genera borradores solo para normas **sin requisitos aún** (`--forzar` para regenerar) y avisa por Telegram al administrador cuántos hay por validar y qué normas no tienen texto suficiente (con la instrucción `/normapdf CLAVE`). Usa los secretos `TELEGRAM_BOT_TOKEN` y `TELEGRAM_ADMIN_CHAT_ID`.
+- **Fuentes (diagnóstico 2026-12-17):** `DS-014-2011-SA` tiene `pdf_url` de DIGEMID pero nunca se descargó a Drive (`has_file=false`, solo manifest): falta correr `digemid-normativa-pdf-download` en modo `apply` y luego `digemid-normativa-text-extraction`. `RM-554-2022-MINSA` ya tiene el PDF del anexo (`pdf_original:documento_tecnico_anexo`) pero solo se extrajo el texto de la resolución (4 páginas): falta extraer el anexo (el Manual de Buenas Prácticas de Oficina Farmacéutica). Ambos flujos escriben en producción, por eso van en `apply` solo con autorización.
+- **Siguiente etapa:** usar los requisitos validados al revisar un POES (cobertura: cubre / parcial / falta, con cita literal del POES verificada) y convertir los faltantes en observaciones del informe.

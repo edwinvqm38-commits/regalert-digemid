@@ -309,6 +309,7 @@ const COMANDOS_ADMIN: { command: string; description: string }[] = [
   { command: "guia", description: "Guía rápida de comandos y revisión" },
   { command: "normassinpdf", description: "Normas sin PDF confirmado" },
   { command: "normasfaltantes", description: "Normas citadas por POES que faltan en la base" },
+  { command: "chequeo", description: "Qué falta o necesita revisión en la base y nivel de confianza" },
   { command: "poesdiagnostico", description: "Comprobar el disparo inmediato del análisis de POES" },
   { command: "requisitos", description: "Validar requisitos de la matriz de POES" },
   { command: "derogacionespendientes", description: "Revisar derogaciones/modificaciones detectadas por IA" },
@@ -3026,6 +3027,103 @@ async function construirReporteEstadoNorma(documentKey: string): Promise<string>
   return lineas.join("\n");
 }
 
+/** Chequeo general de la base: que falta, que necesita revision y que tanta
+ * confianza darle a las respuestas de IA y a la revision de POES. Solo lee. */
+const NORMAS_FUENTE_REQUISITOS = ["DS-014-2011-SA", "DS-008-2025-SA", "RM-554-2022-MINSA", "RM-810-2024-MINSA", "RM-1053-2020"];
+
+async function construirChequeoBase(): Promise<string> {
+  const { data: normas, error: errNormas } = await supabase
+    .from("digemid_normas")
+    .select("id, document_key, pdf_url, file_storage_path, drive_file_id, derogacion_analizada");
+  if (errNormas) throw new Error(errNormas.message);
+  const listaNormas = normas ?? [];
+
+  const conTexto = new Set<string>();
+  let pendientesOcr = 0;
+  for (let desde = 0; ; desde += 1000) {
+    const { data, error } = await supabase
+      .from("digemid_norma_paginas")
+      .select("norma_id, extraction_method")
+      .order("id")
+      .range(desde, desde + 999);
+    if (error) throw new Error(error.message);
+    for (const f of data ?? []) {
+      conTexto.add(f.norma_id);
+      if (f.extraction_method === "pending_ocr") pendientesOcr += 1;
+    }
+    if (!data || data.length < 1000) break;
+  }
+
+  async function contar(tabla: string, build: (q: any) => any): Promise<number> {
+    const { count, error } = await build(supabase.from(tabla).select("id", { count: "exact", head: true }));
+    if (error) throw new Error(error.message);
+    return count ?? 0;
+  }
+
+  const [total, alta, baja, bajaSinRevisar, tablasSinVerificar, reqBorrador, reqValidado, reqDescartado] = await Promise.all([
+    contar("digemid_norma_paginas", (q) => q),
+    contar("digemid_norma_paginas", (q) => q.gte("quality_score", 0.85)),
+    contar("digemid_norma_paginas", (q) => q.lt("quality_score", UMBRAL_BAJA_CALIDAD_NORMA)),
+    contar("digemid_norma_paginas", (q) => q.lt("quality_score", UMBRAL_BAJA_CALIDAD_NORMA).eq("revisado_manual", false)),
+    contar("digemid_norma_paginas", (q) => q.eq("has_tables", true).eq("tabla_verificada", false)),
+    contar("digemid_poes_requisitos", (q) => q.eq("estado", "borrador")),
+    contar("digemid_poes_requisitos", (q) => q.eq("estado", "validado")),
+    contar("digemid_poes_requisitos", (q) => q.eq("estado", "descartado")),
+  ]);
+
+  const sinTexto = listaNormas.filter((n: any) => !conTexto.has(n.id));
+  const sinTextoConPdf = sinTexto.filter((n: any) => n.pdf_url || n.file_storage_path || n.drive_file_id);
+  const sinTextoSinPdf = sinTexto.filter((n: any) => !(n.pdf_url || n.file_storage_path || n.drive_file_id));
+  const sinDerogacion = listaNormas.filter((n: any) => !n.derogacion_analizada).length;
+
+  const { count: faltantes } = await supabase
+    .from("digemid_normas_faltantes")
+    .select("etiqueta", { count: "exact", head: true })
+    .eq("estado", "pendiente");
+
+  const { data: reqNormas } = await supabase.from("digemid_poes_requisitos").select("norma_ref");
+  const conRequisitos = new Set((reqNormas ?? []).map((r: any) => r.norma_ref));
+  const fuentesSinRequisitos = NORMAS_FUENTE_REQUISITOS.filter((k) => !conRequisitos.has(k));
+
+  const pctSinTexto = listaNormas.length ? sinTexto.length / listaNormas.length : 0;
+  const pctAlta = total ? alta / total : 0;
+  let nivelIa: string;
+  if (pctAlta >= 0.8 && pctSinTexto <= 0.05 && bajaSinRevisar === 0) nivelIa = "🟢 ALTO";
+  else if (pctAlta >= 0.6 && pctSinTexto <= 0.2) nivelIa = "🟡 MEDIO";
+  else nivelIa = "🔴 BAJO";
+  const nivelPoes = reqValidado >= 30 ? "🟢 ALTO" : reqValidado > 0 ? "🟡 MEDIO" : "🔴 BAJO (aún sin requisitos validados)";
+
+  const nombres = (arr: any[], n = 8) => arr.slice(0, n).map((x: any) => escapeHtml(x.document_key)).join(", ") + (arr.length > n ? `… (+${arr.length - n})` : "");
+
+  const lineas = [
+    "🩺 <b>Chequeo general de la base</b>",
+    "",
+    `<b>Normas</b>: ${listaNormas.length} registradas, ${total} páginas.`,
+    `• Sin texto en la base: <b>${sinTexto.length}</b> (${sinTextoConPdf.length} con PDF por extraer, ${sinTextoSinPdf.length} sin PDF)`,
+    sinTextoConPdf.length ? `   Por extraer: ${nombres(sinTextoConPdf)}` : "",
+    sinTextoSinPdf.length ? `   Falta subir PDF (/normapdf): ${nombres(sinTextoSinPdf)}` : "",
+    `• Páginas esperando OCR: <b>${pendientesOcr}</b>`,
+    `• Calidad muy baja: ${baja} (${bajaSinRevisar} sin revisar) → /normasrevisar`,
+    `• Tablas sin verificar: ${tablasSinVerificar} → /tablasrevisar`,
+    `• Derogación/modificación sin analizar: ${sinDerogacion} normas`,
+    `• Normas citadas por POES que no están registradas: <b>${faltantes ?? 0}</b> → /normasfaltantes`,
+    "",
+    `<b>Matriz de requisitos</b>: ${reqValidado} validados, ${reqBorrador} borradores, ${reqDescartado} descartados.`,
+    reqBorrador ? "• Pendientes de validar → /requisitos" : "",
+    fuentesSinRequisitos.length ? `• Normas fuente sin requisitos: ${fuentesSinRequisitos.map(escapeHtml).join(", ")} (falta texto o corrida)` : "",
+    "",
+    "<b>Nivel de confianza</b>",
+    `• Consultas con IA: <b>${nivelIa}</b> — ${porcentaje(alta, total)} de las páginas con calidad alta, ${sinTexto.length} normas sin texto. Las citas literales y artículos se verifican contra el texto; lo que no está en la base la IA no lo puede citar.`,
+    `• Revisión de POES: <b>${nivelPoes}</b> — compara contra las normas más parecidas y, solo con requisitos validados, contra la matriz. Siempre es orientativa: la valida el Director Técnico.`,
+  ].filter((l) => l !== "");
+
+  const siguiente = sinTextoConPdf.length || pendientesOcr
+    ? "Siguiente paso: correr la extracción (workflow de normas) para lo pendiente de OCR/texto."
+    : reqBorrador ? "Siguiente paso: validar requisitos con /requisitos." : "Todo al día.";
+  lineas.push("", siguiente);
+  return lineas.join("\n");
+}
+
 /** Mismo reporte que construirReporteEstadoNorma pero agregado sobre toda la
  * base, usando conteos (head:true) en vez de traer todas las filas. */
 async function construirReporteEstadoGlobal(): Promise<string> {
@@ -3598,6 +3696,9 @@ function helpText(esAdmin = false) {
     "",
     "<b>/requisitos</b>",
     "Muestra, uno por uno, los requisitos de POES generados por la IA para que los valides o descartes. Solo los validados se usan en las revisiones.",
+    "",
+    "<b>/chequeo</b>",
+    "Qué normas faltan o necesitan revisión y qué nivel de confianza tienen la IA y la revisión de POES.",
     "",
     "<b>/poesdiagnostico</b>",
     "Comprueba si el análisis de POES se dispara al instante (token de GitHub) o espera al cron.",
@@ -6751,6 +6852,17 @@ async function handleCommand(
       return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
     }
     return await mostrarRequisitoPendiente(chatId);
+  }
+
+  if (trimmed === "/chequeo") {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+    try {
+      return await sendMessage(chatId, await construirChequeoBase());
+    } catch (error) {
+      return await sendMessage(chatId, `⚠️ Error en el chequeo: ${escapeHtml(String(error))}`);
+    }
   }
 
   if (trimmed === "/poesdiagnostico") {

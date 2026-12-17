@@ -13,6 +13,9 @@ on:
 jobs:
   deploy-whatsapp:
     name: Deploy WhatsApp independently
+    # El proyecto opera solo con Telegram: WhatsApp no se despliega salvo que se cree la variable
+    # de repositorio DEPLOY_WHATSAPP con valor 'true'.
+    if: ${{ vars.DEPLOY_WHATSAPP == 'true' }}
     runs-on: ubuntu-latest
     env:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}

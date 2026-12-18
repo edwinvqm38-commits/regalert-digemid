@@ -194,6 +194,20 @@ def resolve_original_folder(
     document_folder_id = normalize_text(row.get("drive_folder_id")) or normalize_text(
         drive_structure.get("document_folder_id")
     )
+    if not document_folder_id and root_folder_id and apply_changes and normalize_text(row.get("document_key")):
+        # La norma aun no tiene carpeta en Drive (p. ej. normas registradas solo con enlace):
+        # se crea DIGEMID/02_NORMATIVA/<document_key>/00_ORIGINAL bajo la carpeta raiz. Las
+        # carpetas existentes se reutilizan por nombre, asi que repetirlo no duplica nada.
+        operations.append({"action": "create_document_folder_chain", "document_key": row.get("document_key")})
+        normativa_folder = drive_ensure_folder(service, root_folder_id, "02_NORMATIVA", apply_changes, operations)
+        document_folder = drive_ensure_folder(
+            service,
+            normativa_folder["id"],
+            normalize_text(row.get("document_key")).replace("/", "-").replace("\\", "-"),
+            apply_changes,
+            operations,
+        )
+        document_folder_id = normalize_text(document_folder.get("id"))
     if not document_folder_id:
         if root_folder_id:
             operations.append(

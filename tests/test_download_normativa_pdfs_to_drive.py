@@ -260,3 +260,23 @@ class TestApplyCustody(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCrearCarpetaCuandoFalta(unittest.TestCase):
+    def test_sin_carpeta_se_crea_la_cadena_y_devuelve_00_original(self):
+        creadas = []
+
+        def fake_ensure(service, parent_id, folder_name, apply_changes, operations):
+            creadas.append((parent_id, folder_name))
+            return {"id": f"id-{folder_name}", "name": folder_name}
+
+        row = norma(drive_structure={}, document_key="DS-4-2000")
+        ops = []
+        with patch.object(downloader, "drive_ensure_folder", side_effect=fake_ensure):
+            carpeta = downloader.resolve_original_folder(Mock(), row, "raiz", True, ops)
+        self.assertEqual(carpeta["id"], "id-00_ORIGINAL")
+        self.assertEqual(creadas, [("raiz", "02_NORMATIVA"), ("id-02_NORMATIVA", "DS-4-2000"), ("id-DS-4-2000", "00_ORIGINAL")])
+
+    def test_sin_raiz_sigue_fallando(self):
+        with self.assertRaises(ValueError):
+            downloader.resolve_original_folder(Mock(), norma(drive_structure={}), None, True, [])

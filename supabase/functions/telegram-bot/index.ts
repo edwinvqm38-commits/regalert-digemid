@@ -3158,7 +3158,7 @@ const MAX_EXTRACCIONES_POR_ORDEN = 5;
 async function extraerTextoPendiente(chatId: string, clave?: string): Promise<unknown> {
   const { data: normas, error } = await supabase
     .from("digemid_normas")
-    .select("id, document_key, pdf_url, file_storage_path, drive_file_id");
+    .select("id, document_key, pdf_url, file_storage_path, drive_file_id, error_descarga:raw->text_extraction_last_error->>http_status");
   if (error) return await sendMessage(chatId, `⚠️ Error al consultar: ${escapeHtml(error.message)}`);
 
   const paginasPorNorma = new Map<string, number>();
@@ -3192,11 +3192,13 @@ async function extraerTextoPendiente(chatId: string, clave?: string): Promise<un
 
   const trabajos: { key: string; inicio: number; motivo: string; descargar?: boolean }[] = [];
   const sinPdf: string[] = [];
+  const enlaceRoto: string[] = [];
   for (const n of candidatas as any[]) {
     const sinTexto = !paginasPorNorma.has(n.id);
     const pendiente = primeraPendiente.get(n.id);
     if (sinTexto) {
       if (conAsset.has(n.id)) trabajos.push({ key: n.document_key, inicio: 1, motivo: "sin texto" });
+      else if (n.pdf_url && n.error_descarga && Number(n.error_descarga) >= 400) enlaceRoto.push(n.document_key);
       else if (n.pdf_url) trabajos.push({ key: n.document_key, inicio: 1, motivo: "falta descargar el PDF", descargar: true });
       else sinPdf.push(n.document_key);
     } else if (pendiente !== undefined && conAsset.has(n.id)) {
@@ -3204,9 +3206,16 @@ async function extraerTextoPendiente(chatId: string, clave?: string): Promise<un
     }
   }
 
+  trabajos.sort((a, b) => Number(NORMAS_FUENTE_REQUISITOS.includes(b.key)) - Number(NORMAS_FUENTE_REQUISITOS.includes(a.key)));
+  const avisoRotas = enlaceRoto.length
+    ? `🔗 ${enlaceRoto.length} norma(s) tienen el enlace de DIGEMID roto (error 404/500) y no se pueden bajar solas. ` +
+      `Si alguna te importa, sube su PDF con <code>/normapdf CLAVE</code>: ${enlaceRoto.slice(0, 8).map(escapeHtml).join(", ")}${enlaceRoto.length > 8 ? `… (+${enlaceRoto.length - 8})` : ""}`
+    : "";
+
   if (!trabajos.length) {
     return await sendMessage(chatId, [
-      "✅ No hay normas con texto o OCR pendiente de extraer.",
+      "✅ No hay normas con texto o OCR pendiente de extraer por este medio.",
+      avisoRotas,
       sinPdf.length ? `Falta subir PDF (<code>/normapdf CLAVE</code>): ${sinPdf.slice(0, 10).map(escapeHtml).join(", ")}${sinPdf.length > 10 ? `… (+${sinPdf.length - 10})` : ""}` : "",
     ].filter(Boolean).join("\n"));
   }
@@ -3229,6 +3238,7 @@ async function extraerTextoPendiente(chatId: string, clave?: string): Promise<un
   if (trabajos.length > lanzados.length) {
     lineas.push("", `Quedan ${trabajos.length - lanzados.length} por lanzar: repite <code>/normaextraer</code> en unos minutos.`);
   }
+  if (avisoRotas) lineas.push("", avisoRotas);
   lineas.push("", "Tarda unos minutos. Las que dicen «falta descargar» primero bajan el PDF: repite <code>/normaextraer</code> cuando terminen para extraer su texto. Con OCR (tandas de 50 páginas) también repite si queda pendiente. Mira <code>/chequeo</code> para ver el avance.");
   return await sendMessage(chatId, lineas.join("\n"));
 }
@@ -3240,7 +3250,7 @@ const NORMAS_FUENTE_REQUISITOS = ["DS-014-2011-SA", "DS-008-2025-SA", "RM-554-20
 async function construirChequeoBase(): Promise<string> {
   const { data: normas, error: errNormas } = await supabase
     .from("digemid_normas")
-    .select("id, document_key, pdf_url, file_storage_path, drive_file_id, derogacion_analizada");
+    .select("id, document_key, pdf_url, file_storage_path, drive_file_id, derogacion_analizada, error_descarga:raw->text_extraction_last_error->>http_status");
   if (errNormas) throw new Error(errNormas.message);
   const listaNormas = normas ?? [];
 
@@ -3279,7 +3289,9 @@ async function construirChequeoBase(): Promise<string> {
 
   const conAssetPdf = await normasConPdfDescargado();
   const sinTexto = listaNormas.filter((n: any) => !conTexto.has(n.id));
-  const sinTextoConPdf = sinTexto.filter((n: any) => conAssetPdf.has(n.id) || n.pdf_url);
+  const roto = (n: any) => !conAssetPdf.has(n.id) && n.pdf_url && n.error_descarga && Number(n.error_descarga) >= 400;
+  const sinTextoRotas = sinTexto.filter(roto);
+  const sinTextoConPdf = sinTexto.filter((n: any) => !roto(n) && (conAssetPdf.has(n.id) || n.pdf_url));
   const sinTextoSinPdf = sinTexto.filter((n: any) => !(conAssetPdf.has(n.id) || n.pdf_url));
   const sinDerogacion = listaNormas.filter((n: any) => !n.derogacion_analizada).length;
 
@@ -3306,7 +3318,8 @@ async function construirChequeoBase(): Promise<string> {
     "🩺 <b>Chequeo general de la base</b>",
     "",
     `<b>Normas</b>: ${listaNormas.length} registradas, ${total} páginas.`,
-    `• Sin texto en la base: <b>${sinTexto.length}</b> (${sinTextoConPdf.length} con PDF/enlace por procesar, ${sinTextoSinPdf.length} sin PDF ni enlace)`,
+    `• Sin texto en la base: <b>${sinTexto.length}</b> (${sinTextoConPdf.length} con PDF/enlace por procesar, ${sinTextoRotas.length} con enlace roto, ${sinTextoSinPdf.length} sin PDF ni enlace)`,
+    sinTextoRotas.length ? `   Enlace roto (sube el PDF con /normapdf): ${nombres(sinTextoRotas)}` : "",
     sinTextoConPdf.length ? `   Por extraer: ${nombres(sinTextoConPdf)}` : "",
     sinTextoSinPdf.length ? `   Falta subir PDF (/normapdf): ${nombres(sinTextoSinPdf)}` : "",
     `• Páginas esperando OCR: <b>${pendientesOcr}</b>`,

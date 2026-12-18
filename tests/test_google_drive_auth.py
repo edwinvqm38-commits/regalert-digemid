@@ -12,7 +12,9 @@ class GoogleDriveAuthTest(unittest.TestCase):
             "GOOGLE_OAUTH_REFRESH_TOKEN": "refresh",
             "GOOGLE_SERVICE_ACCOUNT_JSON": "{}",
         }
-        with patch.dict("os.environ", env, clear=True), patch.object(auth, "build") as build:
+        with patch.dict("os.environ", env, clear=True), patch.object(auth, "build") as build, patch.object(
+            auth.Credentials, "refresh", return_value=None
+        ):
             auth.get_drive_service()
         creds = build.call_args.kwargs["credentials"]
         self.assertEqual(creds.refresh_token, "refresh")
@@ -23,6 +25,31 @@ class GoogleDriveAuthTest(unittest.TestCase):
         with patch.dict("os.environ", env, clear=True), patch.object(
             auth.service_account.Credentials, "from_service_account_info", return_value="sa"
         ), patch.object(auth, "build") as build:
+            auth.get_drive_service()
+        self.assertEqual(build.call_args.kwargs["credentials"], "sa")
+
+    def test_secretos_antiguos_json_se_aceptan(self):
+        env = {
+            "GOOGLE_OAUTH_CLIENT_JSON": '{"installed": {"client_id": "id2", "client_secret": "s2"}}',
+            "GOOGLE_OAUTH_TOKEN_JSON": '{"refresh_token": "r2"}',
+        }
+        with patch.dict("os.environ", env, clear=True), patch.object(auth, "build") as build, patch.object(
+            auth.Credentials, "refresh", return_value=None
+        ):
+            auth.get_drive_service()
+        creds = build.call_args.kwargs["credentials"]
+        self.assertEqual((creds.client_id, creds.refresh_token), ("id2", "r2"))
+
+    def test_token_vencido_cae_a_cuenta_de_servicio(self):
+        env = {
+            "GOOGLE_OAUTH_CLIENT_ID": "id", "GOOGLE_OAUTH_CLIENT_SECRET": "s", "GOOGLE_OAUTH_REFRESH_TOKEN": "r",
+            "GOOGLE_SERVICE_ACCOUNT_JSON": "{}",
+        }
+        with patch.dict("os.environ", env, clear=True), patch.object(
+            auth.Credentials, "refresh", side_effect=auth.RefreshError("invalid_grant")
+        ), patch.object(auth.service_account.Credentials, "from_service_account_info", return_value="sa"), patch.object(
+            auth, "build"
+        ) as build:
             auth.get_drive_service()
         self.assertEqual(build.call_args.kwargs["credentials"], "sa")
 

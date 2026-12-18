@@ -26,6 +26,7 @@ import json
 import os
 
 from google.oauth2 import service_account
+from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
@@ -36,6 +37,24 @@ def get_drive_service():
     de servicio. Lanza ValueError con un mensaje claro si falta la
     credencial -nunca intenta adivinar ni cae de vuelta al flujo OAuth
     viejo."""
+    # Preferido: OAuth de USUARIO con refresh token. Los archivos que se suben quedan a nombre de la
+    # persona y usan SU espacio de Drive; una cuenta de servicio con Gmail personal no tiene cuota
+    # propia y Drive responde "storageQuotaExceeded". El refresh token no vence si el proyecto de
+    # Google Cloud esta publicado "En produccion" (en "Testing" vence a los 7 dias).
+    client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID")
+    client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET")
+    refresh_token = os.getenv("GOOGLE_OAUTH_REFRESH_TOKEN")
+    if client_id and client_secret and refresh_token:
+        creds = Credentials(
+            token=None,
+            refresh_token=refresh_token,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=client_id,
+            client_secret=client_secret,
+            scopes=SCOPES,
+        )
+        return build("drive", "v3", credentials=creds)
+
     raw_json = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
     if raw_json:
         info = json.loads(raw_json)

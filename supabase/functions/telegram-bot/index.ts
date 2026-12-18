@@ -2250,7 +2250,14 @@ async function registrarPoesSubido(
  * Los requisitos nacen como 'borrador' con cita literal verificada; una persona
  * los valida o descarta uno por uno. Solo los validados se usan para revisar POES.
  */
-async function mostrarRequisitoPendiente(chatId: string, despuesDeId?: string): Promise<Response> {
+// Ultima posicion mostrada por chat: si el requisito de referencia ya se valido o descarto,
+// se continua desde ahi en vez de volver al principio.
+const memoriaRequisitos = new Map<string, number>();
+function ultimoIndiceResuelto(chatId: string): number {
+  return memoriaRequisitos.get(chatId) ?? 0;
+}
+
+async function mostrarRequisitoPendiente(chatId: string, despuesDeId?: string, continuar = false): Promise<Response> {
   const { count } = await supabase
     .from("digemid_poes_requisitos")
     .select("id", { count: "exact", head: true })
@@ -2267,32 +2274,37 @@ async function mostrarRequisitoPendiente(chatId: string, despuesDeId?: string): 
     );
   }
 
-  let filas: any[] | null = null;
+  // Orden de trabajo: por norma, luego por tema y pagina, para validar lo parecido seguido.
+  const { data: todos } = await supabase
+    .from("digemid_poes_requisitos")
+    .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita")
+    .eq("estado", "borrador")
+    .order("norma_ref", { ascending: true })
+    .order("tema", { ascending: true })
+    .order("pagina_norma", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(1000);
+  const lista: any[] = todos ?? [];
+  if (!lista.length) return await sendMessage(chatId, "✅ No hay requisitos por validar.");
+
+  // "Saltar" avanza al siguiente en este orden (da la vuelta al final); sin referencia, el primero.
+  // Si el requisito de referencia ya se resolvio (ya no es borrador), el siguiente ocupa su lugar.
+  let indice = 0;
   if (despuesDeId) {
-    const siguiente = await supabase
-      .from("digemid_poes_requisitos")
-      .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita")
-      .eq("estado", "borrador")
-      .gt("id", despuesDeId)
-      .order("id", { ascending: true })
-      .limit(1);
-    filas = siguiente.data;
+    const posicion = lista.findIndex((x) => x.id === despuesDeId);
+    indice = posicion >= 0 ? (posicion + 1) % lista.length : Math.min(ultimoIndiceResuelto(chatId), lista.length - 1);
+  } else if (continuar) {
+    // Se acaba de validar/descartar uno: el siguiente ya ocupa esa posicion.
+    indice = Math.min(ultimoIndiceResuelto(chatId), lista.length - 1);
   }
-  if (!filas || !filas.length) {
-    // Primero de la lista (o dimos la vuelta completa).
-    const primero = await supabase
-      .from("digemid_poes_requisitos")
-      .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita")
-      .eq("estado", "borrador")
-      .order("id", { ascending: true })
-      .limit(1);
-    filas = primero.data;
-  }
-  const r: any = filas?.[0];
-  if (!r) return await sendMessage(chatId, "✅ No hay requisitos por validar.");
+  const r: any = lista[indice];
+  memoriaRequisitos.set(chatId, indice);
+  const mismoGrupo = lista.filter((x) => x.norma_ref === r.norma_ref && x.tema === r.tema);
+  const posicionEnGrupo = mismoGrupo.findIndex((x) => x.id === r.id) + 1;
 
   const texto = [
     `📋 <b>Requisito por validar</b> (${Number(count)} pendientes)`,
+    `<b>${escapeHtml(r.norma_ref)}</b> · tema ${posicionEnGrupo} de ${mismoGrupo.length} en este grupo`,
     "",
     `<b>Tema:</b> ${escapeHtml(r.tema)}`,
     `<b>Requisito:</b> ${escapeHtml(r.requisito)}`,
@@ -2332,7 +2344,7 @@ async function resolverRequisito(chatId: string, requisitoId: string, accion: "v
       await sendMessage(chatId, "ℹ️ Ese requisito ya estaba resuelto. Sigo con el siguiente.");
     }
   }
-  return await mostrarRequisitoPendiente(chatId, accion === "saltar" ? requisitoId : undefined);
+  return await mostrarRequisitoPendiente(chatId, accion === "saltar" ? requisitoId : undefined, accion !== "saltar");
 }
 
 /** Guarda el avance del checklist en el ultimo POES revisado de este chat. */

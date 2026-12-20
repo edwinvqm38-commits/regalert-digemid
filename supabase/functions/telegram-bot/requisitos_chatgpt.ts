@@ -168,6 +168,8 @@ export interface ContextoNorma {
   afecta?: RelacionNorma[];
   /** Temas de los requisitos que se van a revisar, con su cantidad. */
   temas?: { tema: string; n: number }[];
+  /** Nombres de los TXT que se le van a subir a ChatGPT (para que confirme que llegaron todos). */
+  nombresArchivos?: string[];
 }
 
 export interface RelacionNorma {
@@ -249,14 +251,14 @@ export function construirPromptNorma(ctx: ContextoNorma, totalRequisitos: number
     "c) En MOTIVO escribe una linea: por que, y el numero de articulo o pagina del PDF donde lo comprobaste.",
     "d) Ante cualquier duda: CORREGIR o DESCARTAR, nunca OK. Prefiero que me marques de mas a que apruebes algo dudoso.",
     "",
+    ...seccionEntrega(ctx),
     "COMO RESPONDER",
-    "- Devuelve el MISMO archivo completo, en texto plano, con VEREDICTO, REQUISITO_CORREGIDO y MOTIVO llenados.",
+    "- Cada archivo devuelto debe ser el MISMO archivo completo, en texto plano, con VEREDICTO, REQUISITO_CORREGIDO y MOTIVO llenados.",
     "- NO cambies, borres ni reordenes los encabezados '=== REQ <id> ===' ni los identificadores.",
-    "- No resumas ni omitas requisitos: responde todos los bloques del archivo.",
-    "- Si el archivo es muy largo para una sola respuesta, dime cuantos bloques llevas y continua cuando te escriba 'sigue'.",
-    "- No agregues comentarios fuera de los bloques.",
+    "- No resumas ni omitas requisitos: responde todos los bloques de cada archivo.",
+    "- No agregues comentarios dentro de los archivos fuera de los bloques; tus observaciones generales van en tu mensaje.",
     "",
-    "Cuando termines, copiare tu respuesta en un archivo .txt y la subire al bot de Telegram, que la leera automaticamente.",
+    "Los archivos que me entregues los comprimire en un zip y los subire a mi bot de Telegram, que los leera automaticamente.",
     "Una persona confirmara el resultado final; tus veredictos son propuestas, no decisiones.",
   ].filter((l) => l !== "").join("\n");
 }
@@ -296,4 +298,48 @@ function seccionesPorNorma(ctx: ContextoNorma): string[] {
     out.push("Revisa tambien si falta algun tema importante de la norma; si lo notas, mencionalo al final de tu respuesta en una linea 'POSIBLE FALTANTE:'.", "");
   }
   return out;
+}
+
+function seccionEntrega(ctx: ContextoNorma): string[] {
+  const nombres = ctx.nombresArchivos ?? [];
+  if (!nombres.length) return [];
+  const n = nombres.length;
+  const salidas = nombres.map((x) => x.replace(/\.txt$/i, "") + "_REVISADO.txt");
+  return [
+    "COMO TE ENTREGARE LOS ARCHIVOS (importante)",
+    `Te subire ${n} archivo(s) TXT, quiza en varios mensajes. Los archivos esperados son:`,
+    ...nombres.map((x, i) => `  ${i + 1}. ${x}`),
+    "Cada vez que yo suba archivos, responde SOLO con una linea asi:",
+    `  "Recibi X de ${n}: [nombres recibidos]. Faltan: [nombres que faltan]."`,
+    "No empieces a revisar hasta que tengas los " + n + ". Cuando esten completos, di 'COMPLETO' y empieza la revision de inmediato, sin esperar otra orden.",
+    "",
+    "COMO ME ENTREGAS EL RESULTADO",
+    `Genera ${n} archivo(s) .txt DESCARGABLES (crealos de verdad con tu herramienta de codigo; no pegues el contenido solo en el chat):`,
+    ...salidas.map((x, i) => `  ${i + 1}. ${x}`),
+    `Ademas crea un unico zip descargable con todos ellos, llamado requisitos_${ctx.documentKey}_REVISADO.zip.`,
+    "Antes de terminar, comprueba tu trabajo: que cada archivo de salida tenga el mismo numero de bloques '=== REQ ... ===' que el de entrada y que ningun VEREDICTO quede vacio. Dime los conteos (OK / CORREGIR / DESCARTAR).",
+    "Si no puedes con todos en una sola respuesta, entregalos por partes y dime cual sigue; yo te escribo 'sigue'.",
+    "",
+  ];
+}
+
+/** A partir de los textos recibidos, que partes llegaron y cuales faltan (si traen la cabecera PARTE: i de N). */
+export function resumenPartes(textos: string[]): { norma: string | null; total: number | null; presentes: number[]; faltan: number[] } {
+  let norma: string | null = null;
+  let total: number | null = null;
+  const presentes = new Set<number>();
+  for (const t of textos) {
+    const cab = t.slice(0, 600);
+    const n = cab.match(/^NORMA:\s*(\S+)/m);
+    const p = cab.match(/^PARTE:\s*(\d+)\s*de\s*(\d+)/m);
+    if (n && !norma) norma = n[1];
+    if (p) {
+      presentes.add(Number(p[1]));
+      total = Number(p[2]);
+    }
+  }
+  const lista = [...presentes].sort((a, b) => a - b);
+  const faltan: number[] = [];
+  if (total) for (let i = 1; i <= total; i++) if (!presentes.has(i)) faltan.push(i);
+  return { norma, total, presentes: lista, faltan };
 }

@@ -13,7 +13,9 @@ import {
   etiquetaPropuesta,
   marcaPropuesta,
   parsearRevisionRequisitos,
+  resumenPartes,
 } from "./requisitos_chatgpt.ts";
+import { crearZip, leerZip } from "./zip_simple.ts";
 import { type ConsultaIntent, interpretConsultaIntent } from "./consulta_intent.ts";
 import { esConsultaDeUltimaNormativa } from "./consulta_routing.ts";
 import {
@@ -340,7 +342,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
   ] },
   { titulo: "Admin · POES y requisitos", admin: true, items: [
     ["/requisitos", "Valida requisitos de la matriz uno por uno (validar/descartar/saltar).", "Solo los validados se usan en la revisión de POES."],
-    ["/requisitosexportar [CLAVE]", "Manda un paquete por norma (prompt con contexto + PDF + TXT de requisitos) para que ChatGPT los revise.", "Para validar rápido: sube el TXT y el PDF a ChatGPT y reenvía aquí el TXT que te devuelve."],
+    ["/requisitosexportar [CLAVE]", "Manda un paquete por norma (PDF + zip con prompt y TXT) para que ChatGPT los revise.", "Para validar rápido: descomprime el zip, sube los TXT y el PDF a ChatGPT y reenvía aquí el zip _REVISADO que te devuelve."],
     ["/normasfaltantes [descartar ETIQUETA]", "Normas citadas por POES que no están en la base.", "Para saber qué cargar; descartar las que no corresponden."],
     ["/poesdiagnostico", "Comprueba que el disparo inmediato del análisis funciona.", "Si un POES demora en procesarse."],
     ["/actualizarcomandos", "Refresca el menú de comandos de Telegram.", "Después de agregar comandos."],
@@ -2428,12 +2430,14 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     .maybeSingle();
 
   const totalRequisitos = partes.reduce((n, p) => n + p.length, 0);
+  const nombresArchivos = partes.map((_, i) => `requisitos_${normaRef}_parte${i + 1}de${partes.length}.txt`);
   await sendMessage(
     chatId,
     `📤 <b>Paquete para ChatGPT — ${escapeHtml(normaRef)}</b>\n` +
-      `Te mando 1) el prompt, 2) el PDF de la norma y 3) <b>${partes.length}</b> archivo(s) TXT con ${totalRequisitos} requisitos.\n\n` +
-      "En ChatGPT: pega el contenido del prompt, adjunta el PDF y un TXT, y pide que te devuelva el archivo lleno. " +
-      "Haz lo mismo con cada TXT. Luego reenvíame aquí esas respuestas como archivo .txt (como documento).\n\n" +
+      `Te mando 1) el prompt, 2) el PDF de la norma y 3) un <b>zip</b> con el prompt y ${partes.length} TXT (${totalRequisitos} requisitos).\n\n` +
+      "<b>En ChatGPT:</b> descomprime el zip, sube <b>todos los TXT y el PDF</b> y pega el prompt. ChatGPT te dirá cuáles recibió y " +
+      "cuáles le faltan; cuando estén completos revisa todo y te entrega los archivos <b>_REVISADO</b> y un zip.\n" +
+      "<b>Aquí:</b> reenvíame ese zip (o los TXT) como documento y lo leo.\n\n" +
       "ChatGPT solo propone: tú das el visto bueno al final.",
   );
 
@@ -2477,6 +2481,7 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
       afectadaPor,
       afecta,
       temas,
+      nombresArchivos,
     },
     totalRequisitos,
     partes.length,
@@ -2525,22 +2530,29 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     );
   }
 
+  const enc = new TextEncoder();
+  const archivosZip = [{ name: `prompt_${normaRef}.txt`, data: enc.encode(prompt) }];
   for (let i = 0; i < partes.length; i++) {
-    const contenido = construirArchivoExportacion(normaRef, partes[i], i + 1, partes.length);
-    await enviarDocumentoTexto(
-      chatId,
-      contenido,
-      `requisitos_${normaRef}_parte${i + 1}de${partes.length}.txt`,
-      "text/plain",
-      `3️⃣ Parte ${i + 1} de ${partes.length} — ${partes[i].length} requisitos`,
-    );
+    archivosZip.push({
+      name: nombresArchivos[i],
+      data: enc.encode(construirArchivoExportacion(normaRef, partes[i], i + 1, partes.length)),
+    });
   }
+  const zip = await crearZip(archivosZip);
+  await enviarDocumentoBytes(
+    chatId,
+    zip,
+    `paquete_${normaRef}.zip`,
+    "application/zip",
+    `3️⃣ Zip con el prompt y ${partes.length} TXT (${totalRequisitos} requisitos)`,
+  );
   return new Response("OK", { status: 200 });
 }
 
 /** Aplica el TXT que devolvio ChatGPT: deja las propuestas marcadas; no valida nada solo. */
-async function importarRevisionRequisitos(chatId: string, contenido: string): Promise<Response> {
-  const { revisiones, problemas } = parsearRevisionRequisitos(contenido);
+async function importarRevisionRequisitos(chatId: string, textos: string[]): Promise<Response> {
+  const { revisiones, problemas } = parsearRevisionRequisitos(textos.join("\n"));
+  const partesInfo = resumenPartes(textos);
   if (!revisiones.length) {
     return await sendMessage(
       chatId,
@@ -2578,6 +2590,10 @@ async function importarRevisionRequisitos(chatId: string, contenido: string): Pr
   const texto = [
     "📥 <b>Revisión de ChatGPT recibida</b>",
     `✅ OK: <b>${conteo.OK}</b> · ✏️ Corregidos: <b>${conteo.CORREGIR}</b> · ❌ Para descartar: <b>${conteo.DESCARTAR}</b>`,
+    partesInfo.total
+      ? `📦 Partes recibidas: ${partesInfo.presentes.join(", ")} de ${partesInfo.total}` +
+        (partesInfo.faltan.length ? ` — <b>faltan: ${partesInfo.faltan.join(", ")}</b>` : " — completo")
+      : "",
     noEncontrados ? `ℹ️ ${noEncontrados} ya estaban resueltos o no existen.` : "",
     problemas.length ? `⚠️ ${problemas.length} bloque(s) sin veredicto válido (quedan pendientes).` : "",
     detalle.length ? "\n<b>Algunos motivos:</b>\n" + detalle.join("\n") : "",
@@ -8526,6 +8542,8 @@ const telegramWebhookHandler = createTelegramWebhookHandler({
 
     if (update.message?.document) {
       const documentoRecibido = update.message.document;
+      const esZip = (documentoRecibido.file_name ?? "").toLowerCase().endsWith(".zip") ||
+        documentoRecibido.mime_type === "application/zip" || documentoRecibido.mime_type === "application/x-zip-compressed";
       const esPdf = documentoRecibido.mime_type === "application/pdf" ||
         (documentoRecibido.file_name ?? "").toLowerCase().endsWith(".pdf");
 
@@ -8595,11 +8613,35 @@ const telegramWebhookHandler = createTelegramWebhookHandler({
         return new Response("OK", { status: 200 });
       }
 
+      if (esZip) {
+        try {
+          const bytes = await descargarArchivoTelegram(update.message.document.file_id);
+          const entradas = await leerZip(bytes);
+          const textos = entradas
+            .filter((e) => e.name.toLowerCase().endsWith(".txt"))
+            .map((e) => new TextDecoder("utf-8").decode(e.data))
+            .filter((t) => esArchivoRevisionRequisitos(t));
+          if (!textos.length) {
+            await sendMessage(
+              chatId,
+              "⚠️ El zip no trae archivos de requisitos de RegAlert (.txt con la cabecera REGALERT-REQUISITOS). " +
+                "Debe ser el zip que te devolvió ChatGPT con los archivos _REVISADO.",
+            );
+            return new Response("OK", { status: 200 });
+          }
+          return await importarRevisionRequisitos(chatId, textos);
+        } catch (error) {
+          console.error("ZIP_REQUISITOS_ERROR:", error);
+          await sendMessage(chatId, `⚠️ No pude leer ese zip: ${escapeHtml(String(error instanceof Error ? error.message : error))}`);
+          return new Response("OK", { status: 200 });
+        }
+      }
+
       try {
         const bytes = await descargarArchivoTelegram(update.message.document.file_id);
         const contenido = new TextDecoder("utf-8").decode(bytes);
         if (esArchivoRevisionRequisitos(contenido)) {
-          return await importarRevisionRequisitos(chatId, contenido);
+          return await importarRevisionRequisitos(chatId, [contenido]);
         }
         const resultado = await aplicarRevisionManualNorma(contenido, chatId);
 

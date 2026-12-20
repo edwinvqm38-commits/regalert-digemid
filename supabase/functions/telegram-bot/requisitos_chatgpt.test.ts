@@ -4,6 +4,7 @@ import {
   construirArchivoExportacion,
   construirPromptNorma,
   naturalezaNorma,
+  resumenPartes,
   dividirEnArchivos,
   esArchivoRevisionRequisitos,
   etiquetaPropuesta,
@@ -117,4 +118,21 @@ test("el prompt cambia segun la norma: modificatoria, manual y relaciones", () =
   );
   assert.equal(manual.includes("MANUAL / DOCUMENTO TECNICO"), true);
   assert.equal(manual.includes("OTRAS NORMAS QUE LA MODIFICAN"), false);
+});
+
+test("el prompt pide confirmar archivos recibidos y entregar archivos revisados", () => {
+  const nombres = ["requisitos_X_parte1de2.txt", "requisitos_X_parte2de2.txt"];
+  const p = construirPromptNorma({ documentKey: "X", titulo: "Reglamento X", nombresArchivos: nombres }, 80, 2);
+  assert.equal(p.includes("Recibi X de 2"), true);
+  assert.equal(p.includes("requisitos_X_parte2de2_REVISADO.txt"), true);
+  assert.equal(p.includes("requisitos_X_REVISADO.zip"), true);
+});
+
+test("resumen de partes detecta las que faltan", () => {
+  const a = construirArchivoExportacion("DS-014-2011-SA", reqs, 1, 3);
+  const c = construirArchivoExportacion("DS-014-2011-SA", reqs, 3, 3);
+  const r = resumenPartes([a, c]);
+  assert.deepEqual(r.presentes, [1, 3]);
+  assert.deepEqual(r.faltan, [2]);
+  assert.equal(r.norma, "DS-014-2011-SA");
 });

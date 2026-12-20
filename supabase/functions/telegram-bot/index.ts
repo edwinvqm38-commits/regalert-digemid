@@ -2502,10 +2502,26 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     console.warn("REQ_EXPORT_PDF_FALLO:", String(error));
   }
   if (!pdfEnviado) {
+    // El PDF puede estar solo en Drive (el bot no lo lee): se manda el enlace para bajarlo desde el celular.
+    let enlaceDrive: string | null = null;
+    if (norma?.id) {
+      const { data: asset } = await supabase
+        .from("digemid_norma_assets")
+        .select("drive_file_id")
+        .eq("norma_id", norma.id)
+        .eq("asset_tipo", "pdf_original")
+        .not("drive_file_id", "is", null)
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (asset?.drive_file_id) enlaceDrive = `https://drive.google.com/file/d/${asset.drive_file_id}/view`;
+    }
     await sendMessage(
       chatId,
-      `⚠️ No pude adjuntar el PDF de ${escapeHtml(normaRef)} (el enlace no responde o pesa más de 45 MB). ` +
-        "Descárgalo tú de la fuente oficial o súbelo con <code>/normapdf " + escapeHtml(normaRef) + "</code> y vuelve a pedir el paquete.",
+      enlaceDrive
+        ? `📎 El PDF de <b>${escapeHtml(normaRef)}</b> está en tu Drive. Ábrelo, descárgalo y súbelo a ChatGPT junto con el prompt:\n${enlaceDrive}`
+        : `⚠️ No pude adjuntar el PDF de ${escapeHtml(normaRef)} (el enlace no responde o pesa más de 45 MB). ` +
+          "Súbelo con <code>/normapdf " + escapeHtml(normaRef) + "</code> y vuelve a pedir el paquete.",
     );
   }
 

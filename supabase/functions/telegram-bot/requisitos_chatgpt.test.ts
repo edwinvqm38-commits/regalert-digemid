@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  construirArchivoExportacion,
+  dividirEnArchivos,
+  esArchivoRevisionRequisitos,
+  etiquetaPropuesta,
+  marcaPropuesta,
+  parsearRevisionRequisitos,
+} from "./requisitos_chatgpt.ts";
+
+const ID1 = "11111111-1111-4111-8111-111111111111";
+const ID2 = "22222222-2222-4222-8222-222222222222";
+const ID3 = "33333333-3333-4333-8333-333333333333";
+
+const reqs = [ID1, ID2, ID3].map((id, i) => ({
+  id,
+  tema: "Almacenamiento",
+  requisito: `Requisito ${i + 1}`,
+  norma_ref: "DS-014-2011-SA",
+  articulo: "Art. 5",
+  pagina_norma: 2,
+  cita: `cita ${i + 1}`,
+}));
+
+test("exporta y reconoce el archivo", () => {
+  const txt = construirArchivoExportacion("DS-014-2011-SA", reqs, 1, 1);
+  assert.deepEqual(esArchivoRevisionRequisitos(txt), true);
+  assert.deepEqual(txt.includes(`=== REQ ${ID2} ===`), true);
+});
+
+test("divide en partes", () => {
+  assert.deepEqual(dividirEnArchivos([1, 2, 3, 4, 5], 2).map((p) => p.length), [2, 2, 1]);
+});
+
+test("lee veredictos, correcciones y problemas", () => {
+  const txt = [
+    "REGALERT-REQUISITOS v1",
+    `=== REQ ${ID1} ===`,
+    "REQUISITO: algo",
+    "VEREDICTO: OK",
+    "REQUISITO_CORREGIDO:",
+    "MOTIVO: coincide con la cita",
+    "",
+    `=== REQ ${ID2} ===`,
+    "VEREDICTO: Corregir",
+    "REQUISITO_CORREGIDO: El establecimiento debe contar con un Director Técnico",
+    "presente durante todo el horario de atención.",
+    "MOTIVO: faltaba la presencia",
+    "",
+    `=== REQ ${ID3} ===`,
+    "VEREDICTO:",
+    "MOTIVO: sin decidir",
+  ].join("\n");
+  const { revisiones, problemas } = parsearRevisionRequisitos(txt);
+  assert.deepEqual(revisiones.length, 2);
+  assert.deepEqual(revisiones[0].veredicto, "OK");
+  assert.deepEqual(revisiones[1].veredicto, "CORREGIR");
+  assert.deepEqual(
+    revisiones[1].requisitoCorregido,
+    "El establecimiento debe contar con un Director Técnico\npresente durante todo el horario de atención.",
+  );
+  assert.deepEqual(problemas.length, 1);
+});
+
+test("CORREGIR sin texto es problema", () => {
+  const { revisiones, problemas } = parsearRevisionRequisitos(
+    `=== REQ ${ID1} ===\nVEREDICTO: CORREGIR\nREQUISITO_CORREGIDO:\nMOTIVO: x`,
+  );
+  assert.deepEqual(revisiones.length, 0);
+  assert.deepEqual(problemas.length, 1);
+});
+
+test("marcas y etiquetas", () => {
+  assert.deepEqual(marcaPropuesta("DESCARTAR"), "chatgpt:descartar");
+  assert.deepEqual(etiquetaPropuesta("chatgpt:ok")?.includes("OK"), true);
+  assert.deepEqual(etiquetaPropuesta("123456"), null);
+});

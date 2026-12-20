@@ -87,7 +87,7 @@ Flujo típico de POES: `/poes` (subir PDF) → análisis y cotización → confi
 | Comando | Qué hace | Cuándo usarlo |
 |---|---|---|
 | `/requisitos` | Valida requisitos de la matriz uno por uno (validar/descartar/saltar). | Solo los validados se usan en la revisión de POES. |
-| `/requisitosexportar [CLAVE]` | Manda un paquete por norma (prompt + PDF + un solo TXT) para que ChatGPT lo revise. | Para validar rápido: sube el TXT y el PDF a ChatGPT con el prompt y reenvía aquí el archivo _REVISADO que te devuelve; luego confirma el lote. |
+| `/requisitosexportar [CLAVE] [forzar]` | Manda un paquete por norma (prompt + PDF + un solo TXT) para que ChatGPT lo revise. | Para validar rápido: sube el TXT y el PDF a ChatGPT con el prompt y reenvía aquí el archivo _REVISADO que te devuelve; luego confirma el lote. No deja revisar ni validar una norma que aún tenga modificaciones sin confirmar (`/derogacionespendientes`) o modificatorias sin texto. |
 | `/normasfaltantes [descartar ETIQUETA]` | Normas citadas por POES que no están en la base. | Para saber qué cargar; descartar las que no corresponden. |
 | `/poesdiagnostico` | Comprueba que el disparo inmediato del análisis funciona. | Si un POES demora en procesarse. |
 | `/actualizarcomandos` | Refresca el menú de comandos de Telegram. | Después de agregar comandos. |

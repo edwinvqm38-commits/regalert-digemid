@@ -79,7 +79,7 @@ Flujo típico de POES: `/poes` (subir PDF) → análisis y cotización → confi
 | `/revision` | Bandeja guiada de revisión documental. | Corregir páginas con ayuda de ChatGPT. |
 | `/guia` | Guía rápida del flujo de revisión. |  |
 | `/normavigencia CLAVE` | Trazabilidad de vigencia de una norma. |  |
-| `/derogacionespendientes` | Derogaciones/modificaciones detectadas por IA por confirmar. |  |
+| `/derogacionespendientes [CLAVE]` | Derogaciones/modificaciones detectadas por IA por confirmar (de 15 en 15; con CLAVE, solo las que afectan a esa norma). | Antes de revisar una norma: ej. `/derogacionespendientes DS-014-2011-SA`. |
 | `/reportenormas` | Reporte maestro HTML de todas las normas. |  |
 
 ## Admin · POES y requisitos

@@ -414,7 +414,7 @@ export function mensajeBloqueoDependencias(normaRef: string, ev: EvaluacionDepen
   if (ev.sinConfirmar.length) {
     l.push(
       `• <b>Modificaciones sin confirmar (${ev.sinConfirmar.length}):</b> ${ev.sinConfirmar.join(", ")}`,
-      "  → Confírmalas o recházalas con /derogacionespendientes.",
+      `  → Confírmalas o recházalas con /derogacionespendientes ${normaRef} (muestra solo las de esta norma, de 15 en 15).`,
     );
   }
   if (ev.sinTexto.length) {

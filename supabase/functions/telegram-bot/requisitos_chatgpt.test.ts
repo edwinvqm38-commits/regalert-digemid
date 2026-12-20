@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   construirArchivoExportacion,
   construirPromptNorma,
+  naturalezaNorma,
   dividirEnArchivos,
   esArchivoRevisionRequisitos,
   etiquetaPropuesta,
@@ -87,4 +88,33 @@ test("el prompt trae el contexto de la norma y avisa si esta modificada", () => 
   assert.equal(p.includes("DS-014-2011-SA"), true);
   assert.equal(p.includes("MODIFICADA"), true);
   assert.equal(p.includes("150 requisitos"), true);
+});
+
+test("el prompt cambia segun la norma: modificatoria, manual y relaciones", () => {
+  assert.equal(naturalezaNorma("Decreto Supremo que modifica artículos del Reglamento"), "modificatoria");
+  assert.equal(naturalezaNorma("Aprueban el Documento Técnico: Manual de Buenas Prácticas de Oficina Farmacéutica"), "manual");
+  assert.equal(naturalezaNorma("Aprueban Reglamento de Establecimientos Farmacéuticos"), "reglamento");
+
+  const dsReglamento = construirPromptNorma(
+    {
+      documentKey: "DS-014-2011-SA",
+      titulo: "Aprueban Reglamento de Establecimientos Farmacéuticos",
+      estadoVigencia: "modificada",
+      afectadaPor: [{ tipo: "modifica", norma: "DS-008-2025-SA", fragmento: "Modificar los artículos 23, 94, 110" }],
+      temas: [{ tema: "Director Técnico", n: 12 }],
+    },
+    150,
+    4,
+  );
+  assert.equal(dsReglamento.includes("REGLAMENTO / NORMA GENERAL"), true);
+  assert.equal(dsReglamento.includes("DS-008-2025-SA modifica"), true);
+  assert.equal(dsReglamento.includes("Director Técnico (12)"), true);
+
+  const manual = construirPromptNorma(
+    { documentKey: "RM-554-2022-MINSA", titulo: "Manual de Buenas Prácticas de Oficina Farmacéutica" },
+    88,
+    3,
+  );
+  assert.equal(manual.includes("MANUAL / DOCUMENTO TECNICO"), true);
+  assert.equal(manual.includes("OTRAS NORMAS QUE LA MODIFICAN"), false);
 });

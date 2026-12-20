@@ -2423,7 +2423,7 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
 
   const { data: norma } = await supabase
     .from("digemid_normas")
-    .select("document_key, titulo, tipo_norma, fecha_publicacion, estado_vigencia, entidad_emisora, pdf_url, file_storage_path")
+    .select("id, document_key, titulo, tipo_norma, fecha_publicacion, estado_vigencia, entidad_emisora, pdf_url, file_storage_path")
     .eq("document_key", normaRef)
     .maybeSingle();
 
@@ -2437,6 +2437,35 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
       "ChatGPT solo propone: tú das el visto bueno al final.",
   );
 
+  // Contexto propio de esta norma: quien la modifica/deroga, a quien afecta y que temas cubre.
+  let afectadaPor: { tipo: string; norma: string; fragmento?: string | null }[] = [];
+  let afecta: { tipo: string; norma: string; fragmento?: string | null }[] = [];
+  if (norma?.id) {
+    const { data: relA } = await supabase
+      .from("digemid_norma_relaciones")
+      .select("norma_origen_document_key, tipo_relacion, fragmento_fuente")
+      .eq("norma_afectada_id", norma.id)
+      .eq("estado", "confirmada");
+    afectadaPor = (relA ?? []).map((r: any) => ({
+      tipo: r.tipo_relacion,
+      norma: r.norma_origen_document_key ?? "otra norma",
+      fragmento: r.fragmento_fuente,
+    }));
+    const { data: relB } = await supabase
+      .from("digemid_norma_relaciones")
+      .select("descripcion_afectada, tipo_relacion, fragmento_fuente")
+      .eq("norma_origen_id", norma.id)
+      .eq("estado", "confirmada");
+    afecta = (relB ?? []).map((r: any) => ({
+      tipo: r.tipo_relacion,
+      norma: r.descripcion_afectada ?? "otra norma",
+      fragmento: r.fragmento_fuente,
+    }));
+  }
+  const conteoTemas = new Map<string, number>();
+  for (const parte of partes) for (const r of parte) conteoTemas.set(r.tema, (conteoTemas.get(r.tema) ?? 0) + 1);
+  const temas = [...conteoTemas.entries()].map(([tema, n]) => ({ tema, n })).sort((a, b) => b.n - a.n);
+
   const prompt = construirPromptNorma(
     {
       documentKey: normaRef,
@@ -2445,6 +2474,9 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
       fechaPublicacion: norma?.fecha_publicacion,
       estadoVigencia: norma?.estado_vigencia,
       entidad: norma?.entidad_emisora,
+      afectadaPor,
+      afecta,
+      temas,
     },
     totalRequisitos,
     partes.length,

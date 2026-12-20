@@ -154,3 +154,66 @@ export function etiquetaPropuesta(validadoPor: string | null | undefined): strin
       return null;
   }
 }
+
+export interface ContextoNorma {
+  documentKey: string;
+  titulo: string;
+  tipo?: string | null;
+  fechaPublicacion?: string | null;
+  estadoVigencia?: string | null;
+  entidad?: string | null;
+}
+
+/** Prompt listo para pegar en ChatGPT, con el contexto de la norma que va a revisar. */
+export function construirPromptNorma(ctx: ContextoNorma, totalRequisitos: number, totalPartes: number): string {
+  const vig = (ctx.estadoVigencia ?? "").toLowerCase();
+  const avisoVigencia = vig === "modificada"
+    ? "OJO: esta norma figura como MODIFICADA. Si un articulo del PDF aparece modificado o derogado por otra norma que conozcas, " +
+      "dilo en MOTIVO y usa CORREGIR o DESCARTAR; no lo apruebes como OK."
+    : vig === "derogada" || vig === "suspendida"
+    ? `OJO: esta norma figura como ${vig.toUpperCase()}. Todo requisito de ella debe ir como DESCARTAR, indicando eso en MOTIVO.`
+    : "La base la registra como vigente, pero comprueba en el PDF que el articulo citado no tenga una nota de modificacion o derogacion.";
+
+  return [
+    `PROMPT PARA CHATGPT — Revision de requisitos de ${ctx.documentKey}`,
+    "",
+    "CONTEXTO",
+    "Soy el responsable tecnico de una botica/farmacia en Peru. Mantengo una matriz de requisitos normativos que luego se usa para",
+    "revisar los POES (procedimientos operativos) de boticas. Una IA genero BORRADORES de esos requisitos a partir del texto de la norma.",
+    "Tu trabajo es verificarlos contra el PDF oficial. Es un tema legal: la exactitud es mas importante que la rapidez.",
+    "",
+    "NORMA QUE VAS A REVISAR",
+    `- Clave: ${ctx.documentKey}`,
+    `- Titulo: ${ctx.titulo}`,
+    ctx.tipo ? `- Tipo: ${ctx.tipo}` : "",
+    ctx.entidad ? `- Entidad emisora: ${ctx.entidad}` : "",
+    ctx.fechaPublicacion ? `- Fecha de publicacion: ${ctx.fechaPublicacion}` : "",
+    `- Estado de vigencia en mi base: ${ctx.estadoVigencia ?? "sin dato"}`,
+    `- ${avisoVigencia}`,
+    "",
+    "ARCHIVOS QUE TE ADJUNTO",
+    "1) El PDF oficial de la norma (fuente de verdad).",
+    `2) ${totalPartes} archivo(s) TXT con ${totalRequisitos} requisitos en total. Cada requisito trae: TEMA, REQUISITO, NORMA/articulo/pagina y CITA textual.`,
+    "",
+    "QUE DEBES HACER, requisito por requisito",
+    "a) Busca en el PDF la CITA y el articulo indicado. Si la cita no aparece literal o el articulo no corresponde, el veredicto NO puede ser OK.",
+    "b) Decide el VEREDICTO con una sola palabra:",
+    "   - OK: el requisito dice lo mismo que la cita y aplica a una botica o farmacia (establecimiento farmaceutico).",
+    "   - CORREGIR: la idea sirve pero esta mal redactada, incompleta o imprecisa. Escribe el texto correcto en REQUISITO_CORREGIDO,",
+    "     usando SOLO lo que dice la norma. No agregues obligaciones, plazos, cifras ni articulos que no esten en el PDF.",
+    "   - DESCARTAR: es una definicion, un titulo, algo informativo, no es una obligacion, o no aplica a una botica/farmacia",
+    "     (por ejemplo, solo aplica a laboratorios, droguerias o hospitales).",
+    "c) En MOTIVO escribe una linea: por que, y el numero de articulo o pagina del PDF donde lo comprobaste.",
+    "d) Ante cualquier duda: CORREGIR o DESCARTAR, nunca OK. Prefiero que me marques de mas a que apruebes algo dudoso.",
+    "",
+    "COMO RESPONDER",
+    "- Devuelve el MISMO archivo completo, en texto plano, con VEREDICTO, REQUISITO_CORREGIDO y MOTIVO llenados.",
+    "- NO cambies, borres ni reordenes los encabezados '=== REQ <id> ===' ni los identificadores.",
+    "- No resumas ni omitas requisitos: responde todos los bloques del archivo.",
+    "- Si el archivo es muy largo para una sola respuesta, dime cuantos bloques llevas y continua cuando te escriba 'sigue'.",
+    "- No agregues comentarios fuera de los bloques.",
+    "",
+    "Cuando termines, copiare tu respuesta en un archivo .txt y la subire al bot de Telegram, que la leera automaticamente.",
+    "Una persona confirmara el resultado final; tus veredictos son propuestas, no decisiones.",
+  ].filter((l) => l !== "").join("\n");
+}

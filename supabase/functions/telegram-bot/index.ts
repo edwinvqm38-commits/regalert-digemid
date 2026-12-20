@@ -7,6 +7,7 @@ import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
 import {
   construirArchivoExportacion,
+  construirPromptNorma,
   dividirEnArchivos,
   esArchivoRevisionRequisitos,
   etiquetaPropuesta,
@@ -339,7 +340,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
   ] },
   { titulo: "Admin · POES y requisitos", admin: true, items: [
     ["/requisitos", "Valida requisitos de la matriz uno por uno (validar/descartar/saltar).", "Solo los validados se usan en la revisión de POES."],
-    ["/requisitosexportar [CLAVE]", "Manda los requisitos de una norma en archivos TXT para que ChatGPT los revise.", "Para validar rápido: sube el TXT y el PDF a ChatGPT y reenvía aquí el TXT que te devuelve."],
+    ["/requisitosexportar [CLAVE]", "Manda un paquete por norma (prompt con contexto + PDF + TXT de requisitos) para que ChatGPT los revise.", "Para validar rápido: sube el TXT y el PDF a ChatGPT y reenvía aquí el TXT que te devuelve."],
     ["/normasfaltantes [descartar ETIQUETA]", "Normas citadas por POES que no están en la base.", "Para saber qué cargar; descartar las que no corresponden."],
     ["/poesdiagnostico", "Comprueba que el disparo inmediato del análisis funciona.", "Si un POES demora en procesarse."],
     ["/actualizarcomandos", "Refresca el menú de comandos de Telegram.", "Después de agregar comandos."],
@@ -2420,14 +2421,62 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     return await sendMessage(chatId, `Los pendientes de ${escapeHtml(normaRef)} ya fueron revisados por ChatGPT. Confírmalos con /requisitos.`);
   }
 
+  const { data: norma } = await supabase
+    .from("digemid_normas")
+    .select("document_key, titulo, tipo_norma, fecha_publicacion, estado_vigencia, entidad_emisora, pdf_url, file_storage_path")
+    .eq("document_key", normaRef)
+    .maybeSingle();
+
+  const totalRequisitos = partes.reduce((n, p) => n + p.length, 0);
   await sendMessage(
     chatId,
-    `📤 Te mando <b>${partes.length}</b> archivo(s) de <b>${escapeHtml(normaRef)}</b>.\n\n` +
-      "1. Sube cada TXT a ChatGPT junto con el PDF de la norma.\n" +
-      "2. ChatGPT responde con el mismo archivo y los veredictos llenos.\n" +
-      "3. Reenvíame aquí ese texto como archivo .txt (como documento).\n\n" +
+    `📤 <b>Paquete para ChatGPT — ${escapeHtml(normaRef)}</b>\n` +
+      `Te mando 1) el prompt, 2) el PDF de la norma y 3) <b>${partes.length}</b> archivo(s) TXT con ${totalRequisitos} requisitos.\n\n` +
+      "En ChatGPT: pega el contenido del prompt, adjunta el PDF y un TXT, y pide que te devuelva el archivo lleno. " +
+      "Haz lo mismo con cada TXT. Luego reenvíame aquí esas respuestas como archivo .txt (como documento).\n\n" +
       "ChatGPT solo propone: tú das el visto bueno al final.",
   );
+
+  const prompt = construirPromptNorma(
+    {
+      documentKey: normaRef,
+      titulo: norma?.titulo ?? normaRef,
+      tipo: norma?.tipo_norma,
+      fechaPublicacion: norma?.fecha_publicacion,
+      estadoVigencia: norma?.estado_vigencia,
+      entidad: norma?.entidad_emisora,
+    },
+    totalRequisitos,
+    partes.length,
+  );
+  await enviarDocumentoTexto(chatId, prompt, `prompt_${normaRef}.txt`, "text/plain", "1️⃣ Prompt para pegar en ChatGPT");
+
+  let pdfEnviado = false;
+  try {
+    let bytes: Uint8Array | null = null;
+    if (norma?.file_storage_path) {
+      const { data: blob } = await supabase.storage.from(NORMATIVA_STORAGE_BUCKET).download(norma.file_storage_path);
+      if (blob) bytes = new Uint8Array(await blob.arrayBuffer());
+    }
+    if (!bytes && norma?.pdf_url) {
+      const resp = await fetch(norma.pdf_url);
+      if (resp.ok) bytes = new Uint8Array(await resp.arrayBuffer());
+    }
+    if (bytes && bytes.length > 100 && bytes.length < 45 * 1024 * 1024 && bytes[0] === 0x25 && bytes[1] === 0x50) {
+      await enviarDocumentoBytes(chatId, bytes, `${normaRef}.pdf`, "application/pdf", `2️⃣ PDF oficial — ${normaRef}`);
+      pdfEnviado = true;
+    }
+  } catch (error) {
+    console.warn("REQ_EXPORT_PDF_FALLO:", String(error));
+  }
+  if (!pdfEnviado) {
+    await sendMessage(
+      chatId,
+      `⚠️ No pude adjuntar el PDF de ${escapeHtml(normaRef)} (el enlace no responde o pesa más de 45 MB). ` +
+        "Descárgalo tú de la fuente oficial o súbelo con <code>/normapdf " + escapeHtml(normaRef) + "</code> y vuelve a pedir el paquete.",
+    );
+  }
+
   for (let i = 0; i < partes.length; i++) {
     const contenido = construirArchivoExportacion(normaRef, partes[i], i + 1, partes.length);
     await enviarDocumentoTexto(
@@ -2435,7 +2484,7 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
       contenido,
       `requisitos_${normaRef}_parte${i + 1}de${partes.length}.txt`,
       "text/plain",
-      `Parte ${i + 1} de ${partes.length} — ${partes[i].length} requisitos`,
+      `3️⃣ Parte ${i + 1} de ${partes.length} — ${partes[i].length} requisitos`,
     );
   }
   return new Response("OK", { status: 200 });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   construirArchivoExportacion,
+  construirPromptNorma,
   dividirEnArchivos,
   esArchivoRevisionRequisitos,
   etiquetaPropuesta,
@@ -75,4 +76,15 @@ test("marcas y etiquetas", () => {
   assert.deepEqual(marcaPropuesta("DESCARTAR"), "chatgpt:descartar");
   assert.deepEqual(etiquetaPropuesta("chatgpt:ok")?.includes("OK"), true);
   assert.deepEqual(etiquetaPropuesta("123456"), null);
+});
+
+test("el prompt trae el contexto de la norma y avisa si esta modificada", () => {
+  const p = construirPromptNorma(
+    { documentKey: "DS-014-2011-SA", titulo: "Reglamento de Establecimientos Farmaceuticos", estadoVigencia: "modificada" },
+    150,
+    4,
+  );
+  assert.equal(p.includes("DS-014-2011-SA"), true);
+  assert.equal(p.includes("MODIFICADA"), true);
+  assert.equal(p.includes("150 requisitos"), true);
 });

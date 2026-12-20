@@ -108,7 +108,9 @@ export function construirArchivoUnico(normaRef: string, requisitos: RequisitoExp
 }
 
 export function esArchivoRevisionRequisitos(texto: string): boolean {
-  return texto.slice(0, 400).includes("REGALERT-REQUISITOS");
+  if (texto.slice(0, 400).includes("REGALERT-REQUISITOS")) return true;
+  // ChatGPT suele quitar la cabecera al responder en formato compacto: se reconoce por los bloques.
+  return new RegExp(`^=== REQ ${UUID} ===\\s*$`, "im").test(texto) && /^VEREDICTO\s*:/im.test(texto);
 }
 
 function normalizarVeredicto(valor: string): Veredicto | null {

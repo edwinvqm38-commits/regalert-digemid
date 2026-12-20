@@ -165,3 +165,9 @@ test("resumen de partes detecta las que faltan", () => {
   assert.deepEqual(r.faltan, [2]);
   assert.equal(r.norma, "DS-014-2011-SA");
 });
+
+test("reconoce la respuesta de ChatGPT aunque no traiga la cabecera", () => {
+  const sinCabecera = `=== REQ ${ID1} ===\nVEREDICTO: OK\nMOTIVO: Art. 5\n`;
+  assert.equal(esArchivoRevisionRequisitos(sinCabecera), true);
+  assert.equal(esArchivoRevisionRequisitos("# NORMA: RM-100-2024\n## PAGINA 1\ntexto"), false);
+});

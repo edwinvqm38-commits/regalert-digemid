@@ -5,6 +5,14 @@ import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime
 import { textoConfianza } from "../_shared/confianza.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
+import {
+  construirArchivoExportacion,
+  dividirEnArchivos,
+  esArchivoRevisionRequisitos,
+  etiquetaPropuesta,
+  marcaPropuesta,
+  parsearRevisionRequisitos,
+} from "./requisitos_chatgpt.ts";
 import { type ConsultaIntent, interpretConsultaIntent } from "./consulta_intent.ts";
 import { esConsultaDeUltimaNormativa } from "./consulta_routing.ts";
 import {
@@ -331,6 +339,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
   ] },
   { titulo: "Admin · POES y requisitos", admin: true, items: [
     ["/requisitos", "Valida requisitos de la matriz uno por uno (validar/descartar/saltar).", "Solo los validados se usan en la revisión de POES."],
+    ["/requisitosexportar [CLAVE]", "Manda los requisitos de una norma en archivos TXT para que ChatGPT los revise.", "Para validar rápido: sube el TXT y el PDF a ChatGPT y reenvía aquí el TXT que te devuelve."],
     ["/normasfaltantes [descartar ETIQUETA]", "Normas citadas por POES que no están en la base.", "Para saber qué cargar; descartar las que no corresponden."],
     ["/poesdiagnostico", "Comprueba que el disparo inmediato del análisis funciona.", "Si un POES demora en procesarse."],
     ["/actualizarcomandos", "Refresca el menú de comandos de Telegram.", "Después de agregar comandos."],
@@ -406,6 +415,7 @@ const COMANDOS_ADMIN: { command: string; description: string }[] = [
   { command: "chequeo", description: "Qué falta o necesita revisión en la base y nivel de confianza" },
   { command: "poesdiagnostico", description: "Comprobar el disparo inmediato del análisis de POES" },
   { command: "requisitos", description: "Validar requisitos de la matriz de POES" },
+  { command: "requisitosexportar", description: "Exportar requisitos para revisarlos con ChatGPT" },
   { command: "derogacionespendientes", description: "Revisar derogaciones/modificaciones detectadas por IA" },
   { command: "normaestado", description: "Reporte de fidelidad (global o por norma)" },
   { command: "normavigencia", description: "Cadena de trazabilidad de vigencia de una norma" },
@@ -2297,7 +2307,7 @@ async function mostrarRequisitoPendiente(chatId: string, despuesDeId?: string, c
   // Orden de trabajo: por norma, luego por tema y pagina, para validar lo parecido seguido.
   const { data: todos } = await supabase
     .from("digemid_poes_requisitos")
-    .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita")
+    .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita, validado_por")
     .eq("estado", "borrador")
     .order("norma_ref", { ascending: true })
     .order("tema", { ascending: true })
@@ -2331,6 +2341,7 @@ async function mostrarRequisitoPendiente(chatId: string, despuesDeId?: string, c
     "",
     `<b>Norma:</b> <code>${escapeHtml(r.norma_ref)}</code>${r.articulo ? " · " + escapeHtml(r.articulo) : ""} · pág. ${Number(r.pagina_norma)}`,
     `<b>Cita textual:</b> «${escapeHtml(r.cita)}»`,
+    etiquetaPropuesta(r.validado_por) ? `\n${etiquetaPropuesta(r.validado_por)}` : "",
     "",
     "Valida solo si el requisito refleja lo que dice la norma y aplica a una botica/farmacia.",
   ].join("\n");
@@ -2365,6 +2376,149 @@ async function resolverRequisito(chatId: string, requisitoId: string, accion: "v
     }
   }
   return await mostrarRequisitoPendiente(chatId, accion === "saltar" ? requisitoId : undefined, accion !== "saltar");
+}
+
+
+/** Manda los borradores de una norma en archivos TXT para revisarlos con ChatGPT. */
+async function exportarRequisitosChatgpt(chatId: string, clave: string | undefined): Promise<Response> {
+  const { data: filas, error } = await supabase
+    .from("digemid_poes_requisitos")
+    .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita, validado_por")
+    .eq("estado", "borrador")
+    .order("norma_ref", { ascending: true })
+    .order("tema", { ascending: true })
+    .order("pagina_norma", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(2000);
+  if (error) return await sendMessage(chatId, `⚠️ Error al leer requisitos: ${escapeHtml(error.message)}`);
+
+  const borradores: any[] = filas ?? [];
+  const porNorma = new Map<string, any[]>();
+  for (const r of borradores) {
+    if (!porNorma.has(r.norma_ref)) porNorma.set(r.norma_ref, []);
+    porNorma.get(r.norma_ref)!.push(r);
+  }
+
+  if (!clave) {
+    if (!porNorma.size) return await sendMessage(chatId, "✅ No hay requisitos pendientes de validar.");
+    const lineas = [...porNorma.entries()].map(([k, v]) => `• <code>${escapeHtml(k)}</code>: ${v.length} pendientes`);
+    return await sendMessage(
+      chatId,
+      "📤 <b>Exportar requisitos para ChatGPT</b>\n\n" + lineas.join("\n") +
+        "\n\nEscribe <code>/requisitosexportar CLAVE</code> con la norma que quieras revisar. Ejemplo: " +
+        "<code>/requisitosexportar DS-014-2011-SA</code>",
+    );
+  }
+
+  const normaRef = [...porNorma.keys()].find((k) => k.toLowerCase() === clave.toLowerCase());
+  if (!normaRef) {
+    return await sendMessage(chatId, `No hay requisitos pendientes para "${escapeHtml(clave)}". Mira la lista con /requisitosexportar.`);
+  }
+
+  const partes = dividirEnArchivos(porNorma.get(normaRef)!.filter((r) => !String(r.validado_por ?? "").startsWith("chatgpt:")));
+  if (!partes.length) {
+    return await sendMessage(chatId, `Los pendientes de ${escapeHtml(normaRef)} ya fueron revisados por ChatGPT. Confírmalos con /requisitos.`);
+  }
+
+  await sendMessage(
+    chatId,
+    `📤 Te mando <b>${partes.length}</b> archivo(s) de <b>${escapeHtml(normaRef)}</b>.\n\n` +
+      "1. Sube cada TXT a ChatGPT junto con el PDF de la norma.\n" +
+      "2. ChatGPT responde con el mismo archivo y los veredictos llenos.\n" +
+      "3. Reenvíame aquí ese texto como archivo .txt (como documento).\n\n" +
+      "ChatGPT solo propone: tú das el visto bueno al final.",
+  );
+  for (let i = 0; i < partes.length; i++) {
+    const contenido = construirArchivoExportacion(normaRef, partes[i], i + 1, partes.length);
+    await enviarDocumentoTexto(
+      chatId,
+      contenido,
+      `requisitos_${normaRef}_parte${i + 1}de${partes.length}.txt`,
+      "text/plain",
+      `Parte ${i + 1} de ${partes.length} — ${partes[i].length} requisitos`,
+    );
+  }
+  return new Response("OK", { status: 200 });
+}
+
+/** Aplica el TXT que devolvio ChatGPT: deja las propuestas marcadas; no valida nada solo. */
+async function importarRevisionRequisitos(chatId: string, contenido: string): Promise<Response> {
+  const { revisiones, problemas } = parsearRevisionRequisitos(contenido);
+  if (!revisiones.length) {
+    return await sendMessage(
+      chatId,
+      "⚠️ No encontré veredictos en ese archivo." +
+        (problemas.length ? "\n" + problemas.slice(0, 8).map((p) => `• ${escapeHtml(p)}`).join("\n") : "") +
+        "\nVerifica que ChatGPT devolvió el mismo archivo con los encabezados «=== REQ … ===» intactos.",
+    );
+  }
+
+  const conteo = { OK: 0, CORREGIR: 0, DESCARTAR: 0 };
+  const normas = new Set<string>();
+  const detalle: string[] = [];
+  let noEncontrados = 0;
+
+  for (const rev of revisiones) {
+    const cambios: Record<string, unknown> = { validado_por: marcaPropuesta(rev.veredicto) };
+    if (rev.veredicto === "CORREGIR" && rev.requisitoCorregido) cambios.requisito = rev.requisitoCorregido;
+    const { data: filas } = await supabase
+      .from("digemid_poes_requisitos")
+      .update(cambios)
+      .eq("id", rev.id)
+      .eq("estado", "borrador")
+      .select("id, norma_ref");
+    if (!filas || !filas.length) {
+      noEncontrados++;
+      continue;
+    }
+    conteo[rev.veredicto]++;
+    normas.add(filas[0].norma_ref);
+    if (rev.veredicto !== "OK" && rev.motivo && detalle.length < 6) {
+      detalle.push(`• ${rev.veredicto === "DESCARTAR" ? "❌" : "✏️"} ${escapeHtml(rev.motivo.slice(0, 140))}`);
+    }
+  }
+
+  const texto = [
+    "📥 <b>Revisión de ChatGPT recibida</b>",
+    `✅ OK: <b>${conteo.OK}</b> · ✏️ Corregidos: <b>${conteo.CORREGIR}</b> · ❌ Para descartar: <b>${conteo.DESCARTAR}</b>`,
+    noEncontrados ? `ℹ️ ${noEncontrados} ya estaban resueltos o no existen.` : "",
+    problemas.length ? `⚠️ ${problemas.length} bloque(s) sin veredicto válido (quedan pendientes).` : "",
+    detalle.length ? "\n<b>Algunos motivos:</b>\n" + detalle.join("\n") : "",
+    "",
+    "Nada quedó validado todavía: tú das el visto bueno. Revisa unos cuantos con /requisitos (verás la marca de ChatGPT) " +
+      "y, si coinciden con tu criterio, confirma el lote con los botones.",
+  ].filter((l) => l !== "").join("\n");
+
+  const teclado: any[][] = [];
+  for (const norma of normas) {
+    if (norma.length > 40) continue;
+    if (conteo.OK) teclado.push([{ text: `✅ Validar los OK de ${norma}`, callback_data: `reqlote:ok:${norma}` }]);
+    if (conteo.DESCARTAR) teclado.push([{ text: `❌ Descartar los marcados de ${norma}`, callback_data: `reqlote:no:${norma}` }]);
+  }
+  teclado.push([{ text: "📋 Revisar uno por uno", callback_data: "req:saltar:x" }]);
+  return await sendMessage(chatId, texto, { inline_keyboard: teclado });
+}
+
+/** Confirma en bloque lo que ChatGPT propuso para una norma (accion de la persona). */
+async function confirmarLoteRequisitos(chatId: string, accion: "ok" | "no", norma: string): Promise<Response> {
+  const marca = accion === "ok" ? "chatgpt:ok" : "chatgpt:descartar";
+  const { data: filas, error } = await supabase
+    .from("digemid_poes_requisitos")
+    .update({
+      estado: accion === "ok" ? "validado" : "descartado",
+      validado_por: chatId,
+      validado_en: new Date().toISOString(),
+    })
+    .eq("estado", "borrador")
+    .eq("norma_ref", norma)
+    .eq("validado_por", marca)
+    .select("id");
+  if (error) return await sendMessage(chatId, `⚠️ Error al guardar: ${escapeHtml(error.message)}`);
+  return await sendMessage(
+    chatId,
+    `${accion === "ok" ? "✅ Validados" : "❌ Descartados"}: <b>${filas?.length ?? 0}</b> requisitos de <b>${escapeHtml(norma)}</b>.\n` +
+      "Los corregidos por ChatGPT siguen pendientes: revísalos con /requisitos.",
+  );
 }
 
 /** Guarda el avance del checklist en el ultimo POES revisado de este chat. */
@@ -3936,6 +4090,9 @@ function helpText(esAdmin = false) {
     "",
     "<b>/requisitos</b>",
     "Muestra, uno por uno, los requisitos de POES generados por la IA para que los valides o descartes. Solo los validados se usan en las revisiones.",
+    "",
+    "<b>/requisitosexportar [CLAVE]</b>",
+    "Manda los requisitos de una norma en TXT para revisarlos con ChatGPT; el TXT que te devuelve lo reenvías aquí.",
     "",
     "<b>/normaextraer [CLAVE]</b>",
     "Lanza la extracción de texto y OCR de las normas pendientes (hasta 5 por vez).",
@@ -7101,6 +7258,13 @@ async function handleCommand(
     return await mostrarRequisitoPendiente(chatId);
   }
 
+  if (trimmed === "/requisitosexportar" || trimmed.startsWith("/requisitosexportar ")) {
+    if (!isAdmin(chatId)) {
+      return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
+    }
+    return await exportarRequisitosChatgpt(chatId, trimmed.slice("/requisitosexportar".length).trim() || undefined);
+  }
+
   if (trimmed === "/normaextraer" || trimmed.startsWith("/normaextraer ")) {
     if (!isAdmin(chatId)) {
       return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
@@ -7803,6 +7967,15 @@ async function handleCallback(update: TelegramUpdate) {
     return;
   }
 
+  if (data.startsWith("reqlote:ok:") || data.startsWith("reqlote:no:")) {
+    if (!isAdmin(chatId)) {
+      return;
+    }
+    const accionLote = data.startsWith("reqlote:ok:") ? "ok" : "no";
+    await confirmarLoteRequisitos(chatId, accionLote, data.slice(`reqlote:${accionLote}:`.length));
+    return;
+  }
+
   if (data.startsWith("poes:confirmar:") || data.startsWith("poes:cancelar:")) {
     const accion = data.startsWith("poes:confirmar:") ? "confirmar" : "cancelar";
     const poesId = data.slice(`poes:${accion}:`.length);
@@ -8328,6 +8501,9 @@ const telegramWebhookHandler = createTelegramWebhookHandler({
       try {
         const bytes = await descargarArchivoTelegram(update.message.document.file_id);
         const contenido = new TextDecoder("utf-8").decode(bytes);
+        if (esArchivoRevisionRequisitos(contenido)) {
+          return await importarRevisionRequisitos(chatId, contenido);
+        }
         const resultado = await aplicarRevisionManualNorma(contenido, chatId);
 
         if (!resultado.ok) {

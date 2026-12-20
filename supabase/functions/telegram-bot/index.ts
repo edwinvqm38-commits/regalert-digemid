@@ -6,16 +6,15 @@ import { textoConfianza } from "../_shared/confianza.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
 import {
-  construirArchivoExportacion,
+  construirArchivoUnico,
   construirPromptNorma,
-  dividirEnArchivos,
   esArchivoRevisionRequisitos,
   etiquetaPropuesta,
   marcaPropuesta,
   parsearRevisionRequisitos,
   resumenPartes,
 } from "./requisitos_chatgpt.ts";
-import { crearZip, leerZip } from "./zip_simple.ts";
+import { leerZip } from "./zip_simple.ts";
 import { type ConsultaIntent, interpretConsultaIntent } from "./consulta_intent.ts";
 import { esConsultaDeUltimaNormativa } from "./consulta_routing.ts";
 import {
@@ -342,7 +341,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
   ] },
   { titulo: "Admin · POES y requisitos", admin: true, items: [
     ["/requisitos", "Valida requisitos de la matriz uno por uno (validar/descartar/saltar).", "Solo los validados se usan en la revisión de POES."],
-    ["/requisitosexportar [CLAVE]", "Manda un paquete por norma (PDF + zip con prompt y TXT) para que ChatGPT los revise.", "Para validar rápido: descomprime el zip, sube los TXT y el PDF a ChatGPT y reenvía aquí el zip _REVISADO que te devuelve."],
+    ["/requisitosexportar [CLAVE]", "Manda un paquete por norma (prompt + PDF + un solo TXT) para que ChatGPT lo revise.", "Para validar rápido: sube el TXT y el PDF a ChatGPT con el prompt y reenvía aquí el archivo _REVISADO que te devuelve."],
     ["/normasfaltantes [descartar ETIQUETA]", "Normas citadas por POES que no están en la base.", "Para saber qué cargar; descartar las que no corresponden."],
     ["/poesdiagnostico", "Comprueba que el disparo inmediato del análisis funciona.", "Si un POES demora en procesarse."],
     ["/actualizarcomandos", "Refresca el menú de comandos de Telegram.", "Después de agregar comandos."],
@@ -2418,8 +2417,8 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     return await sendMessage(chatId, `No hay requisitos pendientes para "${escapeHtml(clave)}". Mira la lista con /requisitosexportar.`);
   }
 
-  const partes = dividirEnArchivos(porNorma.get(normaRef)!.filter((r) => !String(r.validado_por ?? "").startsWith("chatgpt:")));
-  if (!partes.length) {
+  const pendientesNorma: any[] = porNorma.get(normaRef)!.filter((r) => !String(r.validado_por ?? "").startsWith("chatgpt:"));
+  if (!pendientesNorma.length) {
     return await sendMessage(chatId, `Los pendientes de ${escapeHtml(normaRef)} ya fueron revisados por ChatGPT. Confírmalos con /requisitos.`);
   }
 
@@ -2429,15 +2428,14 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     .eq("document_key", normaRef)
     .maybeSingle();
 
-  const totalRequisitos = partes.reduce((n, p) => n + p.length, 0);
-  const nombresArchivos = partes.map((_, i) => `requisitos_${normaRef}_parte${i + 1}de${partes.length}.txt`);
+  const totalRequisitos = pendientesNorma.length;
+  const nombresArchivos = [`requisitos_${normaRef}.txt`];
   await sendMessage(
     chatId,
     `📤 <b>Paquete para ChatGPT — ${escapeHtml(normaRef)}</b>\n` +
-      `Te mando 1) el prompt, 2) el PDF de la norma y 3) un <b>zip</b> con el prompt y ${partes.length} TXT (${totalRequisitos} requisitos).\n\n` +
-      "<b>En ChatGPT:</b> descomprime el zip, sube <b>todos los TXT y el PDF</b> y pega el prompt. ChatGPT te dirá cuáles recibió y " +
-      "cuáles le faltan; cuando estén completos revisa todo y te entrega los archivos <b>_REVISADO</b> y un zip.\n" +
-      "<b>Aquí:</b> reenvíame ese zip (o los TXT) como documento y lo leo.\n\n" +
+      `Te mando 1) el prompt, 2) el PDF de la norma y 3) <b>un solo TXT</b> con los ${totalRequisitos} requisitos, separados por títulos de tema.\n\n` +
+      "<b>En ChatGPT:</b> pega el prompt y sube el TXT y el PDF. ChatGPT revisa y te entrega un archivo <b>_REVISADO</b>.\n" +
+      "<b>Aquí:</b> reenvíame ese archivo como documento (.txt o .zip) y lo leo.\n\n" +
       "ChatGPT solo propone: tú das el visto bueno al final.",
   );
 
@@ -2467,7 +2465,7 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     }));
   }
   const conteoTemas = new Map<string, number>();
-  for (const parte of partes) for (const r of parte) conteoTemas.set(r.tema, (conteoTemas.get(r.tema) ?? 0) + 1);
+  for (const r of pendientesNorma) conteoTemas.set(r.tema, (conteoTemas.get(r.tema) ?? 0) + 1);
   const temas = [...conteoTemas.entries()].map(([tema, n]) => ({ tema, n })).sort((a, b) => b.n - a.n);
 
   const prompt = construirPromptNorma(
@@ -2484,7 +2482,7 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
       nombresArchivos,
     },
     totalRequisitos,
-    partes.length,
+    1,
   );
   await enviarDocumentoTexto(chatId, prompt, `prompt_${normaRef}.txt`, "text/plain", "1️⃣ Prompt para pegar en ChatGPT");
 
@@ -2530,21 +2528,12 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     );
   }
 
-  const enc = new TextEncoder();
-  const archivosZip = [{ name: `prompt_${normaRef}.txt`, data: enc.encode(prompt) }];
-  for (let i = 0; i < partes.length; i++) {
-    archivosZip.push({
-      name: nombresArchivos[i],
-      data: enc.encode(construirArchivoExportacion(normaRef, partes[i], i + 1, partes.length)),
-    });
-  }
-  const zip = await crearZip(archivosZip);
-  await enviarDocumentoBytes(
+  await enviarDocumentoTexto(
     chatId,
-    zip,
-    `paquete_${normaRef}.zip`,
-    "application/zip",
-    `3️⃣ Zip con el prompt y ${partes.length} TXT (${totalRequisitos} requisitos)`,
+    construirArchivoUnico(normaRef, pendientesNorma),
+    nombresArchivos[0],
+    "text/plain",
+    `3️⃣ Un solo archivo: ${totalRequisitos} requisitos separados por tema`,
   );
   return new Response("OK", { status: 200 });
 }

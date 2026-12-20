@@ -29,16 +29,10 @@ export interface RevisionRequisito {
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 
 const INSTRUCCIONES = [
-  "INSTRUCCIONES PARA CHATGPT (lee todo antes de responder):",
-  "Adjunta tambien el PDF de la norma. Revisa cada requisito de abajo contra el articulo y la cita textual.",
-  "Para cada bloque escribe en VEREDICTO una sola palabra:",
-  "- OK: el requisito refleja fielmente la cita y aplica a una botica o farmacia (establecimiento farmaceutico).",
-  "- CORREGIR: la idea es util pero esta mal redactada o imprecisa. Escribe en REQUISITO_CORREGIDO el texto correcto,",
-  "  usando SOLO lo que dice la norma (no agregues obligaciones, plazos ni numeros que no esten en el texto).",
-  "- DESCARTAR: no es una obligacion, es una definicion, o no aplica a una botica/farmacia.",
-  "En MOTIVO explica en una linea por que. Si tienes dudas, usa CORREGIR o DESCARTAR, nunca OK.",
-  "NO cambies los encabezados '=== REQ ... ===' ni los identificadores.",
-  "Devuelveme el MISMO archivo completo, con VEREDICTO, REQUISITO_CORREGIDO y MOTIVO llenados, como texto plano.",
+  "INSTRUCCIONES (el prompt aparte tiene el detalle; esto es el resumen):",
+  "Para cada bloque '=== REQ <id> ===' escribe VEREDICTO (OK, CORREGIR o DESCARTAR), REQUISITO_CORREGIDO (solo si CORREGIR) y MOTIVO.",
+  "En tu respuesta NO repitas TEMA, REQUISITO, NORMA ni CITA: devuelve solo el encabezado '=== REQ <id> ===' y los 3 campos.",
+  "No cambies los identificadores. Ante la duda: CORREGIR o DESCARTAR, nunca OK.",
 ];
 
 /** Parte la lista en archivos de hasta REQUISITOS_POR_ARCHIVO requisitos. */
@@ -78,6 +72,41 @@ export function construirArchivoExportacion(
   ].join("\n");
 }
 
+/** Un solo archivo con todos los requisitos, separados por titulos de tema. */
+export function construirArchivoUnico(normaRef: string, requisitos: RequisitoExportable[]): string {
+  const grupos = new Map<string, RequisitoExportable[]>();
+  for (const r of requisitos) {
+    if (!grupos.has(r.tema)) grupos.set(r.tema, []);
+    grupos.get(r.tema)!.push(r);
+  }
+  const cuerpo: string[] = [];
+  for (const [tema, lista] of grupos) {
+    cuerpo.push(`########## TEMA: ${tema} (${lista.length} requisitos) ##########`, "");
+    for (const r of lista) {
+      cuerpo.push(
+        `=== REQ ${r.id} ===`,
+        `TEMA: ${r.tema}`,
+        `REQUISITO: ${r.requisito}`,
+        `NORMA: ${r.norma_ref}${r.articulo ? " · " + r.articulo : ""} · pág. ${r.pagina_norma}`,
+        `CITA: ${r.cita}`,
+        "VEREDICTO:",
+        "REQUISITO_CORREGIDO:",
+        "MOTIVO:",
+        "",
+      );
+    }
+  }
+  return [
+    MARCA_ARCHIVO,
+    `NORMA: ${normaRef}`,
+    `TOTAL_REQUISITOS: ${requisitos.length}`,
+    "",
+    ...INSTRUCCIONES,
+    "",
+    ...cuerpo,
+  ].join("\n");
+}
+
 export function esArchivoRevisionRequisitos(texto: string): boolean {
   return texto.slice(0, 400).includes("REGALERT-REQUISITOS");
 }
@@ -108,6 +137,10 @@ export function parsearRevisionRequisitos(texto: string): {
     const campos: Record<string, string> = {};
     let actual: string | null = null;
     for (const linea of cuerpo.split("\n")) {
+      if (linea.startsWith("#####")) {
+        actual = null; // titulo de tema: corta el campo anterior
+        continue;
+      }
       const m = linea.match(/^(TEMA|REQUISITO_CORREGIDO|REQUISITO|NORMA|CITA|VEREDICTO|MOTIVO)\s*:\s?(.*)$/i);
       if (m) {
         actual = m[1].toUpperCase();
@@ -253,12 +286,16 @@ export function construirPromptNorma(ctx: ContextoNorma, totalRequisitos: number
     "",
     ...seccionEntrega(ctx),
     "COMO RESPONDER",
-    "- Cada archivo devuelto debe ser el MISMO archivo completo, en texto plano, con VEREDICTO, REQUISITO_CORREGIDO y MOTIVO llenados.",
-    "- NO cambies, borres ni reordenes los encabezados '=== REQ <id> ===' ni los identificadores.",
-    "- No resumas ni omitas requisitos: responde todos los bloques de cada archivo.",
-    "- No agregues comentarios dentro de los archivos fuera de los bloques; tus observaciones generales van en tu mensaje.",
+    "- Para CADA bloque devuelve SOLO esto (no repitas TEMA, REQUISITO, NORMA ni CITA):",
+    "    === REQ <id> ===",
+    "    VEREDICTO: OK | CORREGIR | DESCARTAR",
+    "    REQUISITO_CORREGIDO: (solo si CORREGIR; si no, vacio)",
+    "    MOTIVO: una linea con el articulo o pagina donde lo comprobaste",
+    "- Copia el <id> exactamente como viene. NO lo cambies, no lo acortes, no reordenes ni omitas bloques: responde todos.",
+    "- Los titulos '########## TEMA: ... ##########' del archivo puedes conservarlos o quitarlos; no cambian nada.",
+    "- Tus observaciones generales van en tu mensaje, no dentro del archivo.",
     "",
-    "Los archivos que me entregues los comprimire en un zip y los subire a mi bot de Telegram, que los leera automaticamente.",
+    "El archivo que me entregues lo subire a mi bot de Telegram, que lo leera automaticamente.",
     "Una persona confirmara el resultado final; tus veredictos son propuestas, no decisiones.",
   ].filter((l) => l !== "").join("\n");
 }
@@ -303,22 +340,16 @@ function seccionesPorNorma(ctx: ContextoNorma): string[] {
 function seccionEntrega(ctx: ContextoNorma): string[] {
   const nombres = ctx.nombresArchivos ?? [];
   if (!nombres.length) return [];
-  const n = nombres.length;
-  const salidas = nombres.map((x) => x.replace(/\.txt$/i, "") + "_REVISADO.txt");
+  const salida = nombres[0].replace(/\.txt$/i, "") + "_REVISADO.txt";
   return [
-    "COMO TE ENTREGARE LOS ARCHIVOS (importante)",
-    `Te subire ${n} archivo(s) TXT, quiza en varios mensajes. Los archivos esperados son:`,
-    ...nombres.map((x, i) => `  ${i + 1}. ${x}`),
-    "Cada vez que yo suba archivos, responde SOLO con una linea asi:",
-    `  "Recibi X de ${n}: [nombres recibidos]. Faltan: [nombres que faltan]."`,
-    "No empieces a revisar hasta que tengas los " + n + ". Cuando esten completos, di 'COMPLETO' y empieza la revision de inmediato, sin esperar otra orden.",
-    "",
-    "COMO ME ENTREGAS EL RESULTADO",
-    `Genera ${n} archivo(s) .txt DESCARGABLES (crealos de verdad con tu herramienta de codigo; no pegues el contenido solo en el chat):`,
-    ...salidas.map((x, i) => `  ${i + 1}. ${x}`),
-    `Ademas crea un unico zip descargable con todos ellos, llamado requisitos_${ctx.documentKey}_REVISADO.zip.`,
-    "Antes de terminar, comprueba tu trabajo: que cada archivo de salida tenga el mismo numero de bloques '=== REQ ... ===' que el de entrada y que ningun VEREDICTO quede vacio. Dime los conteos (OK / CORREGIR / DESCARTAR).",
-    "Si no puedes con todos en una sola respuesta, entregalos por partes y dime cual sigue; yo te escribo 'sigue'.",
+    "COMO TE ENTREGO EL ARCHIVO Y COMO ME DEVUELVES EL RESULTADO (importante)",
+    `Te subire UN archivo TXT: ${nombres[0]}. Trae todos los requisitos, separados por titulos de tema.`,
+    "Cuando lo recibas, responde solo 'Recibido: N requisitos' (cuenta los bloques '=== REQ ...') y empieza la revision de inmediato.",
+    `Entregame UN archivo .txt DESCARGABLE llamado ${salida} (crealo de verdad con tu herramienta de codigo; no pegues todo en el chat).`,
+    "Antes de terminar comprueba: que el numero de bloques de salida sea igual al de entrada y que ningun VEREDICTO quede vacio.",
+    "Dime los conteos: OK / CORREGIR / DESCARTAR.",
+    "Si no te cabe todo en una respuesta, entrega por tramos (por ejemplo, por tema) como archivos _REVISADO_parte1.txt, _parte2.txt...",
+    "y dime cual sigue; yo te escribo 'sigue'.",
     "",
   ];
 }

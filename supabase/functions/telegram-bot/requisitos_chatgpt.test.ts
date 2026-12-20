@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   construirArchivoExportacion,
+  construirArchivoUnico,
   construirPromptNorma,
   naturalezaNorma,
   resumenPartes,
@@ -120,12 +121,40 @@ test("el prompt cambia segun la norma: modificatoria, manual y relaciones", () =
   assert.equal(manual.includes("OTRAS NORMAS QUE LA MODIFICAN"), false);
 });
 
-test("el prompt pide confirmar archivos recibidos y entregar archivos revisados", () => {
-  const nombres = ["requisitos_X_parte1de2.txt", "requisitos_X_parte2de2.txt"];
-  const p = construirPromptNorma({ documentKey: "X", titulo: "Reglamento X", nombresArchivos: nombres }, 80, 2);
-  assert.equal(p.includes("Recibi X de 2"), true);
-  assert.equal(p.includes("requisitos_X_parte2de2_REVISADO.txt"), true);
-  assert.equal(p.includes("requisitos_X_REVISADO.zip"), true);
+test("el prompt pide un solo archivo revisado y respuesta compacta", () => {
+  const p = construirPromptNorma(
+    { documentKey: "X", titulo: "Reglamento X", nombresArchivos: ["requisitos_X.txt"] },
+    80,
+    1,
+  );
+  assert.equal(p.includes("requisitos_X_REVISADO.txt"), true);
+  assert.equal(p.includes("Recibido: N requisitos"), true);
+  assert.equal(p.includes("no repitas TEMA, REQUISITO, NORMA ni CITA"), true);
+});
+
+test("archivo unico agrupa por tema y se lee una respuesta compacta con titulos", () => {
+  const unico = construirArchivoUnico("DS-014-2011-SA", [
+    ...reqs.slice(0, 2),
+    { ...reqs[2], tema: "Director Técnico" },
+  ]);
+  assert.equal(unico.includes("TOTAL_REQUISITOS: 3"), true);
+  assert.equal(unico.includes("########## TEMA: Almacenamiento (2 requisitos) ##########"), true);
+  assert.equal(unico.includes("########## TEMA: Director Técnico (1 requisitos) ##########"), true);
+
+  const respuesta = [
+    "########## TEMA: Almacenamiento (2 requisitos) ##########",
+    `=== REQ ${ID1} ===`,
+    "VEREDICTO: OK",
+    "MOTIVO: Art. 5",
+    "########## TEMA: Director Técnico (1 requisitos) ##########",
+    `=== REQ ${ID3} ===`,
+    "VEREDICTO: DESCARTAR",
+    "MOTIVO: es una definicion",
+  ].join("\n");
+  const { revisiones, problemas } = parsearRevisionRequisitos(respuesta);
+  assert.equal(problemas.length, 0);
+  assert.deepEqual(revisiones.map((r) => r.veredicto), ["OK", "DESCARTAR"]);
+  assert.equal(revisiones[0].motivo, "Art. 5");
 });
 
 test("resumen de partes detecta las que faltan", () => {

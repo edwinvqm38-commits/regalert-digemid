@@ -1685,6 +1685,38 @@ function construirPlantillaTxtRevision(
   return `${encabezado}\n${bloques.join("\n")}`;
 }
 
+/** Envia el PDF original de una norma sin romper el flujo si falla:
+ * 1) por URL (Telegram lo descarga), 2) descargandolo aqui y subiendolo,
+ * 3) si ninguno sirve, manda el enlace como texto. */
+async function enviarPdfNorma(chatId: string, pdfUrl: string, caption: string): Promise<void> {
+  try {
+    await telegram("sendDocument", { chat_id: chatId, document: pdfUrl, caption });
+    return;
+  } catch (error) {
+    console.warn("PDF_POR_URL_FALLO:", String(error));
+  }
+  try {
+    const resp = await fetch(pdfUrl);
+    if (resp.ok) {
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      if (bytes.length > 0 && bytes.length < 45 * 1024 * 1024) {
+        const formData = new FormData();
+        formData.append("chat_id", chatId);
+        formData.append("caption", caption);
+        formData.append("document", new Blob([bytes], { type: "application/pdf" }), "norma.pdf");
+        const r = await fetch(`${TELEGRAM_API}/sendDocument`, { method: "POST", body: formData });
+        if (r.ok) return;
+      }
+    }
+  } catch (error) {
+    console.warn("PDF_DESCARGA_FALLO:", String(error));
+  }
+  await sendMessage(
+    chatId,
+    `${caption}\nNo pude adjuntar el PDF; ábrelo aquí: ${escapeHtml(pdfUrl)}`,
+  );
+}
+
 /** Genera y envia el reporte HTML, el PDF y la plantilla .txt de una norma
  * con paginas de baja confiabilidad. Usada tanto por /normarevisar como por
  * el boton correspondiente en /normasrevisar. */
@@ -1712,11 +1744,7 @@ async function enviarRevisionNorma(chatId: string, documentKey: string) {
     );
 
     if (norma.pdf_url) {
-      await telegram("sendDocument", {
-        chat_id: chatId,
-        document: norma.pdf_url,
-        caption: `📄 PDF original — ${documentKey}`,
-      });
+      await enviarPdfNorma(chatId, norma.pdf_url, `📄 PDF original — ${documentKey}`);
     }
 
     const plantilla = construirPlantillaTxtRevision(documentKey, paginas, "contenido");
@@ -1765,11 +1793,7 @@ async function enviarRevisionTablas(chatId: string, documentKey: string) {
     );
 
     if (norma.pdf_url) {
-      await telegram("sendDocument", {
-        chat_id: chatId,
-        document: norma.pdf_url,
-        caption: `📄 PDF original — ${documentKey}`,
-      });
+      await enviarPdfNorma(chatId, norma.pdf_url, `📄 PDF original — ${documentKey}`);
     }
 
     const plantilla = construirPlantillaTxtRevision(documentKey, paginas, "tabla");
@@ -1821,11 +1845,7 @@ async function enviarRevisionCompleta(chatId: string, documentKey: string) {
     );
 
     if (norma.pdf_url) {
-      await telegram("sendDocument", {
-        chat_id: chatId,
-        document: norma.pdf_url,
-        caption: `📄 PDF original — ${documentKey}`,
-      });
+      await enviarPdfNorma(chatId, norma.pdf_url, `📄 PDF original — ${documentKey}`);
     }
 
     const plantilla = construirPlantillaTxtRevision(documentKey, paginas, "contenido_completo");

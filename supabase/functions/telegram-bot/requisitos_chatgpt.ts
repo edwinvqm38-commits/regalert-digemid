@@ -376,3 +376,53 @@ export function resumenPartes(textos: string[]): { norma: string | null; total: 
   if (total) for (let i = 1; i <= total; i++) if (!presentes.has(i)) faltan.push(i);
   return { norma, total, presentes: lista, faltan };
 }
+
+export interface DependenciaNorma {
+  origen: string; // clave de la norma que la modifica o deroga
+  estado: string; // estado de la relacion: pendiente | confirmada | ...
+  paginasOrigen: number | null; // paginas con texto de esa norma en la base (null = no esta en la base)
+}
+
+export interface EvaluacionDependencias {
+  bloqueada: boolean;
+  sinConfirmar: string[];
+  sinTexto: string[];
+}
+
+/**
+ * Una norma no se puede revisar hasta que se sepa, con certeza, que la cambia:
+ * toda modificacion/derogacion detectada debe estar confirmada por una persona y
+ * la norma modificatoria debe tener su texto en la base.
+ */
+export function evaluarDependencias(deps: DependenciaNorma[]): EvaluacionDependencias {
+  const sinConfirmar = new Set<string>();
+  const sinTexto = new Set<string>();
+  for (const d of deps) {
+    if (d.estado === "rechazada") continue;
+    if (d.estado === "pendiente") sinConfirmar.add(d.origen);
+    if (!d.paginasOrigen) sinTexto.add(d.origen);
+  }
+  return {
+    bloqueada: sinConfirmar.size > 0 || sinTexto.size > 0,
+    sinConfirmar: [...sinConfirmar].sort(),
+    sinTexto: [...sinTexto].sort(),
+  };
+}
+
+export function mensajeBloqueoDependencias(normaRef: string, ev: EvaluacionDependencias): string {
+  const l = [`⛔ <b>${normaRef}</b> todavía no se puede revisar: antes hay que cerrar sus normas relacionadas.`, ""];
+  if (ev.sinConfirmar.length) {
+    l.push(
+      `• <b>Modificaciones sin confirmar (${ev.sinConfirmar.length}):</b> ${ev.sinConfirmar.join(", ")}`,
+      "  → Confírmalas o recházalas con /derogacionespendientes.",
+    );
+  }
+  if (ev.sinTexto.length) {
+    l.push(
+      `• <b>Normas modificatorias sin texto en la base (${ev.sinTexto.length}):</b> ${ev.sinTexto.join(", ")}`,
+      "  → Cárgalas con /normapdf CLAVE y extrae su texto con /normaextraer.",
+    );
+  }
+  l.push("", "Cuando esté todo cerrado, vuelve a intentarlo.");
+  return l.join("\n");
+}

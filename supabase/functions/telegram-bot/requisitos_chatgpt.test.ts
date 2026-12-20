@@ -9,6 +9,8 @@ import {
   dividirEnArchivos,
   esArchivoRevisionRequisitos,
   etiquetaPropuesta,
+  evaluarDependencias,
+  mensajeBloqueoDependencias,
   marcaPropuesta,
   parsearRevisionRequisitos,
 } from "./requisitos_chatgpt.ts";
@@ -170,4 +172,24 @@ test("reconoce la respuesta de ChatGPT aunque no traiga la cabecera", () => {
   const sinCabecera = `=== REQ ${ID1} ===\nVEREDICTO: OK\nMOTIVO: Art. 5\n`;
   assert.equal(esArchivoRevisionRequisitos(sinCabecera), true);
   assert.equal(esArchivoRevisionRequisitos("# NORMA: RM-100-2024\n## PAGINA 1\ntexto"), false);
+});
+
+test("bloquea si hay modificaciones sin confirmar o modificatorias sin texto", () => {
+  const ok = evaluarDependencias([
+    { origen: "DS-008-2025-SA", estado: "confirmada", paginasOrigen: 3 },
+    { origen: "DS-X", estado: "rechazada", paginasOrigen: 0 },
+  ]);
+  assert.equal(ok.bloqueada, false);
+
+  const mal = evaluarDependencias([
+    { origen: "DS-4-2021", estado: "pendiente", paginasOrigen: 7 },
+    { origen: "DS-4-2021", estado: "pendiente", paginasOrigen: 7 },
+    { origen: "DS-9-2015", estado: "confirmada", paginasOrigen: 0 },
+  ]);
+  assert.equal(mal.bloqueada, true);
+  assert.deepEqual(mal.sinConfirmar, ["DS-4-2021"]);
+  assert.deepEqual(mal.sinTexto, ["DS-9-2015"]);
+  const msg = mensajeBloqueoDependencias("DS-014-2011-SA", mal);
+  assert.equal(msg.includes("/derogacionespendientes"), true);
+  assert.equal(msg.includes("/normapdf"), true);
 });

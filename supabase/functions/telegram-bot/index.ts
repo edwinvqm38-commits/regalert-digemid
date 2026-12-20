@@ -8,6 +8,8 @@ import { parsearAvancePoes } from "./poes_avance.ts";
 import {
   construirArchivoUnico,
   construirPromptNorma,
+  evaluarDependencias,
+  mensajeBloqueoDependencias,
   esArchivoRevisionRequisitos,
   etiquetaPropuesta,
   marcaPropuesta,
@@ -341,7 +343,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
   ] },
   { titulo: "Admin · POES y requisitos", admin: true, items: [
     ["/requisitos", "Valida requisitos de la matriz uno por uno (validar/descartar/saltar).", "Solo los validados se usan en la revisión de POES."],
-    ["/requisitosexportar [CLAVE]", "Manda un paquete por norma (prompt + PDF + un solo TXT) para que ChatGPT lo revise.", "Para validar rápido: sube el TXT y el PDF a ChatGPT con el prompt y reenvía aquí el archivo _REVISADO que te devuelve."],
+    ["/requisitosexportar [CLAVE] [forzar]", "Manda un paquete por norma (prompt + PDF + un solo TXT) para que ChatGPT lo revise.", "Para validar rápido: sube el TXT y el PDF a ChatGPT con el prompt y reenvía aquí el archivo _REVISADO que te devuelve."],
     ["/normasfaltantes [descartar ETIQUETA]", "Normas citadas por POES que no están en la base.", "Para saber qué cargar; descartar las que no corresponden."],
     ["/poesdiagnostico", "Comprueba que el disparo inmediato del análisis funciona.", "Si un POES demora en procesarse."],
     ["/actualizarcomandos", "Refresca el menú de comandos de Telegram.", "Después de agregar comandos."],
@@ -2358,6 +2360,11 @@ async function mostrarRequisitoPendiente(chatId: string, despuesDeId?: string, c
 }
 
 async function resolverRequisito(chatId: string, requisitoId: string, accion: "validar" | "descartar" | "saltar"): Promise<Response> {
+  if (accion === "validar") {
+    const { data: fila } = await supabase.from("digemid_poes_requisitos").select("norma_ref").eq("id", requisitoId).maybeSingle();
+    const bloqueo = fila?.norma_ref ? await bloqueoDependencias(fila.norma_ref) : null;
+    if (bloqueo) return await sendMessage(chatId, bloqueo);
+  }
   if (accion !== "saltar") {
     const { data: filas, error } = await supabase
       .from("digemid_poes_requisitos")
@@ -2381,8 +2388,36 @@ async function resolverRequisito(chatId: string, requisitoId: string, accion: "v
 }
 
 
+/** Devuelve el mensaje de bloqueo si la norma aun tiene modificaciones sin confirmar o modificatorias sin texto; si no, null. */
+async function bloqueoDependencias(normaRef: string): Promise<string | null> {
+  const { data: norma } = await supabase.from("digemid_normas").select("id").eq("document_key", normaRef).maybeSingle();
+  if (!norma?.id) return null;
+  const { data: rels } = await supabase
+    .from("digemid_norma_relaciones")
+    .select("norma_origen_id, norma_origen_document_key, estado")
+    .eq("norma_afectada_id", norma.id);
+  const lista: any[] = rels ?? [];
+  if (!lista.length) return null;
+
+  const ids = [...new Set(lista.map((r) => r.norma_origen_id).filter(Boolean))];
+  const conTexto = new Set<string>();
+  if (ids.length) {
+    const { data: pags } = await supabase.from("digemid_norma_paginas").select("norma_id").in("norma_id", ids).limit(10000);
+    for (const p of pags ?? []) conTexto.add((p as any).norma_id);
+  }
+  const ev = evaluarDependencias(lista.map((r) => ({
+    origen: r.norma_origen_document_key ?? "norma sin clave",
+    estado: r.estado,
+    paginasOrigen: r.norma_origen_id && conTexto.has(r.norma_origen_id) ? 1 : 0,
+  })));
+  return ev.bloqueada ? mensajeBloqueoDependencias(normaRef, ev) : null;
+}
+
 /** Manda los borradores de una norma en archivos TXT para revisarlos con ChatGPT. */
-async function exportarRequisitosChatgpt(chatId: string, clave: string | undefined): Promise<Response> {
+async function exportarRequisitosChatgpt(chatId: string, argumento: string | undefined): Promise<Response> {
+  const palabras = (argumento ?? "").split(/\s+/).filter(Boolean);
+  const forzar = palabras.some((w) => w.toLowerCase() === "forzar");
+  const clave = palabras.find((w) => w.toLowerCase() !== "forzar");
   const { data: filas, error } = await supabase
     .from("digemid_poes_requisitos")
     .select("id, tema, requisito, norma_ref, articulo, pagina_norma, cita, validado_por")
@@ -2417,6 +2452,16 @@ async function exportarRequisitosChatgpt(chatId: string, clave: string | undefin
     return await sendMessage(chatId, `No hay requisitos pendientes para "${escapeHtml(clave)}". Mira la lista con /requisitosexportar.`);
   }
 
+  if (!forzar) {
+    const bloqueo = await bloqueoDependencias(normaRef);
+    if (bloqueo) {
+      return await sendMessage(
+        chatId,
+        bloqueo + `\n\n<i>Si solo quieres preparar el paquete sin validar nada, usa</i> <code>/requisitosexportar ${escapeHtml(normaRef)} forzar</code>. ` +
+          "Aun así no podrás importar ni validar hasta cerrar lo anterior.",
+      );
+    }
+  }
   const pendientesNorma: any[] = porNorma.get(normaRef)!.filter((r) => !String(r.validado_por ?? "").startsWith("chatgpt:"));
   if (!pendientesNorma.length) {
     return await sendMessage(chatId, `Los pendientes de ${escapeHtml(normaRef)} ya fueron revisados por ChatGPT. Confírmalos con /requisitos.`);
@@ -2551,6 +2596,25 @@ async function importarRevisionRequisitos(chatId: string, textos: string[]): Pro
     );
   }
 
+  // No se aplican observaciones sobre normas con modificaciones sin cerrar.
+  const { data: refs } = await supabase
+    .from("digemid_poes_requisitos")
+    .select("norma_ref")
+    .in("id", revisiones.map((rv) => rv.id))
+    .eq("estado", "borrador");
+  const bloqueos: string[] = [];
+  for (const ref of new Set((refs ?? []).map((f: any) => f.norma_ref))) {
+    const b = await bloqueoDependencias(ref as string);
+    if (b) bloqueos.push(b);
+  }
+  if (bloqueos.length) {
+    return await sendMessage(
+      chatId,
+      bloqueos.join("\n\n———\n\n") +
+        "\n\n📌 No apliqué la revisión de ChatGPT. Tu archivo no se pierde: cuando esté todo cerrado, reenvíalo.",
+    );
+  }
+
   const conteo = { OK: 0, CORREGIR: 0, DESCARTAR: 0 };
   const normas = new Set<string>();
   const detalle: string[] = [];
@@ -2604,6 +2668,8 @@ async function importarRevisionRequisitos(chatId: string, textos: string[]): Pro
 /** Confirma en bloque lo que ChatGPT propuso para una norma (accion de la persona). */
 async function confirmarLoteRequisitos(chatId: string, accion: "ok" | "no", norma: string): Promise<Response> {
   const marca = accion === "ok" ? "chatgpt:ok" : "chatgpt:descartar";
+  const bloqueo = await bloqueoDependencias(norma);
+  if (bloqueo) return await sendMessage(chatId, bloqueo);
   const { data: filas, error } = await supabase
     .from("digemid_poes_requisitos")
     .update({

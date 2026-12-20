@@ -338,7 +338,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
     ["/revision", "Bandeja guiada de revisión documental.", "Corregir páginas con ayuda de ChatGPT."],
     ["/guia", "Guía rápida del flujo de revisión.", ""],
     ["/normavigencia CLAVE", "Trazabilidad de vigencia de una norma.", ""],
-    ["/derogacionespendientes", "Derogaciones/modificaciones detectadas por IA por confirmar.", ""],
+    ["/derogacionespendientes [CLAVE]", "Derogaciones/modificaciones detectadas por IA por confirmar (de 15 en 15; con CLAVE, solo las que afectan a esa norma).", "Antes de revisar una norma: ej. /derogacionespendientes DS-014-2011-SA."],
     ["/reportenormas", "Reporte maestro HTML de todas las normas.", ""],
   ] },
   { titulo: "Admin · POES y requisitos", admin: true, items: [
@@ -7284,17 +7284,34 @@ async function handleCommand(
     return await sendMessage(chatId, lineas.join("\n"), { inline_keyboard: botones });
   }
 
-  if (trimmed === "/derogacionespendientes") {
+  if (trimmed === "/derogacionespendientes" || trimmed.startsWith("/derogacionespendientes ")) {
     if (!isAdmin(chatId)) {
       return await sendMessage(chatId, "⛔ Comando solo disponible para administradores.");
     }
 
-    const { data: relaciones, error } = await supabase
+    // Con una clave (/derogacionespendientes DS-014-2011-SA) muestra solo las que afectan a esa norma.
+    const claveFiltro = trimmed.slice("/derogacionespendientes".length).trim();
+    let filtroAfectada: string | null = null;
+    if (claveFiltro) {
+      const { data: normaFiltro } = await supabase
+        .from("digemid_normas")
+        .select("id")
+        .ilike("document_key", claveFiltro)
+        .maybeSingle();
+      if (!normaFiltro?.id) {
+        return await sendMessage(chatId, `No encontré la norma "${escapeHtml(claveFiltro)}".`);
+      }
+      filtroAfectada = normaFiltro.id;
+    }
+
+    let consultaRelaciones = supabase
       .from("digemid_norma_relaciones")
       .select(
         "id, norma_origen_document_key, tipo_relacion, descripcion_afectada, articulos_afectados, alcance, fragmento_fuente, fragmento_verificado",
       )
-      .eq("estado", "pendiente")
+      .eq("estado", "pendiente");
+    if (filtroAfectada) consultaRelaciones = consultaRelaciones.eq("norma_afectada_id", filtroAfectada);
+    const { data: relaciones, error } = await consultaRelaciones
       .order("created_at", { ascending: true })
       .limit(15);
 

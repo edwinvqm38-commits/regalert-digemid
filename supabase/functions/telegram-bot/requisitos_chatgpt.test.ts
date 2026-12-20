@@ -190,6 +190,6 @@ test("bloquea si hay modificaciones sin confirmar o modificatorias sin texto", (
   assert.deepEqual(mal.sinConfirmar, ["DS-4-2021"]);
   assert.deepEqual(mal.sinTexto, ["DS-9-2015"]);
   const msg = mensajeBloqueoDependencias("DS-014-2011-SA", mal);
-  assert.equal(msg.includes("/derogacionespendientes"), true);
+  assert.equal(msg.includes("/derogacionespendientes DS-014-2011-SA"), true);
   assert.equal(msg.includes("/normapdf"), true);
 });

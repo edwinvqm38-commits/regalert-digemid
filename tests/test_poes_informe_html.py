@@ -312,3 +312,19 @@ class DosNivelesTest(unittest.TestCase):
         from agents.poes_informe_html import calcular_confianza
         self.assertEqual(calcular_confianza("c", {"estado_vigencia": "modificada"}, True)[0], "alta")
         self.assertEqual(calcular_confianza("c", {"estado_vigencia": "derogada"}, True)[0], "baja")
+
+
+class VencidoUnificadoTest(unittest.TestCase):
+    def test_vencido_repetido_con_normas_distintas_es_una_sola_fila(self):
+        hall = [
+            {"procedimiento": f"P{n}", "numero": n, "pagina_inicio": n, "tipo": "desactualizado", "severidad": "alta",
+             "descripcion": "El POES tiene fecha de vigencia hasta el 15/02/2025, por lo que se encuentra vencido.",
+             "norma_ref": ref}
+            for n, ref in ((1, "RM-1053-2020"), (2, "LEY-29459"), (3, "DS-014-2011-SA"))
+        ]
+        doc = construir_informe_html(
+            file_name="m.pdf", generado_en=datetime(2026, 12, 22, tzinfo=timezone.utc), reporte_mecanico={},
+            procedimientos_meta=[{"numero": 1}], procedimiento_titulos=["P"], normas=NORMAS,
+            reporte_ia={"hallazgos": hall, "errores": []},
+        )
+        self.assertEqual(doc.count('id="obs-A-'), 1)

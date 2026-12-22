@@ -209,6 +209,10 @@ def _agrupar_hallazgos(hallazgos: list[dict]) -> list[list[dict]]:
     grupos: list[tuple[tuple, str, list[dict]]] = []
     for h in sorted(hallazgos, key=lambda x: ORDEN_SEV.get(x.get("severidad"), 3)):
         clave = (h.get("norma_ref"), h.get("tipo"))
+        if h.get("tipo") == "desactualizado" and not h.get("cita"):
+            # "Vigente hasta ... vencido": es un solo problema del manual, aunque la IA lo atribuya
+            # a una norma distinta en cada procedimiento.
+            clave = ("*", "desactualizado")
         texto = _normalizar(h.get("descripcion", ""))
         for gclave, gtexto, items in grupos:
             if gclave == clave and SequenceMatcher(None, gtexto, texto).ratio() >= 0.8:
@@ -234,11 +238,13 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
     def _fila_a(items: list[dict], grupo: str) -> Fila:
         principal = items[0]
         clave = principal.get("norma_ref", "")
+        if len({i.get("norma_ref") for i in items}) > 1 and not any(i.get("cita") for i in items):
+            clave = ""  # observacion unificada sin norma propia: no se atribuye a una norma al azar
         norma = normas.get(clave)
         banderas = []
         if norma and (norma.get("estado_vigencia") or "").lower() not in ("vigente", "modificada"):
             banderas.append("Verificar vigencia de la norma")
-        elif not norma:
+        elif not norma and clave:
             banderas.append("Norma fuera de la base: confirmar")
         con_cita = next((i for i in items if i.get("cita")), None) or principal
         aplica = []

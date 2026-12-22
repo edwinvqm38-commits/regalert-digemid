@@ -135,3 +135,16 @@ for (const method of ["PUT", "PATCH", "DELETE", "OPTIONS"]) {
     assertNoProtectedOperations(counters);
   });
 }
+
+Deno.test("si la ruta devuelve algo que no es Response, responde 200 para que Telegram no reintente", async () => {
+  const handler = createTelegramWebhookHandler({
+    webhookSecret: SECRET,
+    // Simula el JSON que devuelve sendMessage cuando una ruta lo retorna tal cual.
+    handleAuthenticatedPost: (async () => ({ ok: true, result: { message_id: 1 } })) as unknown as (
+      request: Request,
+    ) => Promise<Response>,
+  });
+  const response = await handler(post(SECRET));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "OK");
+});

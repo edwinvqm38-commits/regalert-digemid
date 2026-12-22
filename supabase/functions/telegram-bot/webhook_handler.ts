@@ -29,7 +29,14 @@ export function createTelegramWebhookHandler(
     return await withTelegramWebhookAuthentication(
       request,
       options.webhookSecret,
-      options.handleAuthenticatedPost,
+      async (authenticated) => {
+        const resultado: unknown = await options.handleAuthenticatedPost(authenticated);
+        // Varias rutas devuelven el JSON de sendMessage en vez de una Response. Si llegara
+        // ese objeto, Deno responde 502 y Telegram reenvia el mismo mensaje sin parar
+        // (bloqueando la cola). Todo lo que no sea Response se responde como procesado.
+        if (resultado instanceof Response) return resultado;
+        return new Response("OK", { status: 200 });
+      },
     );
   };
 }

@@ -16,7 +16,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agents.poes_requisitos import NORMAS_BOTICA, TIPO_BOTICA, extraer_requisitos  # noqa: E402
+from agents.poes_requisitos import (  # noqa: E402
+    NORMAS_BOTICA,
+    TIPO_BOTICA,
+    extraer_requisitos,
+    quitar_repetidos_de_otras_normas,
+)
 from scripts.poes_integracion import (  # noqa: E402
     call_deepseek_poes,
     enviar_mensaje_telegram_chat,
@@ -89,6 +94,15 @@ def main() -> int:
         if args.dry_run or not resultado.requisitos:
             continue
         filas = [r.a_fila() for r in resultado.requisitos]
+        existentes = (
+            supabase.table(TABLE).select("norma_ref, cita").neq("norma_ref", clave)
+            .in_("estado", ["borrador", "validado"]).limit(5000).execute().data or []
+        )
+        filas, repetidas = quitar_repetidos_de_otras_normas(filas, existentes)
+        if repetidas:
+            logger.info("%s: %d requisitos omitidos por repetir la cita de otra norma", clave, len(repetidas))
+        if not filas:
+            continue
         # ignore_duplicates: lo ya existente (y su estado de validacion) no se toca
         supabase.table(TABLE).upsert(filas, on_conflict="huella", ignore_duplicates=True).execute()
         nuevos += len(filas)

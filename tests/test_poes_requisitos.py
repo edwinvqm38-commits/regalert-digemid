@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from agents.poes_requisitos import MIN_CHARS_NORMA, Requisito, es_definicion_o_titulo, extraer_requisitos, parsear_requisitos
+from agents.poes_requisitos import quitar_repetidos_de_otras_normas, MIN_CHARS_NORMA, Requisito, es_definicion_o_titulo, extraer_requisitos, parsear_requisitos
 
 PAG = {
     1: "Artículo 12.- Los establecimientos deben registrar la temperatura del refrigerador dos veces al día. " + "relleno " * 400,
@@ -99,6 +99,19 @@ class DefinicionTest(unittest.TestCase):
         resp = json.dumps({"requisitos": [{"tema": "Frío", "requisito": "Usar cámara de refrigeración.", "articulo": "",
                                            "cita": "Cámara de refrigeración. - Cuarto frío programado para mantener la temperatura entre dos y ocho grados"}]})
         self.assertEqual(parsear_requisitos(resp, "DS-X", paginas, [1]), ([], 1))
+
+
+
+class RepetidosEntreNormasTest(unittest.TestCase):
+    def test_omite_la_cita_que_ya_cubre_otra_norma_y_conserva_lo_nuevo(self):
+        existentes = [{"norma_ref": "DS-014", "cita": "Debe asegurarse el cumplimiento de las Buenas Prácticas de Almacenamiento, bajo responsabilidad."}]
+        filas = [
+            {"norma_ref": "DS-008", "cita": "debe asegurarse el cumplimiento de las buenas practicas de almacenamiento, bajo responsabilidad."},
+            {"norma_ref": "DS-008", "cita": "La vigencia del certificado es indeterminada."},
+        ]
+        nuevas, repetidas = quitar_repetidos_de_otras_normas(filas, existentes)
+        self.assertEqual([f["cita"] for f in nuevas], ["La vigencia del certificado es indeterminada."])
+        self.assertEqual(len(repetidas), 1)
 
 
 if __name__ == "__main__":

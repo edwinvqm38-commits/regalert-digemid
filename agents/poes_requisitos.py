@@ -86,6 +86,29 @@ class Requisito:
         }
 
 
+def clave_cita(cita: str) -> str:
+    """Huella de una cita para detectar la misma disposicion repetida en otra norma."""
+    return _normalizar(cita)[:90]
+
+
+def quitar_repetidos_de_otras_normas(filas: list[dict], existentes: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Separa las filas cuya cita ya esta en un requisito de OTRA norma (validado o borrador).
+
+    Una norma modificatoria suele repetir el texto que ya cubre la norma base; guardarlo dos
+    veces haria que la revision de un POE cuente el mismo requisito dos veces.
+    """
+    vistas = {clave_cita(e.get("cita") or ""): e.get("norma_ref") for e in existentes if e.get("cita")}
+    nuevas: list[dict] = []
+    repetidas: list[dict] = []
+    for fila in filas:
+        otra = vistas.get(clave_cita(fila.get("cita") or ""))
+        if otra and otra != fila.get("norma_ref"):
+            repetidas.append(fila)
+        else:
+            nuevas.append(fila)
+    return nuevas, repetidas
+
+
 LlmFn = Callable[[str, str], str]
 
 

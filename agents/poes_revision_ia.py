@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -317,6 +318,7 @@ def revisar_poes(
     normas_recientes: Callable[[], list[dict]] | None = None,
     titulos_existentes: list[str] | None = None,
     requisitos: list[dict] | None = None,
+    hoy: str | None = None,
 ) -> ReporteIA:
     """`titulos_existentes` permite correr SOLO el chequeo de "normas_recientes"
     (monitoreo diario de un POES ya revisado antes) sin repetir la revision
@@ -324,6 +326,9 @@ def revisar_poes(
     guardo de una revision anterior, en vez de reconstruirla desde cero."""
     rep = ReporteIA()
     titulos: list[str] = list(titulos_existentes or [])
+    # La IA no sabe la fecha: sin esto asume su propio "ahora" (p. ej. dice "diciembre 2024").
+    fecha_hoy = hoy or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    encabezado_fecha = f"FECHA DE HOY: {fecha_hoy} (usa esta fecha para juzgar vigencias; no supongas otra).\n\n"
     # La matriz se evalua sobre el MANUAL completo: un requisito general (p. ej. recepcion) no
     # "falta" por no estar en el procedimiento de fumigacion. Se guarda cada observacion con su
     # requisito y al final se descartan las de requisitos que algun procedimiento cubre y se
@@ -339,7 +344,7 @@ def revisar_poes(
             rep.errores.append(f"{titulo}: sin normas relacionadas en la base; no se revisó")
             continue
         marcado = texto_con_paginas(paginas, proc)
-        usuario = f"NORMAS DEL CONTEXTO:\n{_contexto(normas)}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}"
+        usuario = f"{encabezado_fecha}NORMAS DEL CONTEXTO:\n{_contexto(normas)}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}"
         try:
             respuesta = llm(SYSTEM, usuario)
         except Exception as exc:  # un procedimiento fallido no tumba la revision
@@ -366,7 +371,7 @@ def revisar_poes(
         if seleccion:
             lista = "\n".join(f"- id={r['id']} | {r['tema']}: {r['requisito']}" for r in seleccion)
             try:
-                rc = llm(SYSTEM_COBERTURA, f"REQUISITOS VALIDADOS:\n{lista}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}")
+                rc = llm(SYSTEM_COBERTURA, f"{encabezado_fecha}REQUISITOS VALIDADOS:\n{lista}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}")
                 ids_hc: list[str] = []
                 hc, dc = parsear_cobertura(
                     rc, seleccion, titulo,

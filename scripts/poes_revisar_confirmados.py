@@ -86,20 +86,37 @@ def _cita_en_reporte(clave: str, mecanico: dict | None) -> bool:
 
 
 def _resumen_chat(reporte_ia) -> str:
-    """Mensaje corto que acompana al informe: conteos y las observaciones altas."""
+    """Mensaje corto que acompana al informe: conteos, las acciones mas urgentes y como usar el HTML."""
     hallazgos = reporte_ia.hallazgos
-    cuenta = {s: sum(1 for h in hallazgos if h.severidad == s) for s in ("alta", "media", "baja")}
+    respaldados = [h for h in hallazgos if getattr(h, "origen", "ia") == "requisito_validado" or h.cita]
+    sugerencias = len(hallazgos) - len(respaldados)
+    altas = [h for h in respaldados if h.severidad == "alta"]
     lineas = [
         "<b>Revisión con IA de tu POES</b>",
-        f"{len(hallazgos)} observaciones: {cuenta['alta']} alta(s), {cuenta['media']} media(s), {cuenta['baja']} baja(s).",
+        f"✅ <b>{len(respaldados)}</b> observaciones respaldadas por la norma ({len(altas)} de prioridad alta)."
+        + (f"\n💡 {sugerencias} sugerencias opcionales de la IA (sin cita verificable)." if sugerencias else ""),
         *(
             [f"⚠️ <b>Revisión incompleta:</b> {len(reporte_ia.errores)} procedimiento(s) no se pudieron revisar; sin observaciones no significa conforme."]
             if reporte_ia.errores else []
         ),
-        "Te adjunto el <b>informe</b> con el plan de actualización por norma, enlaces a cada norma y casillas para ir marcando lo ya corregido (ábrelo en el navegador del celular o compu).",
     ]
-    for h in [h for h in hallazgos if h.severidad == "alta"][:3]:
-        lineas.append(f"• {escapar_html(h.descripcion[:160])}")
+    if altas:
+        lineas.append("\n<b>Empieza por:</b>")
+        vistos: set[str] = set()
+        for h in sorted(altas, key=lambda x: x.pagina or x.pagina_inicio or 10**6):
+            clave = h.descripcion[:60]
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            donde = f" (pág. {h.pagina or h.pagina_inicio})" if (h.pagina or h.pagina_inicio) else ""
+            lineas.append(f"• {escapar_html(h.descripcion[:130])}{donde}")
+            if len(vistos) == 3:
+                break
+    lineas.append(
+        "\n📎 Te adjunto el <b>PDF</b> (para imprimir o archivar) y el <b>HTML interactivo</b>: ábrelo en el navegador "
+        "para marcar lo corregido, buscar y filtrar pendientes; tu avance se guarda solo. Con «Copiar avance» y "
+        "<code>/poesavance</code> lo registras aquí."
+    )
     return "\n".join(lineas)[:1000]
 
 

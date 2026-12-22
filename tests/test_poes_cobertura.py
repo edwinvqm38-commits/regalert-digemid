@@ -91,3 +91,27 @@ class ConfianzaFilaTest(unittest.TestCase):
         self.assertEqual(calcular_confianza(None, vigente, True)[0], "baja")
         self.assertEqual(calcular_confianza("cita", None, True)[0], "baja")
         self.assertEqual(calcular_confianza("cita", {"estado_vigencia": "derogada"}, True)[0], "baja")
+
+
+class AmbitoTest(unittest.TestCase):
+    def test_requisito_de_recepcion_no_se_evalua_en_otro_procedimiento(self):
+        from agents.poes_revision_ia import aplica_a_titulo
+        req = {"tema": "Recepción", "requisito": "El POE de recepción debe indicar la revisión de los productos"}
+        self.assertTrue(aplica_a_titulo(req, "RECEPCIÓN DE PRODUCTOS FARMACÉUTICOS"))
+        self.assertFalse(aplica_a_titulo(req, "FUMIGACIÓN Y SANITIZACIÓN DEL ESTABLECIMIENTO"))
+        general = {"tema": "Director Técnico", "requisito": "Funcionar bajo un único Director Técnico"}
+        self.assertTrue(aplica_a_titulo(general, "FUMIGACIÓN"))
+
+
+class ResumenChatTest(unittest.TestCase):
+    def test_resumen_separa_respaldadas_de_sugerencias(self):
+        from agents.poes_revision_ia import Hallazgo, ReporteIA
+        from scripts.poes_revisar_confirmados import _resumen_chat
+        rep = ReporteIA(hallazgos=[
+            Hallazgo("P", "falta", "alta", "Falta registrar temperatura", "N1", cita="texto", pagina=5, origen="requisito_validado"),
+            Hallazgo("P", "falta", "alta", "Opinion sin cita", "N1"),
+        ])
+        txt = _resumen_chat(rep)
+        self.assertIn("1</b> observaciones respaldadas", txt)
+        self.assertIn("1 sugerencias opcionales", txt)
+        self.assertIn("pág. 5", txt)

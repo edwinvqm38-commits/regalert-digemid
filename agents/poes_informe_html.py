@@ -504,11 +504,11 @@ def construir_informe_html(
     w('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">')
     w('<meta name="viewport" content="width=device-width, initial-scale=1">')
     w(f"<title>Informe de estado del POES — {_e(file_name)}</title><style>{_CSS}</style></head><body>")
-    w('<nav class="nav-pantalla"><a href="#estado">Estado</a><a href="#ruta">Ruta</a><a href="#checklist">Observaciones</a>'
+    w('<nav class="nav-pantalla"><a href="#estado">Estado</a><a href="#resumen">Resumen</a><a href="#ruta">Ruta</a><a href="#checklist">Observaciones</a>'
       '<a href="#expediente">Expediente</a><a href="#anexo">Referencias</a><a href="#validacion">Validación</a>'
       '<button type="button" id="copiar">Copiar avance</button>'
       '<button type="button" onclick="window.print()">Imprimir / PDF</button></nav>')
-    w('<main class="hoja">')
+    w(f'<main class="hoja" id="hoja" data-informe="{_e(informe_id)}">')
 
     w('<header class="cab"><div><p class="marca">RegAlert DIGEMID</p><h1>Informe de estado del POES</h1></div>')
     w(f'<p class="n-informe">{("Informe N° " + _e(informe_id)) if informe_id else ""}</p></header>')
@@ -551,8 +551,28 @@ def construir_informe_html(
                 for h in comparacion["resueltas"][:25]) + "</ul></details>")
         w("</section>")
 
-    w('<p class="progreso pantalla">Avance: <b id="lev">0</b> levantadas · <b id="conf">0</b> por confirmar · '
-      f'<b id="tot">{len(filas)}</b> en total.</p>')
+    # Resumen para quien actualiza el POES: las acciones que mas importan, en lenguaje simple.
+    prioritarias = sorted(
+        (f for f in filas_n1 if f.sev == "alta"),
+        key=lambda f: (f.origen != "E", f.pagina_num if f.pagina_num else 10**6, f.codigo),
+    )[:5]
+    if prioritarias:
+        w('<section id="resumen" class="resumen"><h2>Resumen: por dónde empezar</h2><ol>')
+        for f in prioritarias:
+            donde = f" ({_e(f.pagina)})" if f.pagina else ""
+            w(f'<li><a href="#obs-{_e(f.codigo)}"><b>{_e(f.codigo)}</b></a> {_e(f.texto[:150])}{"…" if len(f.texto) > 150 else ""}{donde}</li>')
+        w("</ol>")
+        w(f'<p class="nota">En total hay {len(filas_n1)} observaciones respaldadas por la norma'
+          f'{f" y {len(filas_n2)} sugerencias opcionales de la IA" if filas_n2 else ""}. '
+          'Empieza por las de prioridad alta; el detalle de cada una está más abajo.</p></section>')
+    w('<div class="progreso pantalla"><div class="barra"><i id="barra"></i></div>'
+      '<p>Avance: <b id="lev">0</b> levantadas · <b id="conf">0</b> por confirmar · <b id="nap">0</b> no aplican · '
+      f'<b id="tot">{len(filas)}</b> en total · <b id="pct">0</b>% resuelto.</p>'
+      '<div class="herr"><input type="search" id="buscar" placeholder="Buscar en las observaciones…">'
+      '<span class="est-f"><button type="button" data-e="todas" class="on">Todas</button>'
+      '<button type="button" data-e="pend">Pendientes</button><button type="button" data-e="conf">Por confirmar</button>'
+      '<button type="button" data-e="lev">Levantadas</button></span>'
+      '<button type="button" id="siguiente">Ir a la siguiente pendiente ↓</button></div></div>')
 
     # --- Ruta de actualizacion: que paginas del POES tocar, en orden
     w('<section id="ruta"><h2>1. Qué corregir primero: ruta por páginas</h2>')
@@ -735,6 +755,13 @@ def construir_informe_html(
 
 
 _CSS = """
+.resumen{border:1px solid var(--line);border-left:5px solid var(--alta);border-radius:8px;padding:8px 14px;margin:12px 0;break-inside:avoid}
+.resumen h2{border:0;margin:0 0 4px;font-size:15px}.resumen ol{margin:4px 0;padding-left:20px;font-size:13px}.resumen li{margin:3px 0}
+.barra{height:10px;background:#e4e7ec;border-radius:999px;overflow:hidden}.barra i{display:block;height:100%;width:0;background:var(--ok);transition:width .3s}
+.herr{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}.herr input[type=search]{flex:1 1 200px;border:1px solid var(--line);border-radius:999px;padding:6px 12px;font:13px system-ui}
+.herr button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 12px;cursor:pointer;font:13px system-ui}.herr button.on{background:var(--azul);color:#fff;border-color:var(--azul)}.est-f{display:flex;gap:4px;flex-wrap:wrap}
+.fila.foco{outline:3px solid var(--baja)}details.compacta summary{cursor:pointer;font-size:13px}details.compacta[open] summary{margin-bottom:4px}
+@media print{.resumen{break-after:avoid}}
 :root{--ink:#1b2430;--mut:#5b6675;--line:#d5dae1;--bg:#e9ecf0;--azul:#0b3d63;--alta:#b42318;--media:#b54708;--baja:#175cd3;--ok:#067647}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
@@ -808,23 +835,48 @@ table.firmas td.firma{height:22mm}table.firmas td.lineas{height:26mm}
 
 _JS = """
 (function(){
-var est=document.querySelectorAll('input.est');
+var hoja=document.getElementById('hoja');
+var KEY='regalert-poes:'+(document.title||'')+':'+(hoja&&hoja.dataset.informe||'');
 function filas(){return document.querySelectorAll('.fila')}
-function resumen(){var l=0,c=0;filas().forEach(function(tr){
- var a=tr.querySelector('input[data-v=lev]'),b=tr.querySelector('input[data-v=conf]'),d=tr.querySelector('input[data-v=na]');
- if(a&&a.checked){l++}if(b&&b.checked){c++}tr.classList.toggle('hecho',!!((a&&a.checked)||(d&&d.checked)))});
- var x=document.getElementById('lev'),y=document.getElementById('conf');if(x)x.textContent=l;if(y)y.textContent=c}
-est.forEach(function(x){x.addEventListener('change',function(){
- if(x.checked){document.querySelectorAll('input.est[data-fila="'+x.dataset.fila+'"]').forEach(function(y){if(y!==x)y.checked=false})}resumen()})});
+function val(tr,v){var x=tr.querySelector('input[data-v='+v+']');return !!(x&&x.checked)}
+var estado={};try{estado=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+function guardar(){var o={};filas().forEach(function(tr){var id=tr.id.replace('obs-','');
+ var e=val(tr,'lev')?'lev':val(tr,'conf')?'conf':val(tr,'na')?'na':'';
+ var c=[].map.call(tr.querySelectorAll('input.campo'),function(i){return i.value});
+ if(e||c.some(function(v){return v}))o[id]={e:e,c:c}});
+ try{localStorage.setItem(KEY,JSON.stringify(o))}catch(e){}}
+function restaurar(){filas().forEach(function(tr){var s=estado[tr.id.replace('obs-','')];if(!s)return;
+ if(s.e){var x=tr.querySelector('input[data-v='+s.e+']');if(x)x.checked=true}
+ var cs=tr.querySelectorAll('input.campo');(s.c||[]).forEach(function(v,i){if(cs[i])cs[i].value=v})})}
+var filtroE='todas',filtroS='todas',q='';
+function aplicar(){var L=0,C=0,N=0,T=0;filas().forEach(function(tr){
+ T++;var a=val(tr,'lev'),b=val(tr,'conf'),d=val(tr,'na');if(a)L++;if(b)C++;if(d)N++;
+ tr.classList.toggle('hecho',a||d);
+ var s=tr.dataset.sev,okS=filtroS==='todas'||(filtroS==='alta'&&s==='alta')||(filtroS==='media'&&(s==='alta'||s==='media'));
+ var okE=filtroE==='todas'||(filtroE==='pend'&&!(a||b||d))||(filtroE==='conf'&&b)||(filtroE==='lev'&&a);
+ var okQ=!q||tr.textContent.toLowerCase().indexOf(q)>=0;
+ tr.classList.toggle('oculta',!(okS&&okE&&okQ))});
+ document.querySelectorAll('h3.grupo').forEach(function(g){var hay=false;filas().forEach(function(tr){if(tr.dataset.grupo===g.dataset.grupo&&!tr.classList.contains('oculta'))hay=true});g.classList.toggle('oculta',!hay)});
+ function set(id,v){var x=document.getElementById(id);if(x)x.textContent=v}
+ var res=L+N,pct=T?Math.round(res*100/T):0;set('lev',L);set('conf',C);set('nap',N);set('pct',pct);
+ var br=document.getElementById('barra');if(br)br.style.width=pct+'%'}
+function cambio(){guardar();aplicar()}
+document.querySelectorAll('input.est').forEach(function(x){x.addEventListener('change',function(){
+ if(x.checked){document.querySelectorAll('input.est[data-fila="'+x.dataset.fila+'"]').forEach(function(y){if(y!==x)y.checked=false})}cambio()})});
+document.querySelectorAll('input.campo').forEach(function(i){i.addEventListener('input',guardar)});
 document.querySelectorAll('.filtros button').forEach(function(bt){bt.addEventListener('click',function(){
- document.querySelectorAll('.filtros button').forEach(function(o){o.classList.remove('on')});bt.classList.add('on');
- var f=bt.dataset.f;filas().forEach(function(tr){var s=tr.dataset.sev;var ver=f==='todas'||(f==='alta'&&s==='alta')||(f==='media'&&(s==='alta'||s==='media'));tr.classList.toggle('oculta',!ver)});
- document.querySelectorAll('h3.grupo').forEach(function(g){var hay=false;filas().forEach(function(tr){if(tr.dataset.grupo===g.dataset.grupo&&!tr.classList.contains('oculta'))hay=true});g.classList.toggle('oculta',!hay)})})});
+ document.querySelectorAll('.filtros button').forEach(function(o){o.classList.remove('on')});bt.classList.add('on');filtroS=bt.dataset.f;aplicar()})});
+document.querySelectorAll('.est-f button').forEach(function(bt){bt.addEventListener('click',function(){
+ document.querySelectorAll('.est-f button').forEach(function(o){o.classList.remove('on')});bt.classList.add('on');filtroE=bt.dataset.e;aplicar()})});
+var b=document.getElementById('buscar');if(b)b.addEventListener('input',function(){q=b.value.trim().toLowerCase();aplicar()});
+var sg=document.getElementById('siguiente');if(sg)sg.addEventListener('click',function(){
+ var t=[].filter.call(filas(),function(tr){return !tr.classList.contains('oculta')&&!(val(tr,'lev')||val(tr,'conf')||val(tr,'na'))})[0];
+ if(t){t.scrollIntoView({behavior:'smooth',block:'start'});t.classList.add('foco');setTimeout(function(){t.classList.remove('foco')},1800)}else{sg.textContent='¡No quedan pendientes!'}});
 var cp=document.getElementById('copiar');if(cp)cp.addEventListener('click',function(){
  var L=[],C=[],N=[];filas().forEach(function(tr){var id=tr.id.replace('obs-','');
-  if(tr.querySelector('input[data-v=lev]').checked)L.push(id);if(tr.querySelector('input[data-v=conf]').checked)C.push(id);if(tr.querySelector('input[data-v=na]').checked)N.push(id)});
+  if(val(tr,'lev'))L.push(id);if(val(tr,'conf'))C.push(id);if(val(tr,'na'))N.push(id)});
  var t='/poesavance L:'+(L.join(',')||'-')+' C:'+(C.join(',')||'-')+' N:'+(N.join(',')||'-');
  function ok(){cp.textContent='¡Copiado! Pégalo en el bot'}
  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(ok,function(){window.prompt('Copia este texto y pégalo en el bot:',t)})}else{window.prompt('Copia este texto y pégalo en el bot:',t)}});
-resumen()})();
+restaurar();aplicar()})();
 """

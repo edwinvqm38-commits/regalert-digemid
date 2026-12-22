@@ -46,6 +46,37 @@ class CoberturaTest(unittest.TestCase):
         self.assertEqual([h.norma_ref for h in rep.hallazgos], ["RM-554-2022-MINSA"])
         self.assertEqual(rep.hallazgos[0].numero, 1)
 
+    def test_un_requisito_cubierto_en_un_procedimiento_no_falta_en_los_demas(self):
+        paginas = ["PROCEDIMIENTO DE ALMACENAMIENTO\nControl de temperatura y humedad del almacén",
+                   "PROCEDIMIENTO DE LIMPIEZA\nLimpieza de temperatura y humedad del almacén"]
+        procs = [ProcedimientoPoes(numero=1, pagina_inicio=1, paginas_fisicas=1, paginas_declaradas=None),
+                 ProcedimientoPoes(numero=2, pagina_inicio=2, paginas_fisicas=1, paginas_declaradas=None)]
+        normas = [{"document_key": "N1", "titulo": "t", "extracto": "x", "estado_vigencia": "vigente"}]
+
+        def llm(system, user):
+            if "REQUISITOS VALIDADOS" in user:
+                estado = "cubre" if "ALMACENAMIENTO" in user else "falta"
+                return json.dumps({"cobertura": [{"id": "r1", "estado": estado, "pagina": 1, "accion": "a"}]})
+            return json.dumps({"hallazgos": []})
+
+        rep = revisar_poes(paginas, procs, lambda _t: normas, llm, requisitos=REQS)
+        self.assertEqual(rep.hallazgos, [])
+
+    def test_un_requisito_que_falta_en_varios_procedimientos_se_reporta_una_vez(self):
+        paginas = ["PROCEDIMIENTO A\nControl de temperatura y humedad del almacén",
+                   "PROCEDIMIENTO B\nRegistro de temperatura y humedad del almacén"]
+        procs = [ProcedimientoPoes(numero=1, pagina_inicio=1, paginas_fisicas=1, paginas_declaradas=None),
+                 ProcedimientoPoes(numero=2, pagina_inicio=2, paginas_fisicas=1, paginas_declaradas=None)]
+        normas = [{"document_key": "N1", "titulo": "t", "extracto": "x", "estado_vigencia": "vigente"}]
+
+        def llm(system, user):
+            if "REQUISITOS VALIDADOS" in user:
+                return json.dumps({"cobertura": [{"id": "r1", "estado": "falta", "pagina": 1, "accion": "a"}]})
+            return json.dumps({"hallazgos": []})
+
+        rep = revisar_poes(paginas, procs, lambda _t: normas, llm, requisitos=REQS)
+        self.assertEqual(len(rep.hallazgos), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

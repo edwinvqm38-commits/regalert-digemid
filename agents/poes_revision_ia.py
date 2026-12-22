@@ -264,6 +264,8 @@ def parsear_cobertura(
     procedimiento: str,
     rango_paginas: tuple[int, int] | None = None,
     textos_paginas: dict[int, str] | None = None,
+    ids_hallazgos: list[str] | None = None,
+    cubiertos: set[str] | None = None,
 ) -> tuple[list[Hallazgo], int]:
     """Convierte 'parcial'/'falta' en observaciones. El respaldo (norma, articulo, cita) sale del
     requisito ya validado por una persona, nunca del modelo; los ids desconocidos se descartan."""
@@ -282,8 +284,12 @@ def parsear_cobertura(
             descartados += 1
             continue
         if estado == "cubre":
+            if cubiertos is not None:
+                cubiertos.add(str(req["id"]))
             continue
         pagina = _pagina_valida(it.get("pagina"), rango_paginas)
+        if ids_hallazgos is not None:
+            ids_hallazgos.append(str(req["id"]))
         ok.append(Hallazgo(
             procedimiento, "falta", "alta" if estado == "falta" else "media",
             f"{'No se encuentra' if estado == 'falta' else 'Se cubre solo en parte'}: {req['requisito']}"[:400],
@@ -314,6 +320,12 @@ def revisar_poes(
     guardo de una revision anterior, en vez de reconstruirla desde cero."""
     rep = ReporteIA()
     titulos: list[str] = list(titulos_existentes or [])
+    # La matriz se evalua sobre el MANUAL completo: un requisito general (p. ej. recepcion) no
+    # "falta" por no estar en el procedimiento de fumigacion. Se guarda cada observacion con su
+    # requisito y al final se descartan las de requisitos que algun procedimiento cubre y se
+    # reporta una sola vez cada requisito que falta.
+    cobertura_hallazgos: list[tuple[str, Hallazgo]] = []
+    requisitos_cubiertos: set[str] = set()
     for proc in procedimientos:
         texto = texto_de_procedimiento(paginas, proc)
         titulo = titulo_de(texto, proc.numero)
@@ -351,18 +363,28 @@ def revisar_poes(
             lista = "\n".join(f"- id={r['id']} | {r['tema']}: {r['requisito']}" for r in seleccion)
             try:
                 rc = llm(SYSTEM_COBERTURA, f"REQUISITOS VALIDADOS:\n{lista}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}")
+                ids_hc: list[str] = []
                 hc, dc = parsear_cobertura(
                     rc, seleccion, titulo,
                     rango_paginas=(proc.pagina_inicio, proc.pagina_inicio + max(proc.paginas_fisicas, 1) - 1),
+                    ids_hallazgos=ids_hc,
+                    cubiertos=requisitos_cubiertos,
                 )
                 for hallazgo in hc:
                     hallazgo.numero = proc.numero
                     hallazgo.pagina_inicio = proc.pagina_inicio
                     hallazgo.inferido = getattr(proc, "inferido", False)
-                rep.hallazgos += hc
+                cobertura_hallazgos += list(zip(ids_hc, hc))
                 rep.descartados += dc
             except Exception as exc:
                 rep.errores.append(f"{titulo}: falló la cobertura de requisitos ({type(exc).__name__})")
+
+    vistos: set[str] = set()
+    for req_id, hallazgo in cobertura_hallazgos:
+        if req_id in requisitos_cubiertos or req_id in vistos:
+            continue
+        vistos.add(req_id)
+        rep.hallazgos.append(hallazgo)
 
     if normas_recientes and titulos:
         recientes = normas_recientes()

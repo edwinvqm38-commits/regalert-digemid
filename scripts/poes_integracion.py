@@ -136,6 +136,11 @@ def verificar_enlaces(urls: list[str], max_hilos: int = 8) -> dict[str, bool]:
         return dict(zip(unicas, pool.map(_enlace_abre, unicas)))
 
 
+# Normas que el buscador general no debe traer al revisar un POES de botica: regulan otros
+# establecimientos (RM-1053-2020: farmacovigilancia de droguerias, laboratorios y almacenes).
+NORMAS_NO_APLICAN_BOTICA = frozenset({"RM-1053-2020"})
+
+
 def buscar_normas_reales(supabase, texto: str, limite: int = 8) -> list[dict]:
     """Implementacion real de NormasFn (agents/poes_revision_ia.py): busqueda
     de texto completo contra el mismo RPC que ya usa /consulta
@@ -154,7 +159,7 @@ def buscar_normas_reales(supabase, texto: str, limite: int = 8) -> list[dict]:
     vistos: dict[str, dict] = {}
     for fila in filas:
         document_key = fila.get("document_key")
-        if not document_key or document_key in vistos:
+        if not document_key or document_key in vistos or document_key in NORMAS_NO_APLICAN_BOTICA:
             continue
         vistos[document_key] = {
             "document_key": document_key,

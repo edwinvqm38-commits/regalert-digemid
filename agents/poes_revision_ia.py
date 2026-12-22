@@ -251,11 +251,37 @@ def _palabras(texto: str) -> set[str]:
     return {w for w in _normalizar(texto).split() if len(w) >= 5 and w not in _VACIAS}
 
 
-def seleccionar_requisitos(texto: str, requisitos: list[dict], k: int = MAX_REQUISITOS_POR_PROCEDIMIENTO) -> list[dict]:
+# Requisitos de un tema concreto solo se contrastan con procedimientos de ese tema: evita que un
+# requisito de recepcion salga como "falta" dentro de fumigacion o publicidad.
+# (palabras del requisito -> palabras que debe tener el TITULO del procedimiento)
+_AMBITOS = (
+    (("recepcion de", "poe de recepcion"), ("recepci",)),
+    (("productos expirados", "destruir", "baja o rechazados"), ("destru", "expirad", "baja", "devoluc", "canje")),
+    (("sospechas de reacciones", "farmacovigilancia"), ("farmacovig", "reaccion", "notificaci")),
+    (("receta medica", "dispensar", "validacion de la receta"), ("dispens", "expendio", "receta", "evaluacion de una receta")),
+)
+
+
+def aplica_a_titulo(requisito: dict, titulo: str | None) -> bool:
+    if not titulo:
+        return True
+    r = _normalizar(f"{requisito.get('tema', '')} {requisito.get('requisito', '')}")
+    t = _normalizar(titulo)
+    for claves, titulos in _AMBITOS:
+        if any(c in r for c in claves):
+            return any(x in t for x in titulos)
+    return True
+
+
+def seleccionar_requisitos(
+    texto: str, requisitos: list[dict], k: int = MAX_REQUISITOS_POR_PROCEDIMIENTO, titulo: str | None = None
+) -> list[dict]:
     """Requisitos validados mas parecidos al procedimiento (por palabras en comun)."""
     base = _palabras(texto)
     puntuados = []
     for r in requisitos:
+        if not aplica_a_titulo(r, titulo):
+            continue
         comunes = len(base & _palabras(f"{r.get('tema', '')} {r.get('requisito', '')}"))
         if comunes >= 2:
             puntuados.append((comunes, r))
@@ -367,7 +393,7 @@ def revisar_poes(
         rep.descartados += d
 
         # Cobertura contra la matriz de requisitos validados (segunda consulta, solo si hay candidatos).
-        seleccion = seleccionar_requisitos(titulo + "\n" + texto, requisitos or [])
+        seleccion = seleccionar_requisitos(titulo + "\n" + texto, requisitos or [], titulo=titulo)
         if seleccion:
             lista = "\n".join(f"- id={r['id']} | {r['tema']}: {r['requisito']}" for r in seleccion)
             try:

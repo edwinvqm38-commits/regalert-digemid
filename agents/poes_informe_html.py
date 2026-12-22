@@ -171,6 +171,8 @@ class Fila:
     referencia: str = ""  # norma, vigencia y fecha de publicacion (de la base, no de la IA)
     confianza: str = ""  # alta | media | baja (calculada por codigo, no por la IA)
     confianza_motivo: str = ""
+    # 1 = respaldado por un requisito validado (o citas/estructura del documento); 2 = sugerencia de la IA.
+    nivel: int = 1
 
 
 
@@ -181,8 +183,11 @@ def calcular_confianza(cita: str | None, norma: dict | None, validado: bool) -> 
         return "baja", "sin cita literal verificable en la norma: confirma el artículo con el Director Técnico"
     if not norma:
         return "baja", "la norma citada no está en la base: no se pudo comprobar su vigencia"
-    if (norma.get("estado_vigencia") or "").lower() != "vigente":
-        return "baja", "la norma citada no figura como vigente: verifica su vigencia antes de actuar"
+    vig = (norma.get("estado_vigencia") or "").lower()
+    if vig == "derogada":
+        return "baja", "la norma citada figura como derogada: verifica qué la reemplaza antes de actuar"
+    if vig not in ("vigente", "modificada"):
+        return "baja", "no se pudo confirmar la vigencia de la norma citada: verifícala antes de actuar"
     if validado:
         return "alta", "cita literal verificada en una norma vigente y requisito validado por una persona"
     return "media", "cita literal verificada en una norma vigente; la interpretación es de la IA"
@@ -231,7 +236,7 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
         clave = principal.get("norma_ref", "")
         norma = normas.get(clave)
         banderas = []
-        if norma and (norma.get("estado_vigencia") or "").lower() != "vigente":
+        if norma and (norma.get("estado_vigencia") or "").lower() not in ("vigente", "modificada"):
             banderas.append("Verificar vigencia de la norma")
         elif not norma:
             banderas.append("Norma fuera de la base: confirmar")
@@ -272,6 +277,7 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
             banderas=banderas, articulo=con_cita.get("articulo"), cita=con_cita.get("cita"),
             aplica_a=aplica if len(aplica) > 1 else [], huellas=[_huella(i) for i in items],
             refs=[0] if clave else [],  # se numera al ordenar (abajo)
+            nivel=1 if any(i.get("origen") == "requisito_validado" or i.get("cita") for i in items) else 2,
         )
 
     generales = [g for g in grupos if len({_etiqueta_poe(i) for i in g}) >= 2]
@@ -460,6 +466,9 @@ def construir_informe_html(
     comparacion = _comparar(filas, revision_anterior, normas)
 
     conteo = {s: sum(1 for f in filas if f.origen == "A" and f.sev == s) for s in ORDEN_SEV}
+    filas_n1 = [f for f in filas if f.nivel == 1]
+    filas_n2 = [f for f in filas if f.nivel == 2]
+    conteo1 = {s: sum(1 for f in filas_n1 if f.origen == "A" and f.sev == s) for s in ORDEN_SEV}
     n_obs_a = sum(1 for f in filas if f.origen == "A")
     n_estructura = sum(1 for f in filas if f.origen == "E")
 
@@ -516,11 +525,14 @@ def construir_informe_html(
           "revisar, por eso no hay observaciones de contenido. Solo se muestran las citas normativas y la estructura. "
           "Vuelve a subir el POES para que se revise por secciones.</p>")
     w('<div class="tarjetas">')
-    w(f'<div class="tarjeta"><b>{conteo["alta"]}</b><span>Obs. prioridad alta</span></div>')
-    w(f'<div class="tarjeta"><b>{conteo["media"]}</b><span>Obs. prioridad media</span></div>')
-    w(f'<div class="tarjeta"><b>{conteo["baja"]}</b><span>Obs. prioridad baja</span></div>')
+    w(f'<div class="tarjeta"><b>{conteo1["alta"]}</b><span>Prioridad alta</span></div>')
+    w(f'<div class="tarjeta"><b>{conteo1["media"]}</b><span>Prioridad media</span></div>')
+    w(f'<div class="tarjeta"><b>{conteo1["baja"]}</b><span>Prioridad baja</span></div>')
     w(f'<div class="tarjeta"><b>{len(citadas.get("derogada", []))}</b><span>Citas derogadas</span></div>')
     w(f'<div class="tarjeta"><b>{n_estructura}</b><span>Hallazgos de estructura</span></div></div>')
+    if filas_n2:
+        w(f'<p class="nota">Además hay <b>{len(filas_n2)}</b> sugerencias de la IA sin respaldo verificado en la norma; '
+          'están al final (sección 3) y son opcionales.</p>')
 
     if comparacion:
         fecha = _e(str(comparacion["fecha"])[:10]) if comparacion.get("fecha") else "anterior"
@@ -537,12 +549,12 @@ def construir_informe_html(
       f'<b id="tot">{len(filas)}</b> en total.</p>')
 
     # --- Ruta de actualizacion: que paginas del POES tocar, en orden
-    w('<section id="ruta"><h2>1. Ruta de actualización del POES</h2>')
+    w('<section id="ruta"><h2>1. Qué corregir primero: ruta por páginas</h2>')
     w('<p class="nota">Orden sugerido para corregir el manual: de la página más baja a la más alta. '
       'Cada código lleva al detalle de la observación. Plazos sugeridos por prioridad (propuesta de RegAlert, '
       f'no un plazo oficial): alta = {_e(PLAZO_SEV["alta"].lower())}; media = {_e(PLAZO_SEV["media"].lower())}; '
       f'baja = {_e(PLAZO_SEV["baja"].lower())}.</p>')
-    ruta = _ruta(filas)
+    ruta = _ruta(filas_n1)
     if not ruta:
         w("<p>Sin observaciones.</p>")
     else:
@@ -558,7 +570,7 @@ def construir_informe_html(
         w("</tbody></table>")
     w("</section>")
 
-    w('<section id="checklist"><h2>2. Hoja de levantamiento de observaciones</h2>')
+    w('<section id="checklist"><h2>2. Observaciones respaldadas por la norma</h2>')
     w('<div class="filtros pantalla"><span>Mostrar:</span><button type="button" data-f="todas" class="on">Todas</button>'
       '<button type="button" data-f="alta">Solo alta</button><button type="button" data-f="media">Alta y media</button></div>')
     w('<p class="nota">Cada observación indica <b>dónde</b> corregir (página del POES), <b>qué exige la norma</b>, '
@@ -567,9 +579,9 @@ def construir_informe_html(
       'Técnico o de la fuente oficial) o <b>No aplica</b> (con justificación). Los números [n] remiten al Anexo de '
       'referencias. Las <i>redacciones propuestas</i> y los documentos sugeridos son ayudas de la IA: valídalas '
       'antes de incorporarlas.</p>')
-    if filas:
+    if filas_n1:
         grupo_actual = None
-        for f in filas:
+        for f in filas_n1:
             if f.grupo != grupo_actual:
                 grupo_actual = f.grupo
                 w(f'<h3 class="grupo" data-grupo="{_e(grupo_actual)}">{_e(grupo_actual)}</h3>')
@@ -635,18 +647,36 @@ def construir_informe_html(
         w(f'<p class="nota">Citas vigentes, sin acción requerida: {_e(", ".join(otras_vigentes))}.</p>')
     w("</section>")
 
-    expediente = _expediente(filas)
+    if filas_n2:
+        w('<section id="sugerencias"><h2>3. Sugerencias de la IA (sin cita verificable en la norma)</h2>')
+        w('<p class="nota">Son opiniones de la IA que <b>no</b> se pudieron respaldar con un requisito validado. '
+          'Úsalas solo como ayuda y confirma con tu Director Técnico antes de cambiar el POES.</p>')
+        for f in filas_n2:
+            cid = _e(f.codigo)
+            pag = f' <span class="pag">{_e(f.pagina)}</span>' if f.pagina else ""
+            sug = f'<p class="sug"><b>Redacción propuesta:</b> «{_e(f.texto_sugerido)}»</p>' if f.texto_sugerido else ""
+            w(f'<details id="obs-{cid}" class="fila sev-{_e(f.sev)} compacta" data-sev="{_e(f.sev)}">'
+              f'<summary><span class="cod">{cid}</span> <b>{_e(f.titulo)}</b>{pag} — {_e(f.texto[:160])}</summary>'
+              f'<p class="txt">{_e(f.texto)}</p><p>{_e(f.accion)}</p>{sug}'
+              f'<footer class="o-pie"><span class="est-col">'
+              f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="lev"><i></i>Levantada</label>'
+              f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="conf"><i></i>Por confirmar</label>'
+              f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="na"><i></i>No aplica</label></span></footer>'
+              f'</details>')
+        w("</section>")
+
+    expediente = _expediente(filas_n1)[:20]
     if expediente:
-        w('<section id="expediente"><h2>3. Expediente de sustento sugerido</h2>')
-        w('<p class="nota">Documentos y registros que sustentarían el levantamiento, reunidos de todas las '
-          'observaciones. Es una sugerencia de la IA: confirma con tu Director Técnico cuáles aplican a tu establecimiento.</p>'
+        w('<section id="expediente"><h2>4. Expediente de sustento sugerido</h2>')
+        w('<p class="nota">Documentos y registros que sustentarían el levantamiento, los 20 más pedidos por las observaciones respaldadas. '
+          ' Es una sugerencia de la IA: confirma con tu Director Técnico cuáles aplican a tu establecimiento.</p>'
           '<table class="expe"><thead><tr><th class="c-tengo">Lo tengo</th><th>Documento o registro</th><th>Para las observaciones</th></tr></thead><tbody>')
         for doc, cods in expediente:
             enlaces = " ".join(f'<a href="#obs-{_e(c)}">{_e(c)}</a>' for c in cods)
             w(f'<tr><td class="c-tengo"><span class="caja"></span></td><td>{_e(doc)}</td><td>{enlaces}</td></tr>')
         w("</tbody></table></section>")
 
-    w('<section id="anexo"><h2>4. Anexo: referencias normativas</h2>')
+    w('<section id="anexo"><h2>5. Anexo: referencias normativas</h2>')
     if not refs.orden:
         w("<p>No hay referencias normativas.</p>")
     else:
@@ -680,7 +710,7 @@ def construir_informe_html(
         w("</tbody></table>")
     w("</section>")
 
-    w('<section id="validacion" class="validacion"><h2>5. Validación</h2>')
+    w('<section id="validacion" class="validacion"><h2>6. Validación</h2>')
     w('<table class="firmas"><tbody>'
       '<tr><th>Revisado por (Director Técnico)</th><td></td><th>CQFP N°</th><td></td></tr>'
       '<tr><th>Fecha de revisión</th><td></td><th>Firma y sello</th><td class="firma"></td></tr>'

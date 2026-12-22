@@ -37,9 +37,9 @@ def _informe(**extra):
         },
         reporte_ia={
             "hallazgos": [
-                {"procedimiento": "RECEPCIÓN", "tipo": "falta", "severidad": "alta",
+                {"origen": "requisito_validado", "procedimiento": "RECEPCIÓN", "tipo": "falta", "severidad": "alta",
                  "descripcion": "El POE no describe el registro de la temperatura (<5 °C) <script>alert(1)</script>", "norma_ref": "RM-1053-2020", "numero": 2, "pagina_inicio": 5},
-                {"procedimiento": "Manual completo", "tipo": "falta", "severidad": "baja",
+                {"origen": "requisito_validado", "procedimiento": "Manual completo", "tipo": "falta", "severidad": "baja",
                  "descripcion": "Agregar farmacovigilancia", "norma_ref": "LEY-29459"},
             ],
             "descartados": 1,
@@ -67,7 +67,7 @@ class InformeHtmlTest(unittest.TestCase):
 
     def test_checklist_con_codigos_y_tres_estados(self):
         doc = _informe()
-        self.assertIn("Hoja de levantamiento de observaciones", doc)
+        self.assertIn("Observaciones respaldadas por la norma", doc)
         for cod in ("A-01", "N-01", "E-01"):
             self.assertIn(f'id="obs-{cod}"', doc)
         for estado in ("Levantada", "Por confirmar", "No aplica"):
@@ -134,7 +134,7 @@ class InformeHtmlTest(unittest.TestCase):
 
 
 def _h(numero, texto, sev="media", tipo="falta", ref="RM-1053-2020", **extra):
-    base = {"procedimiento": f"P{numero}", "numero": numero, "pagina_inicio": numero * 5, "tipo": tipo,
+    base = {"origen": "requisito_validado", "procedimiento": f"P{numero}", "numero": numero, "pagina_inicio": numero * 5, "tipo": tipo,
             "severidad": sev, "descripcion": texto, "norma_ref": ref}
     base.update(extra)
     return base
@@ -200,11 +200,11 @@ if __name__ == "__main__":
 class GuiaDeLevantamientoTest(unittest.TestCase):
     def _doc(self):
         hall = [
-            {"procedimiento": "ALMACEN", "tipo": "inconsistente", "severidad": "media", "descripcion": "Fija revision cada 2 anos",
+            {"origen": "requisito_validado", "procedimiento": "ALMACEN", "tipo": "inconsistente", "severidad": "media", "descripcion": "Fija revision cada 2 anos",
              "norma_ref": "RM-1053-2020", "numero": 5, "pagina_inicio": 30, "pagina": 32, "articulo": "Art. 4",
              "cita": "Los POE deben estar actualizados", "en_poes": "Dice <i>cada 2 anos</i>", "accion": "Cambiar el plazo de revision",
              "texto_sugerido": "Revisar al menos una vez al ano", "evidencia": ["Acta de aprobacion del DT", "Registro de capacitacion"]},
-            {"procedimiento": "RECEPCION", "tipo": "falta", "severidad": "alta", "descripcion": "Sin registro de temperatura",
+            {"origen": "requisito_validado", "procedimiento": "RECEPCION", "tipo": "falta", "severidad": "alta", "descripcion": "Sin registro de temperatura",
              "norma_ref": "RM-1053-2020", "numero": 2, "pagina_inicio": 10, "accion": "Agregar el registro",
              "evidencia": ["Registro de capacitacion"]},
         ]
@@ -238,7 +238,7 @@ class GuiaDeLevantamientoTest(unittest.TestCase):
 class RedaccionYReferenciaTest(unittest.TestCase):
     def _doc(self, actual="El propietario aprueba los POE", generado=datetime(2026, 12, 16, 19, 0, tzinfo=timezone.utc), fecha="2026-06-01"):
         normas = {"RM-1053-2020": dict(NORMAS["RM-1053-2020"], fecha_publicacion=fecha)}
-        hall = [{"procedimiento": "POE", "tipo": "inconsistente", "severidad": "alta", "descripcion": "Aprobacion",
+        hall = [{"origen": "requisito_validado", "procedimiento": "POE", "tipo": "inconsistente", "severidad": "alta", "descripcion": "Aprobacion",
                  "norma_ref": "RM-1053-2020", "numero": 1, "pagina_inicio": 7, "pagina": 8, "texto_actual": actual,
                  "texto_sugerido": "Los POE los aprueba el Director Tecnico", "accion": "Cambiar el responsable"}]
         return _informe(reporte_ia={"hallazgos": hall, "descartados": 0, "errores": []}, normas=normas, generado_en=generado)
@@ -286,7 +286,29 @@ class SinRevisionDeContenidoTest(unittest.TestCase):
         self.assertNotIn("Contenido no revisado con IA", doc)
 
     def test_seccion_inferida_se_etiqueta_como_seccion(self):
-        hall = [{"procedimiento": "PROCEDIMIENTO A", "tipo": "falta", "severidad": "alta", "descripcion": "x",
+        hall = [{"origen": "requisito_validado", "procedimiento": "PROCEDIMIENTO A", "tipo": "falta", "severidad": "alta", "descripcion": "x",
                  "norma_ref": "RM-1053-2020", "numero": 3, "pagina_inicio": 9, "inferido": True}]
         doc = _informe(reporte_ia={"hallazgos": hall, "descartados": 0, "errores": []})
         self.assertIn("Sección 003", doc)
+
+
+class DosNivelesTest(unittest.TestCase):
+    def test_sugerencia_sin_cita_va_a_su_seccion_y_no_a_las_tarjetas(self):
+        doc = construir_informe_html(
+            file_name="m.pdf", generado_en=datetime(2026, 12, 22, tzinfo=timezone.utc),
+            reporte_mecanico={}, procedimientos_meta=[{"numero": 1}], procedimiento_titulos=["P"], normas=NORMAS,
+            reporte_ia={"hallazgos": [
+                {"procedimiento": "P", "numero": 1, "tipo": "falta", "severidad": "alta", "descripcion": "Con respaldo",
+                 "norma_ref": "RM-1053-2020", "origen": "requisito_validado", "cita": "texto", "articulo": "Art. 1"},
+                {"procedimiento": "P", "numero": 1, "tipo": "falta", "severidad": "alta", "descripcion": "Opinion de la IA",
+                 "norma_ref": "RM-1053-2020"},
+            ], "errores": []},
+        )
+        self.assertIn("Sugerencias de la IA", doc)
+        self.assertIn('<details id="obs-A-02"', doc)
+        self.assertIn('<article id="obs-A-01"', doc)
+
+    def test_norma_modificada_no_genera_alerta_de_vigencia(self):
+        from agents.poes_informe_html import calcular_confianza
+        self.assertEqual(calcular_confianza("c", {"estado_vigencia": "modificada"}, True)[0], "alta")
+        self.assertEqual(calcular_confianza("c", {"estado_vigencia": "derogada"}, True)[0], "baja")

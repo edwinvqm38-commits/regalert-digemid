@@ -130,7 +130,11 @@ def texto_con_paginas(paginas: list[str], proc: ProcedimientoPoes) -> str:
 
 def _texto_corto(valor, limite: int) -> str | None:
     texto = re.sub(r"\s+", " ", str(valor or "")).strip()
-    return texto[:limite] or None
+    if len(texto) > limite:
+        # Corta en el limite de una palabra para no dejar frases a medias ("...notificacion obli").
+        corte = texto[:limite].rsplit(" ", 1)[0] if " " in texto[:limite] else texto[:limite]
+        texto = corte.rstrip(" ,;:.") + "…"
+    return texto or None
 
 
 def _pagina_valida(valor, rango: tuple[int, int] | None) -> int | None:
@@ -292,7 +296,7 @@ def parsear_cobertura(
             ids_hallazgos.append(str(req["id"]))
         ok.append(Hallazgo(
             procedimiento, "falta", "alta" if estado == "falta" else "media",
-            f"{'No se encuentra' if estado == 'falta' else 'Se cubre solo en parte'}: {req['requisito']}"[:400],
+            f"{'No se encuentra' if estado == 'falta' else 'Se cubre solo en parte'}: {req['requisito']}",
             req["norma_ref"],
             articulo=req.get("articulo") or None,
             cita=req.get("cita") or None,

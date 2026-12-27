@@ -1136,6 +1136,33 @@ def elegir_por_consenso(candidatos: list[str]) -> int:
     return max(range(len(candidatos)), key=similitud_total)
 
 
+# Por debajo de esta confianza se sospecha que la hoja se escaneo girada.
+_CONFIANZA_SOSPECHA_GIRO = 0.70
+# Mejora minima para preferir la hoja girada sobre la original.
+_MEJORA_MINIMA_GIRO = 0.15
+
+
+def _corregir_giro(imagen, texto: str, confianza: float | None) -> tuple[str, float | None]:
+    """Reintenta con la hoja girada 90, 180 y 270 grados si la lectura es mala.
+
+    Tesseract no avisa cuando la hoja esta de cabeza: devuelve letras sin
+    sentido con confianza baja. Solo se cambia la lectura si otra orientacion
+    mejora la confianza con claridad; una hoja derecha pero borrosa no cambia."""
+    if confianza is not None and confianza >= _CONFIANZA_SOSPECHA_GIRO:
+        return texto, confianza
+    mejor_texto, mejor = texto, (confianza or 0.0) + _MEJORA_MINIMA_GIRO
+    for grados in (180, 90, 270):
+        girada = imagen.rotate(grados, expand=True)
+        lectura = pytesseract.image_to_string(girada, lang="spa", config="--psm 3") or ""
+        if not lectura.strip():
+            continue
+        nueva = _ocr_confianza(girada, "3")
+        if nueva is not None and nueva > mejor:
+            mejor_texto, mejor = lectura, nueva
+            confianza = nueva
+    return mejor_texto, confianza
+
+
 def _ocr_page(page: "fitz.Page") -> tuple[str, float | None]:
     """OCR de la pagina. Prueba la imagen cruda y una variante preprocesada
     (enderezada, sin ruido, binarizada), cada una con dos modos de
@@ -1164,7 +1191,7 @@ def _ocr_page(page: "fitz.Page") -> tuple[str, float | None]:
 
         indice = elegir_por_consenso([t for t, _, _ in lecturas])
         texto, imagen, psm = lecturas[indice]
-        return texto, _ocr_confianza(imagen, psm)
+        return _corregir_giro(imagenes[0], texto, _ocr_confianza(imagen, psm))
     except Exception as error:
         logger.warning("OCR fallo: %s", error)
         return "", None

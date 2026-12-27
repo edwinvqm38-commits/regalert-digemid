@@ -34,6 +34,11 @@ on:
         required: true
         default: "1"
         type: string
+      lotes:
+        description: "Cuántos lotes seguidos de ocr_max_pages ejecutar (1-12)"
+        required: true
+        default: "1"
+        type: string
       force:
         description: "Forzar actualizacion de paginas ya existentes"
         required: true
@@ -90,6 +95,7 @@ jobs:
         env:
           OCR_MAX_PAGES: ${{ inputs.ocr_max_pages }}
           OCR_START_PAGE: ${{ inputs.start_page }}
+          OCR_LOTES: ${{ inputs.lotes }}
         run: |
           set -euo pipefail
           if ! [[ "$OCR_MAX_PAGES" =~ ^[0-9]+$ ]] || (( OCR_MAX_PAGES < 1 || OCR_MAX_PAGES > 100 )); then
@@ -98,6 +104,10 @@ jobs:
           fi
           if ! [[ "$OCR_START_PAGE" =~ ^[0-9]+$ ]] || (( OCR_START_PAGE < 1 )); then
             echo "start_page debe ser un entero mayor que cero" >&2
+            exit 2
+          fi
+          if ! [[ "$OCR_LOTES" =~ ^[0-9]+$ ]] || (( OCR_LOTES < 1 || OCR_LOTES > 12 )); then
+            echo "lotes debe ser un entero entre 1 y 12" >&2
             exit 2
           fi
           CMD=(python scripts/extract_normativa_pdf_text_to_supabase.py --document-key "${{ inputs.document_key }}")
@@ -113,12 +123,19 @@ jobs:
           fi
 
           if [[ "${{ inputs.enable_ocr }}" == "true" ]]; then
-            CMD+=(--ocr --ocr-lang spa --ocr-dpi 300 --start-page "$OCR_START_PAGE" --max-pages "$OCR_MAX_PAGES")
+            CMD+=(--ocr --ocr-lang spa --ocr-dpi 300 --max-pages "$OCR_MAX_PAGES")
           fi
 
-          printf 'Ejecutando: %q ' "${CMD[@]}"
-          printf '\n'
-          "${CMD[@]}"
+          # Cada lote guarda sus páginas antes de empezar el siguiente.
+          for (( LOTE = 0; LOTE < OCR_LOTES; LOTE++ )); do
+            EJECUTAR=("${CMD[@]}")
+            if [[ "${{ inputs.enable_ocr }}" == "true" ]]; then
+              EJECUTAR+=(--start-page "$(( OCR_START_PAGE + LOTE * OCR_MAX_PAGES ))")
+            fi
+            printf 'Ejecutando: %q ' "${EJECUTAR[@]}"
+            printf '\n'
+            "${EJECUTAR[@]}"
+          done
 
       - name: Subir reportes
         if: always()

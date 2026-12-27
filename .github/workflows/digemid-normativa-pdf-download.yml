@@ -25,10 +25,39 @@ on:
           - "false"
           - "true"
 
+      origen:
+        description: "web = una norma desde DIGEMID; storage = copiar a Drive los PDF ya guardados en Supabase; diagnostico = solo leer los PDF que ofrece DIGEMID"
+        required: true
+        default: "web"
+        type: choice
+        options:
+          - web
+          - storage
+          - diagnostico
+      document_keys:
+        description: "Solo para storage y diagnostico: normas separadas por coma (storage vacio = todas)"
+        required: false
+        default: ""
+        type: string
+      excluir:
+        description: "Solo para storage: normas que no se copian, separadas por coma"
+        required: false
+        default: ""
+        type: string
+      urls:
+        description: "Solo para diagnostico: PDF directos separados por coma"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: normativa-pdf-download-${{ inputs.origen }}
+  cancel-in-progress: false
+
 jobs:
   normativa-pdf-download:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
 
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -56,7 +85,34 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Copiar a Drive los PDF guardados en Supabase
+        if: inputs.origen == 'storage'
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          DOCUMENT_KEYS: ${{ inputs.document_keys }}
+          EXCLUIR: ${{ inputs.excluir }}
+        run: |
+          set -euo pipefail
+          CMD=(python scripts/copiar_normas_storage_a_drive.py --document-keys "$DOCUMENT_KEYS" --excluir "$EXCLUIR")
+          if [[ "$MODE" == "apply" ]]; then CMD+=(--apply); fi
+          "${CMD[@]}"
+
+      - name: Instalar Tesseract OCR (español)
+        if: inputs.origen == 'diagnostico'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-spa
+
+      - name: Diagnosticar los PDF que ofrece DIGEMID
+        if: inputs.origen == 'diagnostico'
+        env:
+          DOCUMENT_KEYS: ${{ inputs.document_keys }}
+          URLS: ${{ inputs.urls }}
+        run: python scripts/diagnosticar_pdf_normas.py --document-keys "$DOCUMENT_KEYS" --urls "$URLS"
+
       - name: Ejecutar descarga normativa PDF a Drive
+        if: inputs.origen == 'web'
         shell: bash
         run: |
           set -euo pipefail
@@ -77,7 +133,7 @@ jobs:
           "${CMD[@]}"
 
       - name: Subir reportes
-        if: always()
+        if: always() && inputs.origen == 'web'
         uses: actions/upload-artifact@v4
         with:
           name: normativa-pdf-download

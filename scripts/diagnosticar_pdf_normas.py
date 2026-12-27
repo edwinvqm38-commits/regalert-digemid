@@ -6,7 +6,9 @@ PDF es una imagen escaneada y no trae un encabezado legible.
 """
 
 import argparse
+import html
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -43,10 +45,23 @@ def texto_de_pagina(pagina, minimo: int = 200) -> tuple[str, str]:
     return " ".join(pytesseract.image_to_string(imagen, lang="spa").split()), "ocr"
 
 
+def enlaces_pdf_de_ficha(contenido: str) -> list[str]:
+    """Enlaces absolutos a PDF que publica una ficha, sin repetir."""
+    enlaces = re.findall(r'https?://[^\s"\'<>]+\.pdf[^\s"\'<>]*', html.unescape(contenido))
+    return list(dict.fromkeys(enlaces))
+
+
 def describir_pdf(url: str, paginas: int) -> None:
     respuesta = requests.get(url, timeout=90, headers=BROWSER_HEADERS)
     if not respuesta.ok:
         logger.info("  %s -> HTTP %s", url, respuesta.status_code)
+        return
+    if "html" in respuesta.headers.get("Content-Type", "").lower():
+        # Ficha oficial (por ejemplo gob.pe): se listan sus PDF, sin abrirlos.
+        enlaces = enlaces_pdf_de_ficha(respuesta.text)
+        logger.info("  %s -> ficha HTML, %s PDF", respuesta.url, len(enlaces))
+        for enlace in enlaces:
+            logger.info("    %s", enlace)
         return
     with fitz.open(stream=respuesta.content, filetype="pdf") as doc:
         logger.info("  %s -> %s paginas", url, doc.page_count)

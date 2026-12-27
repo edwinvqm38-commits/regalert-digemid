@@ -416,6 +416,21 @@ def nombre_archivo_informe(file_name: str, extension: str = "html") -> str:
     return f"Informe-POES-{base}.{extension}"
 
 
+def guardar_informe_pdf(supabase, fila: dict, pdf: bytes) -> bool:
+    """Guarda el informe en el bucket privado para la web. Nunca impide la
+    entrega por Telegram: si falla (p. ej. migracion pendiente) solo se registra."""
+    ruta = f"{fila['chat_id']}/informes/{fila['id']}.pdf"
+    try:
+        supabase.storage.from_(BUCKET_NAME).upload(
+            ruta, pdf, {"content-type": "application/pdf", "upsert": "true"}
+        )
+        supabase.table("digemid_poes").update({"informe_path": ruta}).eq("id", fila["id"]).execute()
+        return True
+    except Exception:
+        logger.warning("POES %s: no se pudo guardar el informe PDF para la web", fila["id"], exc_info=True)
+        return False
+
+
 def enviar_documento_telegram_chat(
     chat_id: str, nombre: str, contenido: bytes, caption: str = "", mime: str = "text/html"
 ) -> bool:

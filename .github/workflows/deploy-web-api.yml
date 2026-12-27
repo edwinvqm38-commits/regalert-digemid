@@ -1,0 +1,38 @@
+# Despliegue de la función de la web. Solo manual: subir cambios a main no la activa.
+name: Deploy web-api
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy web-api
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.6
+
+      - name: Verificar tipos y pruebas
+        run: |
+          deno check --import-map=supabase/functions/import_map.json supabase/functions/web-api/index.ts
+          deno test supabase/functions/web-api/web_api.test.ts
+
+      - name: Configurar Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      # La función valida su propia sesión; por eso no usa el JWT de Supabase.
+      - name: Desplegar función web-api
+        run: supabase functions deploy web-api --project-ref "$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt --yes

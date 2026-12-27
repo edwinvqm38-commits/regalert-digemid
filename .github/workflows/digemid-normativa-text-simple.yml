@@ -64,7 +64,7 @@ concurrency:
 jobs:
   extraer-texto:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 150
 
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

@@ -1,13 +1,16 @@
 import argparse
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
-import requests
 from dotenv import load_dotenv
 from supabase import create_client
 from storage3.types import CreateOrUpdateBucketOptions
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agents.pdf_alertas import BUCKET, DescargasLimitadas, obtener_pdf  # noqa: E402
 
 
 logging.basicConfig(
@@ -17,10 +20,9 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
-BUCKET_NAME = "digemid-documentos"
+BUCKET_NAME = BUCKET
 TABLE_NAME = "digemid_documentos"
 DELAY_BETWEEN_DESCARGAS_SEGUNDOS = 2.0
-MAX_REINTENTOS_429 = 3
 
 
 def load_env():
@@ -82,35 +84,6 @@ def sanitize_file_name(document_key: str | None, file_name: str | None) -> str:
     return safe_name
 
 
-def download_pdf(file_url: str, local_path: Path) -> Path:
-    local_path.parent.mkdir(parents=True, exist_ok=True)
-
-    for intento in range(1, MAX_REINTENTOS_429 + 1):
-        response = requests.get(
-            file_url,
-            timeout=90,
-            headers={"User-Agent": "RegAlert-DIGEMID-StorageBackup/1.0"},
-        )
-
-        if response.status_code == 429 and intento < MAX_REINTENTOS_429:
-            espera = float(response.headers.get("Retry-After", 10 * intento))
-            logger.warning(
-                "429 al descargar %s (intento %s/%s). Esperando %.1fs antes de reintentar.",
-                file_url,
-                intento,
-                MAX_REINTENTOS_429,
-                espera,
-            )
-            time.sleep(espera)
-            continue
-
-        response.raise_for_status()
-        local_path.write_bytes(response.content)
-        return local_path
-
-    raise RuntimeError(f"No se pudo descargar {file_url} tras {MAX_REINTENTOS_429} intentos (429)")
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=50)
@@ -134,7 +107,6 @@ def main():
             time.sleep(DELAY_BETWEEN_DESCARGAS_SEGUNDOS)
 
         document_key = doc.get("document_key")
-        file_url = doc.get("file_url")
         file_name = sanitize_file_name(document_key, doc.get("file_name"))
         object_path = f"alertas/{document_key}/{file_name}"
 
@@ -145,7 +117,7 @@ def main():
         local_path = Path("tmp") / "storage_backup" / file_name
 
         try:
-            download_pdf(file_url, local_path)
+            obtener_pdf(supabase, doc, local_path, "RegAlert-DIGEMID-StorageBackup/1.0")
 
             with local_path.open("rb") as file_obj:
                 supabase.storage.from_(BUCKET_NAME).upload(
@@ -160,6 +132,9 @@ def main():
 
             logger.info("Respaldado %s -> %s", document_key, object_path)
             backed_up += 1
+        except DescargasLimitadas as error:
+            logger.warning("%s. Quedan para la proxima corrida.", error)
+            break
         except Exception:
             logger.exception("Error respaldando %s", document_key)
             errors += 1

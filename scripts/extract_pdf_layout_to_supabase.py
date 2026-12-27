@@ -2,13 +2,16 @@ import argparse
 import json
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
 import fitz
-import requests
 from dotenv import load_dotenv
 from supabase import create_client
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agents.pdf_alertas import DescargasLimitadas, documentos_sin_paginas, obtener_pdf  # noqa: E402
 
 
 logging.basicConfig(
@@ -21,7 +24,6 @@ logger = logging.getLogger(__name__)
 LAYOUT_TABLE_NAME = "digemid_documento_layout_paginas"
 LAYOUT_METHOD = "pymupdf_layout"
 DELAY_BETWEEN_DESCARGAS_SEGUNDOS = 2.0
-MAX_REINTENTOS_429 = 3
 ALLOWED_STATUSES = [
     "text_extracted",
     "text_extracted_no_products",
@@ -82,72 +84,20 @@ def get_documents_to_process(supabase, limit: int, force: bool) -> list[dict]:
     response = (
         supabase
         .table("digemid_documentos")
-        .select("id, document_key, title, file_url, file_name, process_status")
+        .select("id, document_key, title, file_url, file_name, file_storage_path, process_status")
         .eq("source_type", "alerta")
         .eq("has_file", True)
         .not_.is_("file_url", "null")
         .in_("process_status", ALLOWED_STATUSES)
         .order("published_date", desc=True)
-        .limit(limit)
         .execute()
     )
 
     documents = response.data or []
-    if force or not documents:
-        return documents
+    if force:
+        return documents[:limit]
 
-    document_ids = [document["id"] for document in documents]
-    layout_response = (
-        supabase
-        .table(LAYOUT_TABLE_NAME)
-        .select("document_id")
-        .in_("document_id", document_ids)
-        .execute()
-    )
-
-    existing_ids = {
-        row["document_id"]
-        for row in (layout_response.data or [])
-        if row.get("document_id")
-    }
-
-    return [
-        document for document in documents
-        if document["id"] not in existing_ids
-    ]
-
-
-def download_pdf(file_url: str, local_path: Path) -> Path:
-    local_path.parent.mkdir(parents=True, exist_ok=True)
-
-    logger.info("Descargando PDF: %s", file_url)
-
-    for intento in range(1, MAX_REINTENTOS_429 + 1):
-        response = requests.get(
-            file_url,
-            timeout=90,
-            headers={
-                "User-Agent": "RegAlert-DIGEMID-PDFLayoutExtractor/1.0",
-            },
-        )
-
-        if response.status_code == 429 and intento < MAX_REINTENTOS_429:
-            espera = float(response.headers.get("Retry-After", 10 * intento))
-            logger.warning(
-                "429 al descargar %s (intento %s/%s). Esperando %.1fs antes de reintentar.",
-                file_url,
-                intento,
-                MAX_REINTENTOS_429,
-                espera,
-            )
-            time.sleep(espera)
-            continue
-
-        response.raise_for_status()
-        local_path.write_bytes(response.content)
-        return local_path
-
-    raise RuntimeError(f"No se pudo descargar {file_url} tras {MAX_REINTENTOS_429} intentos (429)")
+    return documentos_sin_paginas(supabase, documents, LAYOUT_TABLE_NAME, limit)
 
 
 def extract_layout_from_pdf(local_path: Path) -> list[dict]:
@@ -302,7 +252,7 @@ def main():
     temp_dir = Path("tmp") / "pdf_layout_extract"
 
     for index, row in enumerate(rows):
-        if index > 0:
+        if index > 0 and not row.get("file_storage_path"):
             time.sleep(DELAY_BETWEEN_DESCARGAS_SEGUNDOS)
 
         document_id = row["id"]
@@ -319,7 +269,7 @@ def main():
                 continue
 
             local_path = temp_dir / file_name
-            download_pdf(file_url, local_path)
+            obtener_pdf(supabase, row, local_path, "RegAlert-DIGEMID-PDFLayoutExtractor/1.0")
             pages = extract_layout_from_pdf(local_path)
 
             logger.info("Documento %s | paginas procesadas: %s", document_key, len(pages))
@@ -341,6 +291,10 @@ def main():
 
             processed_count += 1
             logger.info("Documento procesado correctamente: %s", document_key)
+
+        except DescargasLimitadas as error:
+            logger.warning("%s. Quedan para la proxima corrida.", error)
+            break
 
         except Exception as error:
             error_count += 1

@@ -45,6 +45,14 @@ on:
         required: false
         default: ""
         type: string
+      reemplazar:
+        description: "Solo para storage: actualiza en Drive las normas de document_keys aunque ya tengan copia"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
       urls:
         description: "diagnostico: PDF directos separados por coma; gobpe: numeros como 016-2001-SA o pcm:033-2005-PCM"
         required: false
@@ -93,9 +101,11 @@ jobs:
           MODE: ${{ inputs.mode }}
           DOCUMENT_KEYS: ${{ inputs.document_keys }}
           EXCLUIR: ${{ inputs.excluir }}
+          REEMPLAZAR: ${{ inputs.reemplazar }}
         run: |
           set -euo pipefail
           CMD=(python scripts/copiar_normas_storage_a_drive.py --document-keys "$DOCUMENT_KEYS" --excluir "$EXCLUIR")
+          if [[ "$REEMPLAZAR" == "true" ]]; then CMD+=(--reemplazar); fi
           if [[ "$MODE" == "apply" ]]; then CMD+=(--apply); fi
           "${CMD[@]}"
 

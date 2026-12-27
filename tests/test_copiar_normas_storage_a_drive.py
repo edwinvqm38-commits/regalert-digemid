@@ -15,11 +15,11 @@ class CopiarNormaTest(unittest.TestCase):
         self.supabase = MagicMock()
         self.supabase.storage.from_.return_value.download.return_value = PDF
 
-    def _copiar(self, size):
+    def _copiar(self, size, **opciones):
         carpetas = [{"id": "carpeta-norma"}, {"id": "carpeta-original"}]
         with patch.object(copia, "drive_ensure_folder", side_effect=carpetas), \
              patch.object(copia, "drive_upsert_pdf", return_value={"id": "archivo", "size": size}) as subir:
-            copia.copiar_norma(self.supabase, MagicMock(), "raiz", NORMA)
+            copia.copiar_norma(self.supabase, MagicMock(), "raiz", NORMA, **opciones)
         return subir
 
     def test_registra_solo_los_datos_de_drive(self):
@@ -30,6 +30,10 @@ class CopiarNormaTest(unittest.TestCase):
             set(payload), {"drive_file_id", "drive_file_url", "drive_folder_id", "updated_at"}
         )
         self.assertEqual(payload["drive_folder_id"], "carpeta-norma")
+
+    def test_solo_actualiza_el_archivo_si_se_pide_reemplazar(self):
+        self.assertIs(self._copiar(str(len(PDF))).call_args.args[5], False)
+        self.assertIs(self._copiar(str(len(PDF)), reemplazar=True).call_args.args[5], True)
 
     def test_no_registra_una_copia_incompleta(self):
         with self.assertRaises(ValueError):
@@ -56,6 +60,17 @@ class NormasPorCopiarTest(unittest.TestCase):
         supabase.table.side_effect = lambda t: normas if t == copia.NORMAS_TABLE else assets
         self.assertEqual([n["id"] for n in copia.normas_por_copiar(supabase, 1)], ["a"])
         self.assertEqual([n["id"] for n in copia.normas_por_copiar(supabase, 9)], ["a", "c"])
+        normas.is_.assert_called_with("drive_file_id", "null")
+        normas.is_.reset_mock()
+        copia.normas_por_copiar(supabase, 9, ["RM-1-2020"], reemplazar=True)
+        normas.is_.assert_not_called()
+
+    def test_reemplazar_exige_indicar_las_normas(self):
+        with patch.object(sys, "argv", ["x", "--apply", "--reemplazar"]), \
+             patch.object(copia, "load_env"), patch.object(copia, "get_supabase") as cliente:
+            with self.assertRaises(SystemExit):
+                copia.main()
+        cliente.assert_not_called()
 
 
 if __name__ == "__main__":

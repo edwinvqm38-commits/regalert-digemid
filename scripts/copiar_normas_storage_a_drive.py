@@ -9,7 +9,8 @@ usa download_normativa_pdfs_to_drive.py. A diferencia de ese script:
   extract_normativa_text_simple.py rechazara reprocesar la norma.
 
 Se puede repetir: omite las normas que ya tienen drive_file_id y reutiliza por
-nombre las carpetas y archivos existentes.
+nombre las carpetas y archivos existentes. Con --reemplazar actualiza en Drive
+las normas indicadas cuyo PDF cambio en Storage; Drive conserva la version previa.
 """
 
 import argparse
@@ -36,14 +37,16 @@ STORAGE_BUCKET = "digemid-documentos"
 MAX_ERRORES_SEGUIDOS = 3
 
 
-def normas_por_copiar(supabase, limite: int, claves: list[str] | None = None) -> list[dict]:
+def normas_por_copiar(supabase, limite: int, claves: list[str] | None = None,
+                      reemplazar: bool = False) -> list[dict]:
     consulta = (
         supabase.table(NORMAS_TABLE)
         .select("id, document_key, file_storage_path")
         .not_.is_("file_storage_path", "null")
-        .is_("drive_file_id", "null")
         .order("document_key")
     )
+    if not reemplazar:
+        consulta = consulta.is_("drive_file_id", "null")
     if claves:
         consulta = consulta.in_("document_key", claves)
     filas = consulta.limit(1000).execute().data or []
@@ -59,7 +62,7 @@ def normas_por_copiar(supabase, limite: int, claves: list[str] | None = None) ->
     return [f for f in filas if f["id"] not in con_original][:limite]
 
 
-def copiar_norma(supabase, service, carpeta_normativa: str, norma: dict) -> str:
+def copiar_norma(supabase, service, carpeta_normativa: str, norma: dict, reemplazar: bool = False) -> str:
     contenido = supabase.storage.from_(STORAGE_BUCKET).download(norma["file_storage_path"])
     if not contenido.startswith(b"%PDF"):
         raise ValueError(f"{norma['file_storage_path']} no es un PDF")
@@ -69,7 +72,7 @@ def copiar_norma(supabase, service, carpeta_normativa: str, norma: dict) -> str:
     carpeta = drive_ensure_folder(service, carpeta_normativa, nombre, True, operaciones)
     original = drive_ensure_folder(service, carpeta["id"], "00_ORIGINAL", True, operaciones)
     archivo = drive_upsert_pdf(
-        service, original["id"], f"{nombre}__original.pdf", contenido, True, False, operaciones
+        service, original["id"], f"{nombre}__original.pdf", contenido, True, reemplazar, operaciones
     )
     # Drive informa el tamano guardado: si no coincide, no se registra la copia.
     if int(archivo.get("size") or 0) != len(contenido):
@@ -91,14 +94,18 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=400)
     parser.add_argument("--document-keys", default="", help="Solo estas normas, separadas por coma.")
     parser.add_argument("--excluir", default="", help="Normas que no se copian, separadas por coma.")
+    parser.add_argument("--reemplazar", action="store_true",
+                        help="Actualiza tambien las que ya estan en Drive. Exige --document-keys.")
     args = parser.parse_args()
 
     load_env()
     claves = [c.strip() for c in args.document_keys.split(",") if c.strip()]
+    if args.reemplazar and not claves:
+        parser.error("--reemplazar exige --document-keys")
     supabase = get_supabase()
     excluidas = {c.strip() for c in args.excluir.split(",") if c.strip()}
     normas = [
-        n for n in normas_por_copiar(supabase, args.limit, claves or None)
+        n for n in normas_por_copiar(supabase, args.limit, claves or None, args.reemplazar)
         if n["document_key"] not in excluidas
     ]
     logger.info("Normas por copiar a Drive: %s", len(normas))
@@ -116,7 +123,7 @@ def main() -> int:
     copiadas, errores, seguidos = 0, [], 0
     for norma in normas:
         try:
-            copiar_norma(supabase, service, carpeta_normativa, norma)
+            copiar_norma(supabase, service, carpeta_normativa, norma, args.reemplazar)
             copiadas, seguidos = copiadas + 1, 0
             logger.info("%s copiada (%s/%s)", norma["document_key"], copiadas, len(normas))
         except Exception as error:

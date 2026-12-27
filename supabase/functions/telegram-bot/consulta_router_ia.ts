@@ -1,3 +1,5 @@
+import { MODELO_DEEPSEEK } from "../_shared/deepseek.ts";
+
 /**
  * Router de IA para /consulta.
  *
@@ -140,7 +142,7 @@ export async function routeConsultaConIA(
           Authorization: `Bearer ${options.deepseekApiKey}`,
         },
         body: JSON.stringify({
-          model: "deepseek-chat",
+          ...MODELO_DEEPSEEK,
           temperature: 0,
           max_tokens: 160,
           response_format: { type: "json_object" },

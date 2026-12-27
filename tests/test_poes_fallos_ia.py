@@ -1,0 +1,159 @@
+"""Una revision de POES pagada nunca se entrega vacia o a medias porque fallo la IA."""
+import json
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from agents.poes_analisis import ProcedimientoPoes  # noqa: E402
+from agents.poes_revision_ia import IaSinServicio, revisar_poes  # noqa: E402
+from scripts import check_deepseek_balance as saldo  # noqa: E402
+from scripts import poes_analizar_pendientes as analizar  # noqa: E402
+from scripts import poes_integracion as integracion  # noqa: E402
+from scripts import poes_revisar_confirmados as revisar  # noqa: E402
+
+PROCS = [ProcedimientoPoes(numero=n, pagina_inicio=n, paginas_fisicas=1, paginas_declaradas=1) for n in (1, 2)]
+PAGINAS = ["RECEPCION DE PRODUCTOS\npaso", "LIMPIEZA DEL LOCAL\npaso"]
+NORMAS = [{"document_key": "RM-1", "titulo": "BPA", "extracto": "texto"}]
+VACIO = json.dumps({"hallazgos": []})
+
+
+def _revisar(llm):
+    return revisar_poes(PAGINAS, PROCS, lambda _t: NORMAS, llm)
+
+
+class RevisarPoesTests(unittest.TestCase):
+    def test_sin_saldo_detiene_la_revision(self):
+        llm = MagicMock(side_effect=IaSinServicio("sin saldo"))
+        with self.assertRaises(IaSinServicio):
+            _revisar(llm)
+        self.assertEqual(llm.call_count, 1)
+
+    def test_una_respuesta_ilegible_no_cuenta_como_sin_observaciones(self):
+        rep = _revisar(lambda _s, _u: "no es json")
+        self.assertEqual(rep.fallos_ia, 2)
+        self.assertEqual(len(rep.errores), 2)
+
+    def test_una_respuesta_ilegible_se_pide_otra_vez(self):
+        rep = _revisar(MagicMock(side_effect=["", VACIO, VACIO]))
+        self.assertEqual((rep.fallos_ia, rep.errores), (0, []))
+
+
+class LlamadaDeepseekTests(unittest.TestCase):
+    def _llamar(self, estado, cuerpo=None):
+        respuesta = MagicMock(status_code=estado)
+        respuesta.json.return_value = cuerpo
+        with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "k"}), \
+                patch.object(integracion.requests, "post", return_value=respuesta) as post:
+            return integracion.call_deepseek_poes("s", "u"), post
+
+    def test_sin_saldo_o_clave_invalida(self):
+        for estado in (401, 402, 403):
+            with self.assertRaises(IaSinServicio):
+                self._llamar(estado)
+
+    def test_respuesta_cortada_es_error(self):
+        with self.assertRaises(ValueError):
+            self._llamar(200, {"choices": [{"finish_reason": "length", "message": {"content": "{"}}]})
+
+    def test_pide_el_modelo_actual_sin_razonamiento(self):
+        texto, post = self._llamar(200, {"choices": [{"finish_reason": "stop", "message": {"content": VACIO}}]})
+        self.assertEqual(texto, VACIO)
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "deepseek-flash")
+        self.assertEqual(post.call_args.kwargs["json"]["thinking"], {"type": "disabled"})
+
+
+class ProcesarConfirmadoTests(unittest.TestCase):
+    def setUp(self):
+        self.supabase = MagicMock()
+        self.fila = {
+            "id": "p1", "chat_id": "7", "file_name": "m.pdf", "paginas_texto": PAGINAS, "error_mensaje": None,
+            "procedimientos_meta": [{"numero": 1, "pagina_inicio": 1, "paginas_fisicas": 1}],
+        }
+        for nombre in ("avisar_admin", "enviar_mensaje_telegram_chat", "_entregar_informe", "buscar_normas_reales"):
+            parche = patch.object(revisar, nombre)
+            setattr(self, nombre.strip("_"), parche.start())
+            self.addCleanup(parche.stop)
+        self.buscar_normas_reales.return_value = NORMAS
+        parche = patch.object(revisar, "cargar_requisitos_validados", return_value=[])
+        parche.start()
+        self.addCleanup(parche.stop)
+
+    def _procesar(self, **llm):
+        with patch.object(revisar, "call_deepseek_poes", **llm):
+            seguir = revisar.procesar_confirmado(self.supabase, self.fila)
+        llamadas = self.supabase.table.return_value.update.call_args_list
+        return seguir, llamadas[-1].args[0] if llamadas else None
+
+    def test_revision_completa_se_entrega(self):
+        seguir, cambios = self._procesar(return_value=VACIO)
+        self.assertTrue(seguir)
+        self.assertEqual((cambios["estado"], cambios["error_mensaje"]), ("revisado", None))
+        self.entregar_informe.assert_called_once()
+
+    def test_sin_saldo_queda_en_cola_y_avisa_una_vez(self):
+        seguir, cambios = self._procesar(side_effect=IaSinServicio("DeepSeek no tiene saldo"))
+        self.assertFalse(seguir)
+        self.assertNotIn("estado", cambios)
+        self.fila["error_mensaje"] = cambios["error_mensaje"]
+        self._procesar(side_effect=IaSinServicio("DeepSeek no tiene saldo"))
+        self.avisar_admin.assert_called_once()
+        self.enviar_mensaje_telegram_chat.assert_called_once()
+        self.entregar_informe.assert_not_called()
+
+    def test_un_fallo_parcial_se_reintenta_sin_entregar(self):
+        _, cambios = self._procesar(side_effect=TimeoutError())
+        self.assertNotIn("estado", cambios)
+        self.assertEqual(revisar.intentos_previos(cambios["error_mensaje"]), 1)
+        self.entregar_informe.assert_not_called()
+
+    def test_tras_el_ultimo_intento_pasa_a_error_y_avisa(self):
+        self.fila["error_mensaje"] = f"REINTENTO {revisar.MAX_INTENTOS - 1}: x"
+        _, cambios = self._procesar(side_effect=TimeoutError())
+        self.assertEqual(cambios["estado"], "error")
+        self.avisar_admin.assert_called_once()
+
+    def test_sin_procedimientos_no_se_entrega_un_informe_vacio(self):
+        self.fila["procedimientos_meta"] = []
+        _, cambios = self._procesar(return_value=VACIO)
+        self.assertEqual(cambios["estado"], "error")
+        self.entregar_informe.assert_not_called()
+
+    def test_la_espera_empieza_tras_varios_intentos(self):
+        ahora = datetime.now(timezone.utc)
+        hace_poco = (ahora - timedelta(minutes=15)).isoformat()
+        self.assertTrue(revisar.toca_revisar({"error_mensaje": "REINTENTO 2: x", "updated_at": hace_poco}, ahora))
+        self.assertFalse(revisar.toca_revisar({"error_mensaje": "REINTENTO 3: x", "updated_at": hace_poco}, ahora))
+        hace_horas = (ahora - timedelta(hours=7)).isoformat()
+        self.assertTrue(revisar.toca_revisar({"error_mensaje": "REINTENTO 3: x", "updated_at": hace_horas}, ahora))
+
+
+class AnalizarPendienteTests(unittest.TestCase):
+    def test_sin_procedimientos_no_se_ofrece_pagar(self):
+        supabase = MagicMock()
+        with patch.object(analizar, "descargar_poes_pdf", return_value="/no/existe.pdf"), \
+                patch.object(analizar, "extract_pdf", return_value=[MagicMock(text="")]), \
+                patch.object(analizar, "enviar_mensaje_telegram_chat") as enviar:
+            analizar.procesar_pendiente(supabase, {"id": "p", "chat_id": "7", "storage_path": "x"}, {})
+        guardado = [c.args[0] for c in supabase.table.return_value.update.call_args_list if "estado" in c.args[0]]
+        self.assertEqual(guardado[-1]["estado"], "error")
+        self.assertIn("Sin procedimientos", guardado[-1]["error_mensaje"])
+        self.assertIsNone(enviar.call_args.args[2])
+        self.assertIn("ni se te cobrará", enviar.call_args.args[1])
+
+
+class ProbarModeloTests(unittest.TestCase):
+    def test_distingue_modelo_retirado_de_modelo_sano(self):
+        mala = MagicMock(status_code=400, text="Model Not Exist")
+        buena = MagicMock(status_code=200)
+        buena.json.return_value = {"model": "deepseek-flash", "choices": [{"message": {"content": "ok"}}]}
+        with patch.object(saldo.requests, "post", side_effect=[mala, buena]):
+            self.assertIn("Model Not Exist", saldo.probar_modelo("k"))
+            self.assertIsNone(saldo.probar_modelo("k"))
+
+
+if __name__ == "__main__":
+    unittest.main()

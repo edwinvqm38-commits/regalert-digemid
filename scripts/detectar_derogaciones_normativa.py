@@ -34,6 +34,7 @@ from dotenv import load_dotenv
 from supabase import create_client
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from deepseek_modelo import PARAMETROS_MODELO  # noqa: E402
 from identidad_normativa import (  # noqa: E402
     AMBIGUA,
     clave_dedupe,
@@ -50,7 +51,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-DEEPSEEK_MODEL = "deepseek-chat"
 MAX_CHARS_TEXTO = 15000
 
 # Version del analizador. Si se cambia el prompt, la segmentacion o las reglas
@@ -508,7 +508,7 @@ def _una_llamada_deepseek(api_key: str, texto: str) -> tuple[str, dict]:
             "https://api.deepseek.com/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
             json={
-                "model": DEEPSEEK_MODEL,
+                **PARAMETROS_MODELO,
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": texto},

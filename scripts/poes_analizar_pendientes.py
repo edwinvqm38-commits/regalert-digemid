@@ -61,6 +61,16 @@ def _mensaje_resultado(reporte_texto: str, cotizacion) -> str:
     )
 
 
+def _mensaje_sin_procedimientos(reporte_texto: str) -> str:
+    """Sin procedimientos la revision saldria vacia: no se ofrece ni se cobra."""
+    return (
+        "<b>Análisis de tu POES</b>\n\n"
+        f"{escapar_html(reporte_texto)}\n\n"
+        "No reconocí ningún procedimiento en el documento, así que no puedo ofrecerte la revisión con IA ni se te "
+        "cobrará nada. Comprueba que el PDF sea el manual completo y legible, y vuelve a subirlo con <code>/poes</code>."
+    )
+
+
 def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
     poes_id = fila["id"]
     chat_id = fila["chat_id"]
@@ -96,8 +106,10 @@ def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
         reporte_mecanico = asdict(reporte)
         reporte_mecanico["lectura_pct"] = reporte.lectura_pct
 
+        revisable = bool(reporte.procedimientos)
         supabase.table(TABLE).update({
-            "estado": "cotizado",
+            "estado": "cotizado" if revisable else "error",
+            "error_mensaje": None if revisable else "Sin procedimientos reconocibles: no se ofrece la revision con IA",
             "total_paginas": len(paginas_texto),
             "procedimiento_titulos": titulos,
             "paginas_texto": paginas_texto,
@@ -110,8 +122,8 @@ def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
 
         if not enviar_mensaje_telegram_chat(
             chat_id,
-            _mensaje_resultado(reporte_texto, cotizacion),
-            _teclado_confirmacion(poes_id),
+            _mensaje_resultado(reporte_texto, cotizacion) if revisable else _mensaje_sin_procedimientos(reporte_texto),
+            _teclado_confirmacion(poes_id) if revisable else None,
         ):
             logger.warning("POES %s: analizado pero NO se pudo avisar al chat %s", poes_id, chat_id)
         logger.info("POES %s (%s) analizado y cotizado: S/ %.2f", poes_id, chat_id, cotizacion.precio_pen)

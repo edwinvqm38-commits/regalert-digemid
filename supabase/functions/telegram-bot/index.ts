@@ -2,6 +2,7 @@ import { frasePorRuta, routeConsultaConIA } from "./consulta_router_ia.ts";
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
 import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
+import { MODELO_DEEPSEEK } from "../_shared/deepseek.ts";
 import { textoConfianza } from "../_shared/confianza.ts";
 import { advertenciaVigencia, debeCambiarEstado, etiquetaVigencia } from "../_shared/vigencia.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
@@ -85,7 +86,9 @@ const SOPORTE_CONTACTO = Deno.env.get("SOPORTE_CONTACTO") ?? "";
 const PRUEBA_IA_DIAS = 5;
 const PRUEBA_IA_CONSULTAS_DIA = 2;
 
-const LIMITE_DIARIO_GLOBAL = 300;
+// Tope diario que comparten la prueba y el plan gratis. Los planes pagados no
+// lo gastan ni dependen de el: solo rige el cupo de cada plan.
+const LIMITE_DIARIO_COMPARTIDO = 300;
 
 // Dias que da cada pago mensual.
 const DIAS_PLAN = 30;
@@ -4930,7 +4933,7 @@ async function callDeepseek(userContent: string): Promise<string> {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: "deepseek-chat",
+      ...MODELO_DEEPSEEK,
       messages: [
         { role: "system", content: CONSULTA_SYSTEM_PROMPT },
         { role: "user", content: userContent },
@@ -5095,16 +5098,20 @@ function getLimaStartOfDayIso(): string {
   return `${isoDate}T05:00:00.000Z`;
 }
 
+/** Consultas respondidas con IA hoy. Con chatId, las de esa persona; sin el,
+ * las de todos los que no pagan. No cuentan los rechazos por limite, los
+ * errores ni las preguntas resueltas sin IA. */
 async function contarConsultasHoy(chatId?: string): Promise<number> {
   let query = supabase
     .from("digemid_bot_consultas")
     .select("id", { count: "exact", head: true })
     .eq("command", "/consulta")
+    .eq("status", "ok")
     .gte("created_at", getLimaStartOfDayIso());
 
-  if (chatId) {
-    query = query.eq("telegram_chat_id", chatId);
-  }
+  query = chatId
+    ? query.eq("telegram_chat_id", chatId)
+    : query.or("raw->>nivel.is.null,raw->>nivel.in.(gratis,prueba)");
 
   const { count, error } = await query;
 
@@ -5680,7 +5687,7 @@ async function reformularConsultaParaBusqueda(question: string): Promise<string>
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: "deepseek-chat",
+          ...MODELO_DEEPSEEK,
           messages: [
             { role: "system", content: PROMPT_REFORMULACION_CONSULTA },
             { role: "user", content: question },
@@ -8058,12 +8065,12 @@ async function handleCommand(
         (estadoAccesoConsulta.legado ? "gratis" : "prueba");
       const limiteUsuario = limiteDiarioUsuario(chatId, estadoAccesoConsulta);
 
-      const [consultasHoyUsuario, consultasHoyGlobal] = await Promise.all([
+      const [consultasHoyUsuario, consultasHoyCompartidas] = await Promise.all([
         limiteUsuario === null ? Promise.resolve(0) : contarConsultasHoy(chatId),
-        contarConsultasHoy(),
+        estadoAccesoConsulta.nivelPagado ? Promise.resolve(0) : contarConsultasHoy(),
       ]);
 
-      if (consultasHoyGlobal >= LIMITE_DIARIO_GLOBAL) {
+      if (consultasHoyCompartidas >= LIMITE_DIARIO_COMPARTIDO) {
         await logConsulta({
           chatId,
           userId,
@@ -8074,7 +8081,8 @@ async function handleCommand(
 
         return await sendMessage(
           chatId,
-          "⚠️ Se alcanzó el límite diario de consultas del sistema. Intenta de nuevo mañana.",
+          `⚠️ Por hoy se agotaron las consultas gratuitas de RegAlert. Vuelven mañana, y con un plan puedes seguir ahora:\n\n${PLANES_TEXTO_CORTO}`,
+          planesKeyboard(),
         );
       }
 
@@ -8103,7 +8111,7 @@ async function handleCommand(
         queryText: question,
         resultCount: sources.length,
         status: "ok",
-        raw: { answerText: answer },
+        raw: { answerText: answer, nivel },
       });
 
       const filasBotones: Array<Array<{ text: string; url?: string; callback_data?: string }>> = sources

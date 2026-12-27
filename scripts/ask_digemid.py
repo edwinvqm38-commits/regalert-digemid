@@ -7,6 +7,8 @@ import requests
 from dotenv import load_dotenv
 from supabase import create_client
 
+from deepseek_modelo import DEEPSEEK_MODEL, PARAMETROS_MODELO
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -15,7 +17,6 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
-DEEPSEEK_MODEL = "deepseek-chat"
 GEMINI_MODEL = "gemini-flash-latest"
 MAX_CHUNKS = 4
 
@@ -82,7 +83,7 @@ def call_deepseek(api_key: str, user_content: str) -> str:
         "https://api.deepseek.com/chat/completions",
         headers={"Authorization": f"Bearer {api_key}"},
         json={
-            "model": DEEPSEEK_MODEL,
+            **PARAMETROS_MODELO,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_content},

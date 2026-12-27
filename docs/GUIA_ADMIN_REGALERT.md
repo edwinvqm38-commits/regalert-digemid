@@ -44,9 +44,8 @@ usuarios. Solo se le vuelve a mostrar esa pantalla mientras no haya elegido
 nada; una vez que empieza su prueba o paga un plan, `/start` va directo al
 menú principal.
 
-Al terminar la prueba sin suscribirse, el bot **pausa las alertas
-automáticas y las consultas con IA** hasta que el usuario elija un plan
-(ver más abajo).
+Al terminar la prueba sin suscribirse, el bot **pausa las consultas con IA**
+hasta que el usuario elija un plan. Las alertas siguen llegando gratis.
 
 ---
 
@@ -65,6 +64,18 @@ automáticas y las consultas con IA** hasta que el usuario elija un plan
    que la base de datos no puede verificar por sí sola.
 4. Al confirmar, se activa la suscripción automáticamente (sin escribir
    `/activar` a mano).
+
+Si la activación falla, el pago vuelve a quedar pendiente y puedes tocar
+"✅ Confirmar pago" otra vez. Renovar el mismo plan antes de que venza suma los
+30 días a los que quedaban.
+
+La **revisión de un POES con IA** usa el mismo flujo como pago único: el cliente
+acepta el precio, paga y reporta con `/pague`; la revisión empieza cuando
+confirmas el pago. Los administradores no pagan.
+
+El secret opcional `SOPORTE_CONTACTO` (usuario de Telegram, WhatsApp o correo)
+es el contacto que ve un cliente cuando su pago es rechazado o el código ya
+estaba registrado.
 
 Si los secrets `YAPE_NUMERO`/`YAPE_TITULAR` no están configurados, el bot
 cae al flujo anterior: te avisa y activas tú mismo con `/activar`.
@@ -188,7 +199,7 @@ configuran directo en Supabase/GitHub.
 | `digemid-monitor.yml` | Revisa DIGEMID y registra alertas nuevas, las manda al grupo y por DM a suscriptores/pruebas activas. | 3 veces al día, días hábiles |
 | `digemid-normativa-text-simple.yml` | Extrae texto de normas con alta fidelidad (OCR incluido) y respalda el PDF. | Diario |
 | `digemid-finalizar-pruebas.yml` | Cierra pruebas de IA vencidas por tiempo (5 días) y avisa los planes. | Diario |
-| `digemid-recordatorio-planes.yml` | Recuerda planes a invitados y a pruebas gratuitas finalizadas que no se han suscrito (cada 2 días, máx. 5 veces cada uno). | Diario |
+| `digemid-recordatorio-planes.yml` | Recuerda planes a invitados y a pruebas gratuitas finalizadas que no se han suscrito (cada 2 días, máx. 5 veces cada uno). También avisa a clientes con plan pagado 3 días antes de vencer, el mismo día y al día siguiente. | Diario |
 | `deploy-supabase-functions.yml` | Despliega el bot (Edge Function) a Supabase. | Manual, después de cada cambio en `supabase/functions/` |
 | `set-telegram-webhook.yml` | Registra el webhook de Telegram apuntando al Edge Function. | Manual, una vez por bot/token |
 | `set-telegram-bot-profile.yml` | Configura descripción y menú de comandos nativo del bot. | Manual, una vez por bot |

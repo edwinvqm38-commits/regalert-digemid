@@ -44,7 +44,7 @@ TABLE = "digemid_poes"
 
 def _teclado_confirmacion(poes_id: str) -> list[list[dict]]:
     return [[
-        {"text": "✅ Confirmar revisión con IA", "callback_data": f"poes:confirmar:{poes_id}"},
+        {"text": "✅ Pagar y revisar con IA", "callback_data": f"poes:confirmar:{poes_id}"},
         {"text": "❌ Cancelar", "callback_data": f"poes:cancelar:{poes_id}"},
     ]]
 
@@ -55,8 +55,8 @@ def _mensaje_resultado(reporte_texto: str, cotizacion) -> str:
         f"{escapar_html(reporte_texto)}\n\n"
         "<b>Revisión con IA (opcional)</b>\n"
         f"Contrasta cada procedimiento contra las normas vigentes de la base. "
-        f"Costo estimado: <b>S/ {cotizacion.precio_pen:.2f}</b> "
-        f"({cotizacion.procedimientos} procedimiento(s), {cotizacion.paginas} página(s)).\n\n"
+        f"Precio: <b>S/ {cotizacion.precio_pen:.2f}</b> "
+        f"({cotizacion.procedimientos} procedimiento(s), {cotizacion.paginas} página(s)), pago único por Yape. La revisión empieza al verificar el pago.\n\n"
         "¿Deseas continuar?"
     )
 

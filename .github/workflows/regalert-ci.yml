@@ -45,6 +45,7 @@ jobs:
           deno test supabase/functions/telegram-bot/consulta_safety.test.ts
           deno test supabase/functions/telegram-bot/revision_safety.test.ts
           deno test supabase/functions/telegram-bot/poes_avance.test.ts
+          deno test supabase/functions/telegram-bot/suscripcion.test.ts
           deno test supabase/functions/telegram-bot/consulta_runtime_safety.test.ts
           deno test supabase/functions/_shared/confianza_test.ts
           deno test supabase/functions/telegram-bot/requisitos_chatgpt.test.ts

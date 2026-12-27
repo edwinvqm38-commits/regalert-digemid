@@ -51,7 +51,9 @@ import { parseSupabaseStorageObjectUrl } from "./revision_pdf_source.ts";
 import { createTelegramWebhookHandler } from "./webhook_handler.ts";
 import {
   calcularFechaFinPago,
+  conceptoPoes,
   normalizarCodigoOperacion,
+  poesIdDeConcepto,
   suscripcionVigente,
 } from "./suscripcion.ts";
 
@@ -2752,6 +2754,10 @@ async function resolverConfirmacionPoes(
   poesId: string,
   accion: "confirmar" | "cancelar",
 ): Promise<Response> {
+  if (accion === "confirmar" && !isAdmin(chatId)) {
+    return await solicitarPagoPoes(chatId, poesId);
+  }
+
   const nuevoEstado = accion === "confirmar" ? "confirmado_ia" : "cancelado";
   const { data: filas, error } = await supabase
     .from("digemid_poes")
@@ -6205,9 +6211,105 @@ async function solicitarPlan(
     chatId,
     `💳 Para activar el plan <b>${escapeHtml(nivelSolicitado)}</b> (S/${precio}/mes):\n\n` +
       `1️⃣ Yapea <b>S/${precio}</b> a este número: <b>${escapeHtml(YAPE_NUMERO)}</b>${YAPE_TITULAR ? ` (${escapeHtml(YAPE_TITULAR)})` : ""}\n` +
-      `2️⃣ Cuando termines, escribe aquí:\n<code>/pague codigo_de_operacion</code>\n\n` +
-      `El código de operación te lo muestra Yape al confirmar el pago. En cuanto lo verifiquemos, activamos tu plan.`,
+      `2️⃣ Escribe aquí <code>/pague</code> seguido del número de operación. Ejemplo: <code>/pague 000123456</code>\n\n` +
+      `El número de operación te lo muestra Yape al confirmar el pago. En cuanto lo verifiquemos, activamos tu plan.`,
   );
+}
+
+/** El cliente acepto el precio de la revision con IA: se le pide el Yape. La
+ * revision NO empieza aqui, sino cuando un administrador confirma el pago
+ * (ver confirmarPagoPoes). */
+async function solicitarPagoPoes(chatId: string, poesId: string): Promise<Response> {
+  const { data: poes, error } = await supabase
+    .from("digemid_poes")
+    .select("cotizacion")
+    .eq("id", poesId)
+    .eq("chat_id", chatId)
+    .eq("estado", "cotizado")
+    .maybeSingle();
+
+  const precio = Number(poes?.cotizacion?.precio_pen);
+
+  if (error || !(precio > 0)) {
+    return await sendMessage(
+      chatId,
+      "⚠️ No pude procesar esa acción (puede que ya se haya resuelto antes). Escribe /poes para subir uno nuevo.",
+    );
+  }
+
+  const { error: pendienteError } = await supabase
+    .from("digemid_bot_usuarios")
+    .update({ pago_pendiente_nivel: conceptoPoes(poesId) })
+    .eq("telegram_chat_id", chatId);
+
+  if (pendienteError) {
+    return await sendMessage(chatId, "⚠️ No pude preparar el pago. Intenta de nuevo en unos minutos.");
+  }
+
+  if (!YAPE_NUMERO) {
+    await avisarAdmins(
+      `⚠️ Falta configurar YAPE_NUMERO. <code>${escapeHtml(chatId)}</code> quiere pagar S/${precio.toFixed(2)} por la revisión de un POES.`,
+    );
+    return await sendMessage(chatId, "✅ Solicitud registrada. En breve te contactamos para coordinar el pago.");
+  }
+
+  return await sendMessage(
+    chatId,
+    `💳 <b>Revisión de tu POES con IA — S/${precio.toFixed(2)}</b>\n\n` +
+      `1️⃣ Yapea <b>S/${precio.toFixed(2)}</b> a este número: <b>${escapeHtml(YAPE_NUMERO)}</b>${YAPE_TITULAR ? ` (${escapeHtml(YAPE_TITULAR)})` : ""}\n` +
+      "2️⃣ Escribe aquí <code>/pague</code> seguido del número de operación. Ejemplo: <code>/pague 000123456</code>\n\n" +
+      "La revisión empieza cuando verifiquemos el pago.",
+  );
+}
+
+/** Que se esta pagando y cuanto: un plan mensual o la revision de un POES.
+ * null si no hay nada pendiente o ese POES ya no se puede pagar. */
+async function detallePagoPendiente(
+  chatId: string,
+  concepto: string | null | undefined,
+): Promise<{ monto: number; descripcion: string } | null> {
+  if (!concepto) return null;
+
+  const poesId = poesIdDeConcepto(concepto);
+  if (!poesId) {
+    const precio = NIVEL_PRECIOS[concepto];
+    return precio ? { monto: precio, descripcion: `Plan: <b>${escapeHtml(concepto)}</b> (S/${precio}/mes)` } : null;
+  }
+
+  const { data: poes } = await supabase
+    .from("digemid_poes")
+    .select("file_name, cotizacion")
+    .eq("id", poesId)
+    .eq("chat_id", chatId)
+    .eq("estado", "cotizado")
+    .maybeSingle();
+
+  const precio = Number(poes?.cotizacion?.precio_pen);
+  if (!poes || !(precio > 0)) return null;
+  return {
+    monto: precio,
+    descripcion: `Revisión de POES: <b>${escapeHtml(poes.file_name)}</b> (S/${precio.toFixed(2)}, pago único)`,
+  };
+}
+
+/** Pago de un POES verificado: recien aqui se encola la revision con IA. Acepta
+ * tambien "cancelado" porque el cliente pudo tocar Cancelar despues de pagar. */
+async function confirmarPagoPoes(chatId: string, poesId: string): Promise<{ message: string } | null> {
+  const { data: filas, error } = await supabase
+    .from("digemid_poes")
+    .update({ estado: "confirmado_ia", updated_at: new Date().toISOString() })
+    .eq("id", poesId)
+    .eq("chat_id", chatId)
+    .in("estado", ["cotizado", "cancelado"])
+    .select("id");
+
+  if (error) return error;
+  if (!filas?.length) {
+    return { message: "ese POES ya fue pagado o no existe. Si es un pago doble, recházalo y devuelve el dinero." };
+  }
+
+  await dispararWorkflowPoes("digemid-poes-revisar-confirmados.yml");
+  return null;
 }
 
 async function reportarPagoYape(
@@ -6222,15 +6324,16 @@ async function reportarPagoYape(
     .maybeSingle();
 
   const nivel = usuario?.pago_pendiente_nivel;
+  const detalle = await detallePagoPendiente(chatId, nivel);
 
-  if (!nivel || !(nivel in NIVEL_PRECIOS)) {
+  if (!detalle) {
     return await sendMessage(
       chatId,
-      "Primero elige un plan con <code>/suscribirme basico</code> (o consultoria/empresarial) y luego reporta tu pago.",
+      "Primero elige un plan con <code>/suscribirme basico</code> (o consultoria/empresarial), o sube tu POES con /poes y acepta el precio. Luego reporta tu pago.",
     );
   }
 
-  const monto = NIVEL_PRECIOS[nivel];
+  const { monto, descripcion } = detalle;
   const nombreMostrado = usuario?.nombre || "Usuario";
 
   const { data: pago, error } = await supabase
@@ -6262,7 +6365,7 @@ async function reportarPagoYape(
   }
 
   await avisarAdmins(
-    `💰 <b>Nuevo pago Yape reportado</b>\n\nNombre: ${escapeHtml(nombreMostrado)}\nTeléfono: ${escapeHtml(usuario?.telefono ?? "sin dato")}\nchat_id: <code>${escapeHtml(chatId)}</code>\nPlan: <b>${escapeHtml(nivel)}</b> (S/${monto}/mes)\nCódigo de operación: <code>${escapeHtml(codigoOperacion)}</code>\n\nVerifica en tu Yape que el código y el monto coincidan antes de confirmar.`,
+    `💰 <b>Nuevo pago Yape reportado</b>\n\nNombre: ${escapeHtml(nombreMostrado)}\nTeléfono: ${escapeHtml(usuario?.telefono ?? "sin dato")}\nchat_id: <code>${escapeHtml(chatId)}</code>\n${descripcion}\nCódigo de operación: <code>${escapeHtml(codigoOperacion)}</code>\n\nVerifica en tu Yape que el código y el monto coincidan antes de confirmar.`,
     {
       inline_keyboard: [
         [
@@ -6275,7 +6378,9 @@ async function reportarPagoYape(
 
   await sendMessage(
     chatId,
-    "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, activamos tu plan (normalmente en minutos).",
+    poesIdDeConcepto(nivel)
+      ? "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, empieza la revisión de tu POES."
+      : "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, activamos tu plan (normalmente en minutos).",
   );
 }
 
@@ -8407,7 +8512,10 @@ async function handleCallback(update: TelegramUpdate) {
       return await sendMessage(chatId, `❌ Pago rechazado.${nota}`);
     }
 
-    const { fechaFin, error } = await activarPlanPagado(pago.chat_id, pago.nivel);
+    const poesId = poesIdDeConcepto(pago.nivel);
+    const { fechaFin, error } = poesId
+      ? { fechaFin: "", error: await confirmarPagoPoes(pago.chat_id, poesId) }
+      : await activarPlanPagado(pago.chat_id, pago.nivel);
 
     if (error) {
       // Se devuelve a "pendiente" para que el mismo boton sirva para reintentar.
@@ -8418,8 +8526,10 @@ async function handleCallback(update: TelegramUpdate) {
 
       return await sendMessage(
         chatId,
-        `⚠️ No se activó el plan: ${escapeHtml(error.message)}\n\n` +
-          (revertirError
+        `⚠️ No se activó el pago: ${escapeHtml(error.message)}\n\n` +
+          (revertirError && poesId
+            ? "Tampoco pude devolverlo a pendiente: revísalo en la tabla de pagos."
+            : revertirError
             ? `Actívalo a mano con <code>/activar ${escapeHtml(pago.chat_id)} ${escapeHtml(pago.nivel)} ${DIAS_PLAN} yape</code>.`
             : "El pago sigue pendiente: toca <b>Confirmar pago</b> otra vez."),
       );
@@ -8430,6 +8540,11 @@ async function handleCallback(update: TelegramUpdate) {
       .update({ pago_pendiente_nivel: null })
       .eq("telegram_chat_id", pago.chat_id)
       .eq("pago_pendiente_nivel", pago.nivel);
+
+    if (poesId) {
+      const nota = await avisarCliente("✅ Pago verificado. Estoy preparando la revisión de tu POES; te la mando en cuanto esté lista.");
+      return await sendMessage(chatId, `✅ Pago confirmado. La revisión del POES de <code>${escapeHtml(pago.chat_id)}</code> está en cola.${nota}`);
+    }
 
     const nota = await avisarCliente(
       `✅ ¡Tu plan <b>${escapeHtml(pago.nivel)}</b> está activo hasta <b>${escapeHtml(fechaFin)}</b>! Gracias por tu pago.`,

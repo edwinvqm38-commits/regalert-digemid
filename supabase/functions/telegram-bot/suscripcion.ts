@@ -37,3 +37,15 @@ export function normalizarCodigoOperacion(texto: string): string | null {
   const codigo = texto.replace(/[\s\-.#<>]/g, "");
   return /^\d{6,20}$/.test(codigo) ? codigo : null;
 }
+
+// digemid_pagos_yape.nivel guarda que se pago: el nombre de un plan, o
+// "poes:<id>" para la revision de un documento.
+const PREFIJO_POES = "poes:";
+
+export function conceptoPoes(poesId: string): string {
+  return `${PREFIJO_POES}${poesId}`;
+}
+
+export function poesIdDeConcepto(concepto: string): string | null {
+  return concepto.startsWith(PREFIJO_POES) ? concepto.slice(PREFIJO_POES.length) : null;
+}

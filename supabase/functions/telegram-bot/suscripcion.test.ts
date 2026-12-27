@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   calcularFechaFinPago,
+  conceptoPoes,
   normalizarCodigoOperacion,
+  poesIdDeConcepto,
   suscripcionVigente,
 } from "./suscripcion.ts";
 
@@ -44,4 +46,9 @@ test("codigo de operacion: rechaza lo que no es un codigo", () => {
   for (const malo of ["codigo_de_operacion", "", "12345", "ya pague", "1".repeat(21)]) {
     assert.equal(normalizarCodigoOperacion(malo), null, malo);
   }
+});
+
+test("concepto de pago: distingue un POES de un plan", () => {
+  assert.equal(poesIdDeConcepto(conceptoPoes("abc-1")), "abc-1");
+  assert.equal(poesIdDeConcepto("basico"), null);
 });

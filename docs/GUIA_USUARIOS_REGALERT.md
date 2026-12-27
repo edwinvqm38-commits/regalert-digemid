@@ -62,6 +62,17 @@ mostrar esta pantalla — va directo al menú principal.
    te muestra Yape al confirmar el pago.
 4. En cuanto se verifique, tu plan se activa (normalmente en minutos).
 
+El plan dura 30 días y no se cobra solo. El bot te avisa 3 días antes, el día
+del vencimiento y al día siguiente. Si renuevas el mismo plan antes de que
+venza, los 30 días se suman a los que te quedan; si cambias de plan, cuentan
+desde el día en que se confirma el pago.
+
+### Revisión de un POES con IA (pago único)
+
+Envía `/poes` y sube tu PDF. El análisis automático es gratis. Si quieres la
+revisión con IA, acepta el precio, paga por Yape y reporta el número de
+operación con `/pague`. La revisión empieza cuando se verifica el pago.
+
 Planes y precios:
 
 | Plan | Precio | Consultas IA/día |

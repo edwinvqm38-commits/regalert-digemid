@@ -4,6 +4,7 @@ Telegram CON ANTICIPACIÓN — no cuando el saldo ya llegó a cero y los
 usuarios se quedaron sin poder hacer consultas de IA.
 """
 
+import html
 import logging
 import os
 import sys
@@ -17,6 +18,8 @@ from supabase import create_client
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.append(str(PROJECT_ROOT))
+
+from scripts.deepseek_modelo import DEEPSEEK_MODEL, PARAMETROS_MODELO  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,6 +56,29 @@ def consultar_saldo_deepseek(api_key: str) -> dict:
     )
     response.raise_for_status()
     return response.json()
+
+
+def probar_modelo(api_key: str) -> str | None:
+    """Pide una respuesta minima al modelo que usa el bot. Devuelve el motivo si falla:
+    con saldo pero sin modelo (retirado o renombrado) los usuarios tampoco tienen respuesta."""
+    try:
+        response = requests.post(
+            "https://api.deepseek.com/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                **PARAMETROS_MODELO,
+                "messages": [{"role": "user", "content": "Responde solo: ok"}],
+                "max_tokens": 10,
+            },
+            timeout=60,
+        )
+        if response.status_code >= 400:
+            return f"HTTP {response.status_code}: {response.text[:200]}"
+        cuerpo = response.json()
+        logger.info("Modelo %s responde como %s", DEEPSEEK_MODEL, cuerpo.get("model"))
+        return None if cuerpo["choices"][0]["message"]["content"] else "respuesta vacia"
+    except (requests.RequestException, ValueError, KeyError, IndexError) as error:
+        return f"{type(error).__name__}: {error}"[:200]
 
 
 def extraer_balance_usd(data: dict) -> float | None:
@@ -187,6 +213,14 @@ def main() -> None:
             "No se pudo guardar el snapshot (¿falta correr la migración "
             "2026_07_23_create_deepseek_balance_historial.sql en Supabase?). "
             "Se continúa con el saldo ya obtenido."
+        )
+
+    fallo_modelo = probar_modelo(api_key) if is_available else None
+    if fallo_modelo:
+        logger.error("El modelo %s no responde: %s", DEEPSEEK_MODEL, fallo_modelo)
+        enviar_alerta_telegram(
+            f"🚨 <b>El modelo de DeepSeek no responde</b>\n\n<code>{html.escape(DEEPSEEK_MODEL)}</code>: "
+            f"{html.escape(fallo_modelo)}\n\nLas consultas usan el respaldo y las revisiones de POES quedan en espera."
         )
 
     if balance_usd is None:

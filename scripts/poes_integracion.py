@@ -26,14 +26,17 @@ from storage3.types import CreateOrUpdateBucketOptions
 from supabase import create_client
 
 from agents.poes_costo import Tarifa
+from agents.poes_revision_ia import IaSinServicio
+from scripts.deepseek_modelo import PARAMETROS_MODELO
 
 logger = logging.getLogger(__name__)
 
 BUCKET_NAME = "poes-usuarios"
-DEEPSEEK_MODEL = "deepseek-chat"
 _CODIGOS_REINTENTABLES = {429, 500, 502, 503, 504}
+# Fallos de la cuenta: ninguna llamada va a funcionar hasta que alguien la arregle.
+_CODIGOS_SIN_SERVICIO = {401: "la clave de DeepSeek no es valida", 402: "DeepSeek no tiene saldo", 403: "DeepSeek nego el acceso"}
 
-# Tarifa de referencia para deepseek-chat (alias legado de deepseek-flash).
+# Tarifa de referencia para deepseek-flash.
 # Verificado el 2026-12-16 contra https://api-docs.deepseek.com/quick_start/pricing:
 # tarifa PICO de deepseek-flash, US$0.30 entrada (sin cache) / US$1.20 salida por
 # millon de tokens (fuera de pico es la mitad). Se usa la tarifa pico para no
@@ -260,19 +263,23 @@ def call_deepseek_poes(system: str, user: str) -> str:
         "https://api.deepseek.com/chat/completions",
         headers={"Authorization": f"Bearer {api_key}"},
         json={
-            "model": DEEPSEEK_MODEL,
+            **PARAMETROS_MODELO,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "max_tokens": 2048,
+            "max_tokens": 4096,
             "temperature": 0,
         },
         timeout=90,
     )
+    if response.status_code in _CODIGOS_SIN_SERVICIO:
+        raise IaSinServicio(_CODIGOS_SIN_SERVICIO[response.status_code])
     response.raise_for_status()
-    cuerpo = response.json()
-    contenido = cuerpo["choices"][0]["message"]["content"].strip()
+    eleccion = response.json()["choices"][0]
+    if eleccion.get("finish_reason") == "length":
+        raise ValueError("DeepSeek corto la respuesta por limite de tokens")
+    contenido = (eleccion["message"]["content"] or "").strip()
     return re.sub(r"^```(?:json)?|```$", "", contenido, flags=re.MULTILINE).strip()
 
 
@@ -281,6 +288,15 @@ def escapar_html(texto: str) -> str:
     mensaje con parse_mode HTML; sin esto un '<' o '&' hace que Telegram
     rechace el mensaje completo (400)."""
     return html.escape(texto or "", quote=False)
+
+
+def avisar_admin(texto: str) -> bool:
+    """Aviso al administrador (mismo chat que el vigia de saldo)."""
+    chat_id = os.getenv("TELEGRAM_ADMIN_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID")
+    if not chat_id:
+        logger.warning("Sin chat de administrador; no se envio: %s", texto)
+        return False
+    return enviar_mensaje_telegram_chat(chat_id, texto)
 
 
 def enviar_mensaje_telegram_chat(chat_id: str, texto: str, teclado: list[list[dict]] | None = None) -> bool:

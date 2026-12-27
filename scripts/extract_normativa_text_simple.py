@@ -12,6 +12,7 @@ rastreo previo de su página oficial (script aparte).
 import argparse
 import logging
 import os
+import re
 import sys
 import time
 import unicodedata
@@ -320,13 +321,35 @@ def _verify_legacy_persistence(supabase, norma_id: str, expected_numbers: list[i
     return rows
 
 
-def write_pages(supabase, norma_id: str, extracciones) -> dict:
+MIN_PALABRAS_COMUNES_MISMA_PAGINA = 0.5
+
+
+def _es_la_misma_pagina(guardado: str, candidato: str) -> bool:
+    """Compara dos lecturas por las palabras que comparten.
+
+    El OCR cambia letras sueltas, pero dos lecturas de la misma pagina
+    coinciden en la mayoria de sus palabras y dos paginas distintas no.
+    """
+    a, b = (
+        {p for p in re.findall(r"[^\W\d_]{4,}|\d{3,}", texto.lower())}
+        for texto in (guardado, candidato)
+    )
+    if not a or not b:
+        return a == b
+    return len(a & b) / min(len(a), len(b)) >= MIN_PALABRAS_COMUNES_MISMA_PAGINA
+
+
+def write_pages(supabase, norma_id: str, extracciones, pdf_unido: bool = False) -> dict:
     """Escribe páginas y devuelve estadísticas de la norma para auditoría:
     cuántas quedaron con baja calidad, cuántas usaron OCR, cuántas traen
     tablas detectadas y cuántas se marcaron con posible fórmula/notación
     técnica (estas dos últimas requieren revisión humana antes de usarse en
     consultas legales, ya que ni el texto plano ni el OCR las reconstruyen
-    con fidelidad)."""
+    con fidelidad).
+
+    Con `pdf_unido` el PDF puede tener otro orden que el ya guardado: una
+    pagina solo se conserva por calidad si es la misma pagina. Si una pagina
+    revisada a mano no coincide, se detiene antes de escribir."""
     stats = {
         "baja_calidad": 0,
         "ocr_usado": False,
@@ -414,6 +437,24 @@ def write_pages(supabase, norma_id: str, extracciones) -> dict:
         if row.get("id") and row.get("page_number") is not None
     }
 
+    def cambio_de_pagina(payload: dict) -> bool:
+        existing = existing_by_page.get(payload["page_number"])
+        if not pdf_unido or not existing:
+            return False
+        guardado = normalize_text(existing.get("text_normalized") or existing.get("text_raw"))
+        return bool(guardado) and not _es_la_misma_pagina(
+            guardado, normalize_text(payload.get("text_normalized"))
+        )
+
+    movidas = {p["page_number"] for p in prepared if cambio_de_pagina(p)}
+    revisadas = sorted(
+        n for n in movidas if existing_by_page[n].get("revisado_manual") is True
+    )
+    if revisadas:
+        raise ValueError(
+            f"El PDF unido no coincide con paginas revisadas a mano: {revisadas}"
+        )
+
     for payload in prepared:
         existing = existing_by_page.get(payload["page_number"])
         if not existing:
@@ -433,7 +474,7 @@ def write_pages(supabase, norma_id: str, extracciones) -> dict:
                 or float(existing_quality or 0.0) >= float(payload["quality_score"])
             )
         )
-        if preserve:
+        if preserve and payload["page_number"] not in movidas:
             stats["preservadas"] += 1
             continue
 
@@ -895,7 +936,10 @@ def main():
             except Exception:
                 logger.exception("No se pudo respaldar el PDF de %s (se continúa con el texto).", document_key)
 
-            stats = write_pages(supabase, norma["id"], extracciones)
+            stats = write_pages(
+                supabase, norma["id"], extracciones,
+                pdf_unido=bool((norma.get("raw") or {}).get("pdf_adicionales")),
+            )
             promedio = sum(p.quality for p in extracciones) / max(1, len(extracciones))
             if stats["ocr_required"]:
                 estado = (

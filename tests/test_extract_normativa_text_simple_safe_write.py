@@ -125,6 +125,42 @@ class TestExtractNormativaTextSimpleSafeWrite(unittest.TestCase):
         self.assertEqual(db.pages[0]["text_normalized"], existing["text_normalized"])
         self.assertEqual(db.actions, [])
 
+    ANEXO = "Listado de sustancias modelantes conforme al reglamento vigente"
+    RESOLUCION = "Visto el expediente, se aprueba mediante resolución ministerial"
+
+    def _pagina(self, numero, texto, **extra):
+        return {"id": f"page-{numero}", "page_number": numero, "text_raw": texto,
+                "text_normalized": texto, "quality_score": 0.95, "revisado_manual": False,
+                "extraction_method": "ocr_tesseract", **extra}
+
+    def test_pdf_unido_reemplaza_la_pagina_que_cambio_de_lugar(self):
+        db = Database([self._pagina(1, self.RESOLUCION), self._pagina(2, self.RESOLUCION)])
+        nuevas = [extraction(1, self.ANEXO, quality=0.8), extraction(2, self.RESOLUCION, quality=0.8)]
+
+        stats = simple.write_pages(db, "norma-1", nuevas, pdf_unido=True)
+
+        self.assertEqual([p["text_normalized"] for p in db.pages], [self.ANEXO, self.RESOLUCION])
+        self.assertEqual((stats["actualizadas"], stats["preservadas"]), (1, 1))
+
+    def test_pdf_unido_conserva_la_mejor_lectura_de_la_misma_pagina(self):
+        db = Database([self._pagina(1, self.ANEXO)])
+        con_errores = self.ANEXO.replace("Listado", "Lístad0")
+
+        stats = simple.write_pages(db, "norma-1", [extraction(1, con_errores, 0.8)], pdf_unido=True)
+
+        self.assertEqual(stats["preservadas"], 1)
+        self.assertEqual(db.pages[0]["text_normalized"], self.ANEXO)
+
+    def test_pdf_unido_se_detiene_si_mueve_una_pagina_revisada(self):
+        db = Database([self._pagina(1, self.ANEXO, revisado_manual=True)])
+
+        with self.assertRaisesRegex(ValueError, "revisadas a mano: \\[1\\]"):
+            simple.write_pages(
+                db, "norma-1",
+                [extraction(1, self.RESOLUCION), extraction(2, self.ANEXO)], pdf_unido=True,
+            )
+        self.assertEqual(db.actions, [])
+
     def test_non_contiguous_preparation_fails_before_writes(self):
         db = Database()
 

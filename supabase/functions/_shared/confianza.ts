@@ -5,6 +5,8 @@
  * que la interpretacion de la IA sea juridicamente correcta. El peor caso manda:
  * una sola pagina dudosa baja el nivel de toda la respuesta. */
 
+import { avisosVigencia } from "./vigencia.ts";
+
 export type NivelConfianza = "alta" | "media" | "baja";
 export type EstiloConfianza = "html" | "whatsapp";
 
@@ -13,6 +15,8 @@ export type ConfianzaRespuesta = {
   motivos: string[];
   paginas: number;
   normas: number;
+  /** Aviso de vigencia por norma citada, para mostrarlo al usuario. */
+  avisos?: string[];
 };
 
 const UMBRAL_BAJA = 0.5;
@@ -36,10 +40,12 @@ export function evaluarConfianza(chunks: Fuente[]): ConfianzaRespuesta {
 
   for (const c of chunks) {
     const vigencia = c.estado_vigencia as string | null | undefined;
-    if (!vigencia) {
+    if (!vigencia || vigencia === "sin_verificar") {
       subir("media", "vigencia de alguna norma sin verificar");
     } else if (vigencia === "derogada" || vigencia === "suspendida") {
       subir("baja", `incluye una norma ${vigencia === "derogada" ? "derogada" : "suspendida"}`);
+    } else if (vigencia === "proyecto") {
+      subir("baja", "incluye un proyecto que no es norma obligatoria");
     } else if (vigencia !== "vigente") {
       subir("media", "incluye una norma con modificaciones o derogación parcial");
     }
@@ -61,6 +67,7 @@ export function evaluarConfianza(chunks: Fuente[]): ConfianzaRespuesta {
     motivos: [...motivos],
     paginas: new Set(chunks.map((c) => `${c.document_key}#${c.page_number}`)).size,
     normas: new Set(chunks.map((c) => c.document_key)).size,
+    avisos: avisosVigencia(chunks),
   };
 }
 
@@ -83,6 +90,7 @@ export function textoConfianza(c: ConfianzaRespuesta, estilo: EstiloConfianza = 
     "",
     `📊 ${b("Confianza de las fuentes")}: ${b(ETIQUETA[c.nivel])}. ${alcance}`.trim(),
     motivos,
+    ...(c.avisos?.length ? [`📜 ${b("Vigencia")}: ${c.avisos.join(" ")}`] : []),
     "⚖️ Es orientativo: mide la fidelidad del texto y la vigencia, no garantiza la interpretación. " +
     "No reemplaza la norma oficial ni la asesoría del Director Técnico; verifica en el documento citado antes de decidir.",
   ].join("\n");

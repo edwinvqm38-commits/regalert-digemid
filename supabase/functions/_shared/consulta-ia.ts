@@ -13,6 +13,7 @@
  */
 
 import { type ConfianzaRespuesta, evaluarConfianza } from "./confianza.ts";
+import { advertenciaVigencia, encabezadoNoRige } from "./vigencia.ts";
 import { getLatestNormativa, tipoNormativa } from "./digemid-datos.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -133,7 +134,7 @@ async function getNormaConContenido(
 ): Promise<{ norma: any; paginas: any[]; relaciones: any[] } | null> {
   const { data: norma, error: errorNorma } = await supabase
     .from("digemid_normas")
-    .select("id, document_key, titulo, fecha_publicacion, source_url, pdf_url, estado_vigencia")
+    .select("id, document_key, titulo, fecha_publicacion, source_url, pdf_url, estado_vigencia, vigencia_norma_fuente")
     .eq("document_key", documentKey)
     .maybeSingle();
 
@@ -177,6 +178,7 @@ function paginaComoChunk(pagina: any, norma: any) {
     has_tables: pagina.has_tables,
     posible_formula: pagina.posible_formula,
     estado_vigencia: norma.estado_vigencia,
+    vigencia_norma_fuente: norma.vigencia_norma_fuente,
   };
 }
 
@@ -307,7 +309,7 @@ async function responderNormaPuntual(
   if (config.deepseekApiKey) {
     try {
       const interpretacion = await callDeepseek(config.deepseekApiKey, systemPrompt, userContent);
-      return { answer: `${interpretacion}${bloqueVisual}${relacionesTexto}${avisoOcr}`, sources, sinEvidencia: false, confianza: evaluarConfianza(chunks) };
+      return { answer: `${encabezadoNoRige(chunks)}${interpretacion}${bloqueVisual}${relacionesTexto}${avisoOcr}`, sources, sinEvidencia: false, confianza: evaluarConfianza(chunks) };
     } catch (error) {
       console.error("DeepSeek falló, probando respaldo Gemini:", error);
     }
@@ -315,7 +317,7 @@ async function responderNormaPuntual(
 
   if (config.geminiApiKey) {
     const interpretacion = await callGemini(config.geminiApiKey, config.geminiModel, systemPrompt, userContent);
-    return { answer: `${interpretacion}${bloqueVisual}${relacionesTexto}${avisoOcr}`, sources, sinEvidencia: false, confianza: evaluarConfianza(chunks) };
+    return { answer: `${encabezadoNoRige(chunks)}${interpretacion}${bloqueVisual}${relacionesTexto}${avisoOcr}`, sources, sinEvidencia: false, confianza: evaluarConfianza(chunks) };
   }
 
   throw new Error("Falta configurar DEEPSEEK_API_KEY (principal) o GEMINI_API_KEY (respaldo)");
@@ -414,19 +416,6 @@ export async function suggestSimilarAlerts(
   }[];
 }
 
-// FASE 3: mismo mapa que supabase/functions/telegram-bot/index.ts (no hay
-// import compartido entre ambos bots hoy, asi que se duplica a proposito
-// para que este archivo no dependa de ese otro). "derogada_parcialmente" y
-// "suspendida" NO son lo mismo que "derogada": antes caian ambas en
-// "DEROGADA / SIN EFECTO" (H-11), y una norma con un solo articulo derogado
-// sigue vigente en todo lo demas.
-const ETIQUETAS_ESTADO_VIGENCIA: Record<string, string> = {
-  modificada: "MODIFICADA",
-  derogada: "DEROGADA / SIN EFECTO",
-  derogada_parcialmente: "VIGENTE, CON UN ARTÍCULO DEROGADO",
-  suspendida: "SUSPENDIDA",
-};
-
 /** Advertencias de confiabilidad de un bloque de contexto, a partir de las
  * senales que ya calcula la extraccion documental (estado_vigencia,
  * quality_score, has_tables, posible_formula, revisado_manual). Sin esto la
@@ -438,14 +427,8 @@ export function advertenciasDelBloque(chunk: any): string[] {
 
   // La vigencia es independiente de si la transcripcion fue revisada: una
   // norma derogada sigue derogada aunque su OCR ya este verificado.
-  if (chunk.estado_vigencia && chunk.estado_vigencia !== "vigente") {
-    const etiqueta = ETIQUETAS_ESTADO_VIGENCIA[chunk.estado_vigencia] ?? chunk.estado_vigencia.toUpperCase();
-    const instruccion = chunk.estado_vigencia === "derogada_parcialmente"
-      ? "Sigue vigente en todo lo demás; solo un artículo o disposición puntual fue derogado por otra " +
-        "norma posterior. Acláraselo así al usuario -no digas que la norma completa está derogada."
-      : "No la presentes como norma vigente sin esa aclaración: dilo explícitamente en tu respuesta.";
-    advertencias.push(`⚠️ IMPORTANTE: esta norma está marcada como ${etiqueta}. ${instruccion}`);
-  }
+  const vigencia = advertenciaVigencia(chunk.estado_vigencia, chunk.vigencia_norma_fuente);
+  if (vigencia) advertencias.push(vigencia);
 
   if (chunk.revisado_manual) return advertencias;
 

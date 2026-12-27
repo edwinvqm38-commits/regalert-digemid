@@ -49,6 +49,11 @@ import {
 } from "./revision_queue.ts";
 import { parseSupabaseStorageObjectUrl } from "./revision_pdf_source.ts";
 import { createTelegramWebhookHandler } from "./webhook_handler.ts";
+import {
+  calcularFechaFinPago,
+  normalizarCodigoOperacion,
+  suscripcionVigente,
+} from "./suscripcion.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 
@@ -66,6 +71,8 @@ const GEMINI_MODEL = "gemini-flash-latest";
 const ADMIN_CHAT_IDS = Deno.env.get("ADMIN_CHAT_IDS") ?? "";
 const YAPE_NUMERO = Deno.env.get("YAPE_NUMERO") ?? "";
 const YAPE_TITULAR = Deno.env.get("YAPE_TITULAR") ?? "";
+// Usuario de Telegram, WhatsApp o correo al que escribe un cliente con un problema de pago.
+const SOPORTE_CONTACTO = Deno.env.get("SOPORTE_CONTACTO") ?? "";
 
 const NIVEL_LIMITES_DIARIOS: Record<string, number | null> = {
   gratis: 5,
@@ -81,6 +88,9 @@ const PRUEBA_IA_DIAS = 5;
 const PRUEBA_IA_CONSULTAS_DIA = 2;
 
 const LIMITE_DIARIO_GLOBAL = 300;
+
+// Dias que da cada pago mensual.
+const DIAS_PLAN = 30;
 
 // Duracion maxima (segundos) de nota de voz por plan: una consulta hablada
 // real rara vez pasa de 20-30s, y esto evita audios larguisimos que salen
@@ -6139,7 +6149,12 @@ async function enviarMiPerfil(chatId: string): Promise<void> {
       (usuario.nombre_confirmado ? "" : " (por defecto — usa /registrarme para elegir el tuyo)"),
   ];
 
-  if (suscripcion) {
+  if (suscripcion && !suscripcionVigente(suscripcion, getLimaDateParts().isoDate)) {
+    lines.push(
+      `Tu plan <b>${escapeHtml(NOMBRES_PLAN[suscripcion.nivel] ?? suscripcion.nivel)}</b> venció el ${escapeHtml(suscripcion.fecha_fin ?? "")}. ` +
+        `Para renovarlo escribe <code>/suscribirme ${escapeHtml(suscripcion.nivel)}</code>.`,
+    );
+  } else if (suscripcion) {
     lines.push(`Plan activo: <b>${escapeHtml(NOMBRES_PLAN[suscripcion.nivel] ?? suscripcion.nivel)}</b> hasta ${escapeHtml(suscripcion.fecha_fin ?? "sin fecha")}.`);
   } else if (usuario.prueba_estado === "activa") {
     lines.push(`Prueba de IA activa (${PRUEBA_IA_CONSULTAS_DIA} consultas al día durante ${PRUEBA_IA_DIAS} días). Tus alertas son gratis.`);
@@ -6233,51 +6248,74 @@ async function reportarPagoYape(
     if (error.code === "23505") {
       // Codigo de operacion repetido: alguien ya lo registro antes (mismo usuario o
       // alguien que lo comparte). No se acepta un codigo dos veces.
-      const admins = ADMIN_CHAT_IDS
-        .split(",")
-        .map((item: string) => item.trim())
-        .filter((item: string) => item.length > 0);
-
-      for (const adminId of admins) {
-        await sendMessage(
-          adminId,
-          `⚠️ <b>Código de operación repetido</b>\n\nchat_id <code>${escapeHtml(chatId)}</code> reportó el código <code>${escapeHtml(codigoOperacion)}</code>, que ya estaba registrado. Revisa si es un intento de reusar/compartir un pago.`,
-        );
-      }
+      await avisarAdmins(
+        `⚠️ <b>Código de operación repetido</b>\n\nchat_id <code>${escapeHtml(chatId)}</code> reportó el código <code>${escapeHtml(codigoOperacion)}</code>, que ya estaba registrado. Revisa si es un intento de reusar/compartir un pago.`,
+      );
 
       return await sendMessage(
         chatId,
-        "⚠️ Ese código de operación ya fue registrado antes. Si crees que es un error, contáctanos.",
+        `⚠️ Ese código de operación ya fue registrado antes. Si crees que es un error, ${textoSoporte()}.`,
       );
     }
 
     return await sendMessage(chatId, `⚠️ Error al reportar el pago: ${escapeHtml(error.message)}`);
   }
 
+  await avisarAdmins(
+    `💰 <b>Nuevo pago Yape reportado</b>\n\nNombre: ${escapeHtml(nombreMostrado)}\nTeléfono: ${escapeHtml(usuario?.telefono ?? "sin dato")}\nchat_id: <code>${escapeHtml(chatId)}</code>\nPlan: <b>${escapeHtml(nivel)}</b> (S/${monto}/mes)\nCódigo de operación: <code>${escapeHtml(codigoOperacion)}</code>\n\nVerifica en tu Yape que el código y el monto coincidan antes de confirmar.`,
+    {
+      inline_keyboard: [
+        [
+          { text: "✅ Confirmar pago", callback_data: `pago:confirmar:${pago.id}` },
+          { text: "❌ Rechazar", callback_data: `pago:rechazar:${pago.id}` },
+        ],
+      ],
+    },
+  );
+
+  await sendMessage(
+    chatId,
+    "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, activamos tu plan (normalmente en minutos).",
+  );
+}
+
+function textoSoporte(): string {
+  return SOPORTE_CONTACTO ? `escríbenos a ${escapeHtml(SOPORTE_CONTACTO)}` : "contáctanos";
+}
+
+/** Avisa a los administradores sin interrumpir el flujo del cliente si alguno
+ * bloqueo el bot o Telegram falla: el pago ya quedo registrado. */
+async function avisarAdmins(texto: string, teclado?: Record<string, unknown>): Promise<void> {
   const admins = ADMIN_CHAT_IDS
     .split(",")
     .map((item: string) => item.trim())
     .filter((item: string) => item.length > 0);
 
   for (const adminId of admins) {
-    await sendMessage(
-      adminId,
-      `💰 <b>Nuevo pago Yape reportado</b>\n\nNombre: ${escapeHtml(nombreMostrado)}\nTeléfono: ${escapeHtml(usuario?.telefono ?? "sin dato")}\nchat_id: <code>${escapeHtml(chatId)}</code>\nPlan: <b>${escapeHtml(nivel)}</b> (S/${monto}/mes)\nCódigo de operación: <code>${escapeHtml(codigoOperacion)}</code>\n\nVerifica en tu Yape que el código y el monto coincidan antes de confirmar.`,
-      {
-        inline_keyboard: [
-          [
-            { text: "✅ Confirmar pago", callback_data: `pago:confirmar:${pago.id}` },
-            { text: "❌ Rechazar", callback_data: `pago:rechazar:${pago.id}` },
-          ],
-        ],
-      },
-    );
+    try {
+      await sendMessage(adminId, texto, teclado);
+    } catch (error) {
+      console.error("AVISO_ADMIN_ERROR:", error);
+    }
   }
+}
 
-  await sendMessage(
-    chatId,
-    "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, activamos tu plan (normalmente en minutos).",
-  );
+/** Activa o renueva el plan de un pago confirmado (ver calcularFechaFinPago). */
+async function activarPlanPagado(
+  targetChatId: string,
+  nivel: string,
+): Promise<{ fechaFin: string; error: { message: string } | null }> {
+  const { data: actual, error } = await supabase
+    .from("digemid_suscripciones")
+    .select("nivel, estado, fecha_fin")
+    .eq("telegram_chat_id", targetChatId)
+    .maybeSingle();
+
+  if (error) return { fechaFin: "", error };
+
+  const { isoDate } = getLimaDateParts();
+  const fechaFin = calcularFechaFinPago(actual, nivel, isoDate, DIAS_PLAN);
+  return await guardarSuscripcion(targetChatId, nivel, fechaFin, "yape");
 }
 
 async function activarSuscripcion(
@@ -6287,8 +6325,16 @@ async function activarSuscripcion(
   metodoPago?: string,
 ): Promise<{ fechaFin: string; error: { message: string } | null }> {
   const { isoDate } = getLimaDateParts();
-  const fechaFin = shiftIsoDate(isoDate, dias);
+  return await guardarSuscripcion(targetChatId, nivel, shiftIsoDate(isoDate, dias), metodoPago);
+}
 
+async function guardarSuscripcion(
+  targetChatId: string,
+  nivel: string,
+  fechaFin: string,
+  metodoPago?: string,
+): Promise<{ fechaFin: string; error: { message: string } | null }> {
+  const { isoDate } = getLimaDateParts();
   const { error } = await supabase.from("digemid_suscripciones").upsert(
     {
       telegram_chat_id: targetChatId,
@@ -6873,12 +6919,12 @@ async function handleCommand(
   }
 
   if (trimmed.startsWith("/pague")) {
-    const codigo = trimmed.replace("/pague", "").trim();
+    const codigo = normalizarCodigoOperacion(trimmed.replace("/pague", ""));
 
     if (!codigo) {
       return await sendMessage(
         chatId,
-        "Uso:\n<code>/pague codigo_de_operacion</code>\n\nEjemplo:\n<code>/pague 000123456</code>",
+        "Escribe <code>/pague</code> seguido del número de operación que te muestra Yape (solo números).\n\nEjemplo:\n<code>/pague 000123456</code>",
       );
     }
 
@@ -8290,7 +8336,7 @@ async function handleCallback(update: TelegramUpdate) {
       targetChatId,
       `👋 ${saludo}, ¡te extrañamos por RegAlert DIGEMID!\n\n` +
         "DIGEMID sigue publicando alertas sanitarias todas las semanas, y no queremos que te pierdas la próxima. " +
-        "Si quieres volver a recibir alertas automáticas y hacer consultas con IA citando la fuente oficial, elige tu plan aquí mismo:",
+        "Tus alertas siguen siendo gratis. Si quieres hacer consultas con IA citando la fuente oficial, elige tu plan aquí mismo:",
       planesKeyboard(),
     );
 
@@ -8322,42 +8368,76 @@ async function handleCallback(update: TelegramUpdate) {
       return await sendMessage(chatId, `⚠️ Ese pago ya estaba <b>${escapeHtml(pago.estado)}</b>.`);
     }
 
-    await supabase
+    // Solo un clic puede sacar el pago de "pendiente": si dos administradores (o
+    // un doble toque) llegan a la vez, el segundo no actualiza ninguna fila.
+    const { data: tomados, error: tomarError } = await supabase
       .from("digemid_pagos_yape")
       .update({
         estado: aprobar ? "confirmado" : "rechazado",
         confirmado_at: new Date().toISOString(),
         confirmado_por: chatId,
       })
-      .eq("id", pagoId);
+      .eq("id", pagoId)
+      .eq("estado", "pendiente")
+      .select("id");
+
+    if (tomarError) {
+      return await sendMessage(chatId, `⚠️ No pude guardar el cambio, intenta de nuevo: ${escapeHtml(tomarError.message)}`);
+    }
+
+    if (!tomados?.length) {
+      return await sendMessage(chatId, "⚠️ Ese pago ya fue procesado.");
+    }
+
+    // El aviso al cliente no debe impedir que el administrador vea el resultado.
+    const avisarCliente = async (texto: string): Promise<string> => {
+      try {
+        await sendMessage(pago.chat_id, texto);
+        return "";
+      } catch (error) {
+        console.error("AVISO_CLIENTE_ERROR:", error);
+        return "\n\n⚠️ No pude avisarle al cliente por Telegram.";
+      }
+    };
 
     if (!aprobar) {
-      await sendMessage(
-        pago.chat_id,
-        "⚠️ No pudimos verificar tu pago. Revisa el código de operación con <code>/pague codigo</code> o contáctanos.",
+      const nota = await avisarCliente(
+        `⚠️ No pudimos verificar tu pago. Revisa el número de operación en Yape y envíalo con <code>/pague</code>, o ${textoSoporte()}.`,
       );
-      return await sendMessage(chatId, "❌ Pago rechazado.");
+      return await sendMessage(chatId, `❌ Pago rechazado.${nota}`);
+    }
+
+    const { fechaFin, error } = await activarPlanPagado(pago.chat_id, pago.nivel);
+
+    if (error) {
+      // Se devuelve a "pendiente" para que el mismo boton sirva para reintentar.
+      const { error: revertirError } = await supabase
+        .from("digemid_pagos_yape")
+        .update({ estado: "pendiente", confirmado_at: null, confirmado_por: null })
+        .eq("id", pagoId);
+
+      return await sendMessage(
+        chatId,
+        `⚠️ No se activó el plan: ${escapeHtml(error.message)}\n\n` +
+          (revertirError
+            ? `Actívalo a mano con <code>/activar ${escapeHtml(pago.chat_id)} ${escapeHtml(pago.nivel)} ${DIAS_PLAN} yape</code>.`
+            : "El pago sigue pendiente: toca <b>Confirmar pago</b> otra vez."),
+      );
     }
 
     await supabase
       .from("digemid_bot_usuarios")
       .update({ pago_pendiente_nivel: null })
-      .eq("telegram_chat_id", pago.chat_id);
+      .eq("telegram_chat_id", pago.chat_id)
+      .eq("pago_pendiente_nivel", pago.nivel);
 
-    const { fechaFin, error } = await activarSuscripcion(pago.chat_id, pago.nivel, 30, "yape");
-
-    if (error) {
-      return await sendMessage(chatId, `⚠️ Pago confirmado pero hubo un error al activar: ${escapeHtml(error.message)}`);
-    }
-
-    await sendMessage(
-      pago.chat_id,
+    const nota = await avisarCliente(
       `✅ ¡Tu plan <b>${escapeHtml(pago.nivel)}</b> está activo hasta <b>${escapeHtml(fechaFin)}</b>! Gracias por tu pago.`,
     );
 
     return await sendMessage(
       chatId,
-      `✅ Activado <b>${escapeHtml(pago.nivel)}</b> para <code>${escapeHtml(pago.chat_id)}</code> hasta <b>${escapeHtml(fechaFin)}</b>.`,
+      `✅ Activado <b>${escapeHtml(pago.nivel)}</b> para <code>${escapeHtml(pago.chat_id)}</code> hasta <b>${escapeHtml(fechaFin)}</b>.${nota}`,
     );
   }
 

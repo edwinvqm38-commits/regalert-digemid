@@ -49,6 +49,8 @@ class FakeQuery:
         self.action = "select"
         self.payload = None
         self.filters = {}
+        self.order_by = None
+        self.window = slice(None)
 
     def select(self, *_args):
         self.action = "select"
@@ -68,6 +70,14 @@ class FakeQuery:
         self.filters[key] = value
         return self
 
+    def order(self, column):
+        self.order_by = column
+        return self
+
+    def range(self, first, last):
+        self.window = slice(first, last + 1)
+        return self
+
     def execute(self):
         if self.table_name == extractor.PAGE_TABLE_NAME:
             if self.action == "select":
@@ -76,7 +86,9 @@ class FakeQuery:
                     for row in self.database.pages
                     if all(row.get(key) == value for key, value in self.filters.items())
                 ]
-                return SimpleNamespace(data=rows)
+                if self.order_by:
+                    rows.sort(key=lambda row: row[self.order_by])
+                return SimpleNamespace(data=rows[self.window])
             if self.action == "insert":
                 row = {"id": f"page-{len(self.database.pages) + 1}", **self.payload}
                 self.database.pages.append(row)

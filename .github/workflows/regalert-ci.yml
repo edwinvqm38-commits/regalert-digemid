@@ -97,7 +97,7 @@ jobs:
             echo "Validando whitespace para pull_request entre commit base ($BASE_SHA) y HEAD (${HEAD_SHA:-HEAD})..."
             git diff --check "$BASE_SHA" "${HEAD_SHA:-HEAD}"
           elif [ "$EVENT_NAME" = "push" ]; then
-            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git rev-parse --verify "$BEFORE_SHA" >/dev/null 2>&1; then
+            if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
               echo "Validando whitespace para push entre before ($BEFORE_SHA) y commit ($COMMIT_SHA)..."
               git diff --check "$BEFORE_SHA" "$COMMIT_SHA"
             else

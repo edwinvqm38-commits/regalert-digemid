@@ -95,6 +95,17 @@ class FakeQueryPaginas:
         self.paginas = paginas
         self.uso_filtro_pendientes = False
         self.page_number_filtrado = None
+        self.excluye_propuestas = False
+        self.metodos_excluidos = set()
+
+    def neq(self, campo, valor):
+        if campo == "extraction_method":
+            self.metodos_excluidos.add(valor)
+        return self
+
+    def is_(self, campo, valor):
+        self.excluye_propuestas = (campo, valor) == ("metadata->openai_vision_ocr", "null")
+        return self
 
     def select(self, *_a):
         return self
@@ -154,6 +165,24 @@ class TestGetCandidatePagesConPageNumber(unittest.TestCase):
         self.assertEqual(paginas[0]["norma"], norma)
         self.assertEqual(supabase._query.page_number_filtrado, 74)
         self.assertFalse(supabase._query.uso_filtro_pendientes)
+
+    def _args_norma(self, completar):
+        return Namespace(
+            document_key="RM-573-2003", page_number=None, all_pages=False,
+            filtro="calidad-baja", quality_below=0.85, limit=2,
+            completar_un_reglamento=completar,
+        )
+
+    def test_corrida_diaria_excluye_paginas_con_propuesta(self):
+        supabase = FakeSupabasePaginas({"id": "n", "document_key": "RM-573-2003"}, paginas=[])
+        get_candidate_pages(supabase, self._args_norma(True))
+        self.assertTrue(supabase._query.excluye_propuestas)
+        self.assertEqual(supabase._query.metodos_excluidos, {"pending_ocr", "verified_blank"})
+
+    def test_pedido_manual_puede_rehacer_una_propuesta(self):
+        supabase = FakeSupabasePaginas({"id": "n", "document_key": "RM-573-2003"}, paginas=[])
+        get_candidate_pages(supabase, self._args_norma(False))
+        self.assertFalse(supabase._query.excluye_propuestas)
 
 
 class TestPostConReintentos(unittest.TestCase):
@@ -344,6 +373,8 @@ class FakePaginasQueryElegir:
 
     def __init__(self, muestra, conteos):
         self._muestra = muestra
+        self._excluye_propuestas = False
+        self._metodos_excluidos = set()
         self._conteos = conteos
         self._modo = "muestra"
         self._norma_id = None
@@ -355,6 +386,15 @@ class FakePaginasQueryElegir:
         return self
 
     def lt(self, *_a):
+        return self
+
+    def neq(self, campo, valor):
+        if campo == "extraction_method":
+            self._metodos_excluidos.add(valor)
+        return self
+
+    def is_(self, campo, valor):
+        self._excluye_propuestas = (campo, valor) == ("metadata->openai_vision_ocr", "null")
         return self
 
     def gte(self, *_a):
@@ -374,7 +414,11 @@ class FakePaginasQueryElegir:
 
     def execute(self):
         if self._modo == "muestra":
-            return MagicMock(data=self._muestra)
+            filas = self._muestra
+            if self._excluye_propuestas:
+                filas = [f for f in filas if not f.get("con_propuesta")]
+            filas = [f for f in filas if f.get("metodo") not in self._metodos_excluidos]
+            return MagicMock(data=filas)
         conteo = self._conteos.get(self._norma_id, {"total": 0, "altas": 0})
         valor = conteo["altas"] if self._con_gte else conteo["total"]
         return MagicMock(count=valor)
@@ -401,11 +445,21 @@ class FakeNormasQueryElegir:
         return MagicMock(data=[norma] if norma else [])
 
 
-def _fake_supabase_elegir(muestra_norma_ids, conteos, normas):
+def _fake_supabase_elegir(muestra_norma_ids, conteos, normas, con_propuesta=(), pendientes_ocr=()):
     def table(nombre):
         if nombre == "digemid_normas":
             return FakeNormasQueryElegir(normas)
-        return FakePaginasQueryElegir([{"norma_id": nid} for nid in muestra_norma_ids], conteos)
+        return FakePaginasQueryElegir(
+            [
+                {
+                    "norma_id": nid,
+                    "con_propuesta": nid in con_propuesta,
+                    "metodo": "pending_ocr" if nid in pendientes_ocr else "pymupdf",
+                }
+                for nid in muestra_norma_ids
+            ],
+            conteos,
+        )
 
     supabase = MagicMock()
     supabase.table.side_effect = table
@@ -438,6 +492,31 @@ class TestElegirNormaPrioritaria(unittest.TestCase):
         resultado = elegir_norma_prioritaria(supabase, 0.85)
 
         self.assertEqual(resultado["norma"]["document_key"], "RM-D")
+
+    def test_no_repite_la_norma_cuya_pagina_ya_tiene_propuesta(self):
+        conteos = {
+            "norma-a": {"total": 36, "altas": 35},  # la mas cercana a cerrar, ya propuesta
+            "norma-c": {"total": 40, "altas": 5},
+        }
+        normas = {"norma-c": {"id": "norma-c", "document_key": "RM-C"}}
+        supabase = _fake_supabase_elegir(
+            ["norma-a", "norma-c"], conteos, normas, con_propuesta={"norma-a"}
+        )
+
+        resultado = elegir_norma_prioritaria(supabase, 0.85)
+
+        self.assertEqual(resultado["norma"]["document_key"], "RM-C")
+
+    def test_ignora_la_norma_que_espera_el_ocr_masivo(self):
+        conteos = {"norma-a": {"total": 12, "altas": 10}, "norma-c": {"total": 40, "altas": 5}}
+        normas = {"norma-c": {"id": "norma-c", "document_key": "RM-C"}}
+        supabase = _fake_supabase_elegir(
+            ["norma-a", "norma-c"], conteos, normas, pendientes_ocr={"norma-a"}
+        )
+
+        resultado = elegir_norma_prioritaria(supabase, 0.85)
+
+        self.assertEqual(resultado["norma"]["document_key"], "RM-C")
 
     def test_sin_paginas_pendientes_devuelve_none(self):
         supabase = _fake_supabase_elegir([], {}, {})

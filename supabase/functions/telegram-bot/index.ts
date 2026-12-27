@@ -54,6 +54,8 @@ import {
   conceptoPoes,
   normalizarCodigoOperacion,
   poesIdDeConcepto,
+  limiteDiarioPlan,
+  NIVEL_LIMITES_DIARIOS,
   suscripcionVigente,
 } from "./suscripcion.ts";
 
@@ -75,13 +77,6 @@ const YAPE_NUMERO = Deno.env.get("YAPE_NUMERO") ?? "";
 const YAPE_TITULAR = Deno.env.get("YAPE_TITULAR") ?? "";
 // Usuario de Telegram, WhatsApp o correo al que escribe un cliente con un problema de pago.
 const SOPORTE_CONTACTO = Deno.env.get("SOPORTE_CONTACTO") ?? "";
-
-const NIVEL_LIMITES_DIARIOS: Record<string, number | null> = {
-  gratis: 5,
-  basico: 30,
-  consultoria: 100,
-  empresarial: null,
-};
 
 // Prueba gratuita de consultas con IA: 2 por dia durante 5 dias desde que la
 // persona la inicia. Las alertas de DIGEMID NO dependen de esta prueba: son
@@ -5176,7 +5171,7 @@ function tieneAccesoActivo(estado: EstadoAcceso): boolean {
  * cupo "gratis" de siempre; prueba nueva = PRUEBA_IA_CONSULTAS_DIA. */
 function limiteDiarioUsuario(chatId: string, estado: EstadoAcceso): number | null {
   if (estado.nivelPagado) {
-    return NIVEL_LIMITES_DIARIOS[estado.nivelPagado] ?? NIVEL_LIMITES_DIARIOS.gratis;
+    return limiteDiarioPlan(estado.nivelPagado);
   }
   if (estado.legado || isAdmin(chatId)) return NIVEL_LIMITES_DIARIOS.gratis;
   return PRUEBA_IA_CONSULTAS_DIA;

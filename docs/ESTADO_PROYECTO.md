@@ -212,7 +212,7 @@ Previsualización: se borran 20 (RM-1053: 4, RM-554: 16) y quedan 208.
 
 ### Revisión de POES contra la matriz de requisitos validados
 
-`revisar_poes(..., requisitos=[...])` (`agents/poes_revision_ia.py`): por cada procedimiento elige hasta 6 requisitos **validados** parecidos (palabras en común) y hace una segunda consulta a la IA para marcar cada uno como cubre / parcial / falta. Solo `parcial` y `falta` pasan al informe como observaciones; norma, artículo y cita salen del requisito validado por una persona (no del modelo) y los ids desconocidos se descartan. `scripts/poes_revisar_confirmados.py` lee los requisitos con `estado='validado'`; si no hay ninguno o falla la lectura, la revisión sigue como antes. Costo: hasta una consulta adicional a DeepSeek por procedimiento (la cotización aún no la incluye).
+`revisar_poes(..., requisitos=[...])` (`agents/poes_revision_ia.py`): por cada procedimiento elige hasta 6 requisitos **validados** parecidos (palabras en común) y hace una segunda consulta a la IA para marcar cada uno como cubre / parcial / falta. Solo `parcial` y `falta` pasan al informe como observaciones; norma, artículo y cita salen del requisito aprobado de la matriz (no del modelo) y los ids desconocidos se descartan. `scripts/poes_revisar_confirmados.py` lee los requisitos con `estado='validado'`; si no hay ninguno o falla la lectura, la revisión sigue como antes. Costo: hasta una consulta adicional a DeepSeek por procedimiento (la cotización aún no la incluye).
 
 ### `/chequeo` (solo admin)
 
@@ -221,7 +221,7 @@ Panel de solo lectura en Telegram: normas sin texto (con PDF por extraer / sin P
 ### Etiqueta de confianza (consultas con IA e informe de POES)
 
 - `supabase/functions/_shared/confianza.ts`: calcula con código (no con el modelo) el nivel ALTA/MEDIA/BAJA de una respuesta a partir de las páginas usadas: vigencia de la norma (derogada/suspendida = baja; parcial o desconocida = media), calidad de la transcripción, OCR sin revisar, tablas y fórmulas; el peor caso manda y una página revisada a mano no penaliza. Se anexa a las respuestas de `/consulta` en Telegram (vía `consulta_runtime.ts`) y de WhatsApp, junto con un descargo: mide fidelidad del texto y vigencia, no garantiza la interpretación.
-- Informe de POES: cada observación lleva «Confianza ALTA/MEDIA/BAJA» (`calcular_confianza`): sin cita literal verificada, norma fuera de la base o no vigente = BAJA; cita verificada en norma vigente = MEDIA; además requisito validado por una persona = ALTA. Las observaciones nacidas de la matriz llevan `origen="requisito_validado"`.
+- Informe de POES: cada observación lleva «Confianza ALTA/MEDIA/BAJA» (`calcular_confianza`): sin cita literal verificada, norma fuera de la base o no vigente = BAJA; cita verificada en norma vigente = MEDIA; además requisito validado por una persona = ALTA. Si el requisito solo lo revisó una IA (`validado_por` no es un chat_id), queda en MEDIA y el informe lo dice. Las observaciones nacidas de la matriz llevan `origen="requisito_validado"` y `validado_por_persona`.
 
 ### Drive: subir con OAuth de usuario (evita `storageQuotaExceeded`)
 

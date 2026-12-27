@@ -170,11 +170,11 @@ def _entregar_informe(supabase, fila: dict, reporte_ia_texto: str) -> None:
 
 
 def cargar_requisitos_validados(supabase) -> list[dict]:
-    """Matriz validada por una persona; si falla la lectura, la revision sigue sin ella."""
+    """Requisitos aprobados de la matriz (`validado_por` dice si fue una persona o una IA); si falla la lectura, la revision sigue sin ella."""
     try:
         return (
             supabase.table("digemid_poes_requisitos")
-            .select("id, tema, requisito, norma_ref, articulo, cita, pagina_norma")
+            .select("id, tema, requisito, norma_ref, articulo, cita, pagina_norma, validado_por")
             .eq("estado", "validado").eq("tipo_establecimiento", "botica_farmacia")
             .limit(300).execute().data or []
         )

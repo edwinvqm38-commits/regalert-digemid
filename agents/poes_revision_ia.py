@@ -99,9 +99,10 @@ class Hallazgo:
     accion: str | None = None
     texto_sugerido: str | None = None
     evidencia: list[str] = field(default_factory=list)
-    # "ia" (observacion propuesta por el modelo) o "requisito_validado" (nace de un requisito de la matriz
-    # que una persona ya valido).
+    # "ia" (observacion propuesta por el modelo) o "requisito_validado" (nace de un requisito aprobado
+    # de la matriz). `validado_por_persona` dice si lo aprobo una persona o solo una IA.
     origen: str = "ia"
+    validado_por_persona: bool = False
 
 
 @dataclass
@@ -289,6 +290,12 @@ def seleccionar_requisitos(
     return [r for _, r in puntuados[:k]]
 
 
+def validado_por_persona(validado_por: object) -> bool:
+    """El bot guarda el chat_id de quien valida. Cualquier otra marca (claude:, chatgpt:, vacio)
+    significa que ninguna persona lo reviso."""
+    return re.fullmatch(r"-?\d+", str(validado_por or "").strip()) is not None
+
+
 def parsear_cobertura(
     respuesta: str,
     requisitos: list[dict],
@@ -299,7 +306,7 @@ def parsear_cobertura(
     cubiertos: set[str] | None = None,
 ) -> tuple[list[Hallazgo], int]:
     """Convierte 'parcial'/'falta' en observaciones. El respaldo (norma, articulo, cita) sale del
-    requisito ya validado por una persona, nunca del modelo; los ids desconocidos se descartan."""
+    requisito aprobado de la matriz, nunca del modelo; los ids desconocidos se descartan."""
     try:
         data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", respuesta.strip()))
         items = data["cobertura"]
@@ -332,6 +339,7 @@ def parsear_cobertura(
             accion=_texto_corto(it.get("accion"), 300),
             texto_sugerido=_texto_corto(it.get("texto_sugerido"), 400),
             origen="requisito_validado",
+            validado_por_persona=validado_por_persona(req.get("validado_por")),
         ))
     return ok, descartados
 

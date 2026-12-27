@@ -211,15 +211,35 @@ def anexar_pdfs(local_path: Path, urls: list[str]) -> None:
     local_path.write_bytes(contenido)
 
 
+def recortar_paginas(local_path: Path, rango: str) -> None:
+    """Deja solo las paginas "desde-hasta" (desde 1) del PDF.
+
+    Una gaceta puede traer varias normas: guardar las ajenas haria que el bot
+    las citara como si fueran de esta.
+    """
+    desde, hasta = (int(valor) for valor in rango.split("-"))
+    with fitz.open(local_path) as documento:
+        if not 1 <= desde <= hasta <= documento.page_count:
+            raise ValueError(
+                f"pdf_paginas={rango} no cabe en un PDF de {documento.page_count} paginas"
+            )
+        documento.select(list(range(desde - 1, hasta)))
+        contenido = documento.tobytes(garbage=3)
+    local_path.write_bytes(contenido)
+
+
 def obtener_pdf(supabase, norma: dict, local_path: Path) -> bool:
     """Descarga el PDF oficial; si la web lo niega, usa la copia ya respaldada.
 
     Devuelve True si vino de la web y False si salio de nuestro Storage. Sin
     copia propia se conserva el error original de la descarga.
     """
-    adicionales = (norma.get("raw") or {}).get("pdf_adicionales") or []
+    raw = norma.get("raw") or {}
+    adicionales = raw.get("pdf_adicionales") or []
     try:
         download_pdf(norma["pdf_url"], local_path)
+        if raw.get("pdf_paginas"):
+            recortar_paginas(local_path, raw["pdf_paginas"])
         if adicionales:
             anexar_pdfs(local_path, adicionales)
         return True

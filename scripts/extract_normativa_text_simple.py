@@ -18,6 +18,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
+import fitz
 import requests
 from dotenv import load_dotenv
 from supabase import create_client
@@ -193,18 +194,39 @@ def download_pdf(url: str, local_path: Path) -> Path:
     raise RuntimeError(f"No se pudo descargar {url} tras {MAX_REINTENTOS_429} intentos (429)")
 
 
+def anexar_pdfs(local_path: Path, urls: list[str]) -> None:
+    """Agrega al final del PDF los otros PDF oficiales de la misma norma.
+
+    DIGEMID publica algunas normas en dos archivos (anexo y resolucion). Van al
+    final para que las paginas ya guardadas y revisadas conserven su numero.
+    """
+    with fitz.open(local_path) as completo:
+        for indice, url in enumerate(urls, start=1):
+            parte = local_path.with_name(f"{local_path.stem}.adicional{indice}.pdf")
+            download_pdf(url, parte)
+            with fitz.open(parte) as documento:
+                completo.insert_pdf(documento)
+        contenido = completo.tobytes()
+    local_path.write_bytes(contenido)
+
+
 def obtener_pdf(supabase, norma: dict, local_path: Path) -> bool:
     """Descarga el PDF oficial; si la web lo niega, usa la copia ya respaldada.
 
     Devuelve True si vino de la web y False si salio de nuestro Storage. Sin
     copia propia se conserva el error original de la descarga.
     """
+    adicionales = (norma.get("raw") or {}).get("pdf_adicionales") or []
     try:
         download_pdf(norma["pdf_url"], local_path)
+        if adicionales:
+            anexar_pdfs(local_path, adicionales)
         return True
     except PdfDownloadError as error:
         object_path = norma.get("file_storage_path")
-        if not object_path:
+        # La copia puede ser anterior a los adicionales: usarla dejaria la
+        # norma incompleta sin que nadie lo note.
+        if not object_path or adicionales:
             raise
         contenido = supabase.storage.from_(STORAGE_BUCKET).download(object_path)
         if not contenido.startswith(b"%PDF"):

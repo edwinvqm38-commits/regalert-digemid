@@ -26,7 +26,7 @@ on:
           - "true"
 
       origen:
-        description: "web = una norma desde DIGEMID; storage = copiar a Drive los PDF ya guardados en Supabase; diagnostico = solo leer los PDF que ofrece DIGEMID"
+        description: "web = una norma desde DIGEMID; storage = copiar a Drive los PDF ya guardados en Supabase; diagnostico = solo leer los PDF que ofrece DIGEMID; gobpe = solo buscar normas en gob.pe"
         required: true
         default: "web"
         type: choice
@@ -34,6 +34,7 @@ on:
           - web
           - storage
           - diagnostico
+          - gobpe
       document_keys:
         description: "Solo para storage y diagnostico: normas separadas por coma (storage vacio = todas)"
         required: false
@@ -45,7 +46,7 @@ on:
         default: ""
         type: string
       urls:
-        description: "Solo para diagnostico: PDF directos separados por coma"
+        description: "diagnostico: PDF directos separados por coma; gobpe: numeros como 016-2001-SA o pcm:033-2005-PCM"
         required: false
         default: ""
         type: string
@@ -110,6 +111,12 @@ jobs:
           DOCUMENT_KEYS: ${{ inputs.document_keys }}
           URLS: ${{ inputs.urls }}
         run: python scripts/diagnosticar_pdf_normas.py --document-keys "$DOCUMENT_KEYS" --urls "$URLS"
+
+      - name: Buscar normas en gob.pe
+        if: inputs.origen == 'gobpe'
+        env:
+          NUMEROS: ${{ inputs.urls }}
+        run: python scripts/buscar_normas_gobpe.py --numeros "$NUMEROS"
 
       - name: Ejecutar descarga normativa PDF a Drive
         if: inputs.origen == 'web'

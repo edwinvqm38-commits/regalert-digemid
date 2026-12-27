@@ -132,7 +132,7 @@ class ProcesarConfirmadoTests(unittest.TestCase):
 
 
 class AnalizarPendienteTests(unittest.TestCase):
-    def test_sin_procedimientos_no_se_ofrece_pagar(self):
+    def test_un_documento_ilegible_no_se_ofrece_para_pagar(self):
         supabase = MagicMock()
         with patch.object(analizar, "descargar_poes_pdf", return_value="/no/existe.pdf"), \
                 patch.object(analizar, "extract_pdf", return_value=[MagicMock(text="")]), \
@@ -140,7 +140,7 @@ class AnalizarPendienteTests(unittest.TestCase):
             analizar.procesar_pendiente(supabase, {"id": "p", "chat_id": "7", "storage_path": "x"}, {})
         guardado = [c.args[0] for c in supabase.table.return_value.update.call_args_list if "estado" in c.args[0]]
         self.assertEqual(guardado[-1]["estado"], "error")
-        self.assertIn("Sin procedimientos", guardado[-1]["error_mensaje"])
+        self.assertIn("Texto ilegible", guardado[-1]["error_mensaje"])
         self.assertIsNone(enviar.call_args.args[2])
         self.assertIn("ni se te cobrará", enviar.call_args.args[1])
 

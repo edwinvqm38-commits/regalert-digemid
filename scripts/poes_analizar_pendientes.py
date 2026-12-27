@@ -40,6 +40,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 TABLE = "digemid_poes"
+# Con menos texto leido, la revision pagada juzgaria un manual que casi no vio.
+LECTURA_MINIMA_PCT = 50
 
 
 def _teclado_confirmacion(poes_id: str) -> list[list[dict]]:
@@ -61,12 +63,12 @@ def _mensaje_resultado(reporte_texto: str, cotizacion) -> str:
     )
 
 
-def _mensaje_sin_procedimientos(reporte_texto: str) -> str:
-    """Sin procedimientos la revision saldria vacia: no se ofrece ni se cobra."""
+def _mensaje_ilegible(reporte_texto: str) -> str:
+    """Con la mayor parte del texto sin leer la revision saldria vacia: no se ofrece ni se cobra."""
     return (
         "<b>Análisis de tu POES</b>\n\n"
         f"{escapar_html(reporte_texto)}\n\n"
-        "No reconocí ningún procedimiento en el documento, así que no puedo ofrecerte la revisión con IA ni se te "
+        "No pude leer la mayor parte del documento, así que no te ofrezco la revisión con IA ni se te "
         "cobrará nada. Comprueba que el PDF sea el manual completo y legible, y vuelve a subirlo con <code>/poes</code>."
     )
 
@@ -106,10 +108,10 @@ def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
         reporte_mecanico = asdict(reporte)
         reporte_mecanico["lectura_pct"] = reporte.lectura_pct
 
-        revisable = bool(reporte.procedimientos)
+        revisable = bool(reporte.procedimientos) and reporte.lectura_pct >= LECTURA_MINIMA_PCT
         supabase.table(TABLE).update({
             "estado": "cotizado" if revisable else "error",
-            "error_mensaje": None if revisable else "Sin procedimientos reconocibles: no se ofrece la revision con IA",
+            "error_mensaje": None if revisable else f"Texto ilegible ({reporte.lectura_pct:.0f}% leido): no se ofrece la revision con IA",
             "total_paginas": len(paginas_texto),
             "procedimiento_titulos": titulos,
             "paginas_texto": paginas_texto,
@@ -122,7 +124,7 @@ def procesar_pendiente(supabase, fila: dict, catalogo: dict) -> None:
 
         if not enviar_mensaje_telegram_chat(
             chat_id,
-            _mensaje_resultado(reporte_texto, cotizacion) if revisable else _mensaje_sin_procedimientos(reporte_texto),
+            _mensaje_resultado(reporte_texto, cotizacion) if revisable else _mensaje_ilegible(reporte_texto),
             _teclado_confirmacion(poes_id) if revisable else None,
         ):
             logger.warning("POES %s: analizado pero NO se pudo avisar al chat %s", poes_id, chat_id)

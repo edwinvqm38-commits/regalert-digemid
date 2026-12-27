@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 BASE = "https://www.gob.pe"
 AGENTE = {"User-Agent": "RegAlert-NormativaBuscador/1.0", "Accept-Language": "es-PE,es"}
 DELAY_SEGUNDOS = 1.5
-MAX_FICHAS = 4
+MAX_FICHAS = 10
 
 
 def fichas_que_coinciden(contenido: str, numero: str) -> list[str]:

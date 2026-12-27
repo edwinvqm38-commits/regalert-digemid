@@ -222,6 +222,21 @@ def aplicar_filtro_pendientes(query, args):
     )
 
 
+def solo_sin_procesar(query):
+    """Deja solo las paginas que la corrida diaria todavia puede adelantar.
+
+    Descarta las que ya tienen una propuesta de IA: la propuesta no cambia el
+    texto ni quality_score (espera revision humana), asi que sin este filtro se
+    elegia la misma pagina todos los dias. Descarta tambien las que esperan el
+    OCR masivo y las que se verificaron en blanco: tienen quality_score 0 y, al
+    ser mas de mil en un solo reglamento, llenaban la muestra de candidatas."""
+    return (
+        query.is_("metadata->openai_vision_ocr", "null")
+        .neq("extraction_method", "pending_ocr")
+        .neq("extraction_method", "verified_blank")
+    )
+
+
 def get_candidate_pages(supabase, args) -> list[dict]:
     if args.document_key:
         normas = (
@@ -246,6 +261,10 @@ def get_candidate_pages(supabase, args) -> list[dict]:
             query = query.eq("page_number", args.page_number)
         elif not args.all_pages:
             query = aplicar_filtro_pendientes(query, args)
+            # Solo en la corrida automatica: quien pide una norma o pagina
+            # concreta a mano puede querer rehacer una propuesta.
+            if getattr(args, "completar_un_reglamento", False):
+                query = solo_sin_procesar(query)
         pages = query.limit(args.limit).execute().data or []
         for page in pages:
             page["norma"] = norma
@@ -874,9 +893,11 @@ def elegir_norma_prioritaria(supabase, quality_below: float) -> dict | None:
     RPC), es solo para descubrir QUE normas tienen paginas pendientes; los
     conteos reales por norma (total/altas) si son exactos via count=exact."""
     muestra = (
-        supabase.table(PAGE_TABLE)
-        .select("norma_id")
-        .lt("quality_score", quality_below)
+        solo_sin_procesar(
+            supabase.table(PAGE_TABLE)
+            .select("norma_id")
+            .lt("quality_score", quality_below)
+        )
         .order("quality_score")
         .limit(_MUESTRA_PAGINAS_PENDIENTES)
         .execute()

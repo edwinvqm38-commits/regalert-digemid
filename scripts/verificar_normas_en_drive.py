@@ -1,16 +1,26 @@
-"""Comprueba, sin cambiar nada, que cada PDF de norma este en su carpeta de Drive.
+"""Comprueba que cada PDF de norma y de alerta este en su carpeta de Drive.
 
-Ruta esperada: DIGEMID/02_NORMATIVA/<document_key>/00_ORIGINAL/<archivo>. Se
-consulta Drive, no solo Supabase: alguien pudo mover o borrar un archivo.
+Rutas esperadas:
+  DIGEMID/02_NORMATIVA/<document_key>/00_ORIGINAL/<archivo>
+  DIGEMID/01_ALERTAS/<anio>/<document_key>/00_ORIGINAL/<archivo>
+
+Se consulta Drive, no solo Supabase: alguien pudo mover o borrar un archivo.
+Solo lee, salvo con --ordenar <norma>, que mueve el PDF de esa norma desde la
+carpeta de la norma a su subcarpeta 00_ORIGINAL.
 """
 
+import argparse
 import logging
 import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from download_normativa_pdfs_to_drive import get_supabase, load_env  # noqa: E402
+from download_normativa_pdfs_to_drive import (  # noqa: E402
+    drive_ensure_folder,
+    get_supabase,
+    load_env,
+)
 from google_drive_auth import get_drive_service  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -30,6 +40,27 @@ def ruta_de(item_id: str | None, items: dict[str, dict]) -> list[str]:
 def en_su_carpeta(document_key: str, ruta: list[str]) -> bool:
     nombre = document_key.replace("/", "-").replace("\\", "-")
     return ruta[-4:-1] == ["02_NORMATIVA", nombre, "00_ORIGINAL"]
+
+
+def alerta_en_su_carpeta(document_key: str, anio: str, ruta: list[str]) -> bool:
+    nombre = f"ALERTA-{document_key}".replace("/", "-").replace("\\", "-")
+    return ruta[-5:-1] == ["01_ALERTAS", anio, nombre, "00_ORIGINAL"]
+
+
+def ordenar_norma(service, clave: str, archivo: str, items: dict[str, dict]) -> None:
+    """Mueve el PDF de la carpeta de su norma a la subcarpeta 00_ORIGINAL."""
+    nombre = clave.replace("/", "-").replace("\\", "-")
+    ruta = ruta_de(archivo, items)
+    if ruta[-3:-1] != ["02_NORMATIVA", nombre]:
+        raise ValueError(f"{clave}: el PDF no esta suelto en su carpeta ({'/'.join(ruta)})")
+    carpeta = items[archivo]["parents"][0]
+    original = drive_ensure_folder(service, carpeta, "00_ORIGINAL", True, [])
+    items[original["id"]] = {"name": "00_ORIGINAL", "parents": [carpeta]}
+    items[archivo] = service.files().update(
+        fileId=archivo, addParents=original["id"], removeParents=carpeta,
+        fields="id, name, parents", supportsAllDrives=True,
+    ).execute()
+    logger.info("%s: movida a %s", clave, "/".join(ruta_de(archivo, items)))
 
 
 def listar(service, consulta: str) -> dict[str, dict]:
@@ -64,7 +95,25 @@ def archivos_registrados(supabase) -> list[tuple[str, str]]:
     return sorted((clave, archivo) for clave, archivo in pares if archivo)
 
 
+def informar_alertas(supabase, items: dict[str, dict]) -> None:
+    alertas = (
+        supabase.table("digemid_documentos").select("document_key, published_date, drive_file_id")
+        .eq("source_type", "alerta").order("document_key").limit(1000).execute().data or []
+    )
+    fuera = 0
+    for alerta in alertas:
+        ruta = ruta_de(alerta["drive_file_id"], items)
+        if not alerta_en_su_carpeta(alerta["document_key"], str(alerta["published_date"])[:4], ruta):
+            fuera += 1
+            logger.warning("Alerta %s: %s", alerta["document_key"], "/".join(ruta) or "no esta en Drive")
+    logger.info("Alertas registradas: %s | en su carpeta: %s | fuera: %s",
+                len(alertas), len(alertas) - fuera, fuera)
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ordenar", default="", help="Norma cuyo PDF se mueve a su 00_ORIGINAL.")
+    args = parser.parse_args()
     load_env()
     service = get_drive_service()
     correo = service.about().get(fields="user(emailAddress)").execute()["user"]["emailAddress"]
@@ -82,7 +131,10 @@ def main() -> int:
                         carpeta["id"], "/".join(ruta_de(carpeta["id"], items)))
     items.update(listar(service, "mimeType = 'application/pdf'"))
 
-    registrados = archivos_registrados(get_supabase())
+    supabase = get_supabase()
+    registrados = archivos_registrados(supabase)
+    if args.ordenar:
+        ordenar_norma(service, args.ordenar, dict(registrados)[args.ordenar], items)
     fuera = 0
     for clave, archivo in registrados:
         ruta = ruta_de(archivo, items)
@@ -91,6 +143,7 @@ def main() -> int:
             logger.warning("%s: %s", clave, "/".join(ruta) or "no esta en Drive")
     logger.info("Normas con PDF en Drive: %s | en su carpeta: %s | fuera: %s",
                 len(registrados), len(registrados) - fuera, fuera)
+    informar_alertas(supabase, items)
     return 0
 
 

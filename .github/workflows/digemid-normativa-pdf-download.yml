@@ -26,7 +26,7 @@ on:
           - "true"
 
       origen:
-        description: "web = una norma desde DIGEMID; storage = copiar a Drive los PDF ya guardados en Supabase; diagnostico = solo leer los PDF que ofrece DIGEMID; gobpe = solo buscar normas en gob.pe; verificar = solo comprobar que cada PDF este en su carpeta de Drive"
+        description: "web = una norma desde DIGEMID; storage = copiar a Drive los PDF ya guardados en Supabase; diagnostico = solo leer los PDF que ofrece DIGEMID; gobpe = solo buscar normas en gob.pe; verificar = comprobar que cada PDF este en su carpeta de Drive (con apply y una norma en document_keys, mueve su PDF a 00_ORIGINAL)"
         required: true
         default: "web"
         type: choice
@@ -131,7 +131,13 @@ jobs:
 
       - name: Comprobar que cada PDF este en su carpeta de Drive
         if: inputs.origen == 'verificar'
-        run: python scripts/verificar_normas_en_drive.py
+        env:
+          MODE: ${{ inputs.mode }}
+          DOCUMENT_KEYS: ${{ inputs.document_keys }}
+        run: |
+          CMD=(python scripts/verificar_normas_en_drive.py)
+          if [[ "$MODE" == "apply" && -n "$DOCUMENT_KEYS" ]]; then CMD+=(--ordenar "$DOCUMENT_KEYS"); fi
+          "${CMD[@]}"
 
       - name: Ejecutar descarga normativa PDF a Drive
         if: inputs.origen == 'web'

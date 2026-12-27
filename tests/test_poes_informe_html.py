@@ -312,6 +312,10 @@ class DosNivelesTest(unittest.TestCase):
         from agents.poes_informe_html import calcular_confianza
         self.assertEqual(calcular_confianza("c", {"estado_vigencia": "modificada"}, True)[0], "alta")
         self.assertEqual(calcular_confianza("c", {"estado_vigencia": "derogada"}, True)[0], "baja")
+        self.assertEqual(calcular_confianza("c", {"estado_vigencia": "derogada_parcialmente"}, True)[0], "alta")
+        self.assertIn("tuvo cambios", calcular_confianza("c", {"estado_vigencia": "modificada"}, True)[1])
+        self.assertEqual(calcular_confianza("c", {"estado_vigencia": "sin_verificar"}, True)[0], "baja")
+        self.assertIn("proyecto", calcular_confianza("c", {"estado_vigencia": "proyecto"}, True)[1])
 
 
 class VencidoUnificadoTest(unittest.TestCase):

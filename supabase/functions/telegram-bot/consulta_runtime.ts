@@ -1,4 +1,5 @@
 import { type ConfianzaRespuesta, evaluarConfianza } from "../_shared/confianza.ts";
+import { encabezadoNoRige } from "../_shared/vigencia.ts";
 import {
   type ConsultaEvidence,
   evaluateConsultaSafety,
@@ -383,7 +384,7 @@ export async function answerConsultaRuntime(
           "Falta configurar DEEPSEEK_API_KEY (principal) o GEMINI_API_KEY (respaldo)",
         );
       }
-      const answerWithOcrWarning = consolidateOcrWarning(answer, safeChunks);
+      const answerWithOcrWarning = encabezadoNoRige(safeChunks) + consolidateOcrWarning(answer, safeChunks);
       const response: ConsultaRespuesta = {
         answer: answerWithOcrWarning,
         sources: deps.sources(safeChunks),

@@ -44,6 +44,10 @@ ETIQUETA_VIGENCIA = {
     "vigente": ("Vigente", "ok"),
     "modificada": ("Modificada", "warn"),
     "derogada": ("Derogada", "bad"),
+    "derogada_parcialmente": ("Derogada en parte", "warn"),
+    "suspendida": ("Suspendida", "bad"),
+    "proyecto": ("Proyecto: no obliga", "bad"),
+    "sin_verificar": ("Vigencia sin verificar", "warn"),
 }
 ESTADO_CITA = {
     # estado -> (prioridad, descripcion, accion)
@@ -186,8 +190,13 @@ def calcular_confianza(cita: str | None, norma: dict | None, validado: bool) -> 
     vig = (norma.get("estado_vigencia") or "").lower()
     if vig == "derogada":
         return "baja", "la norma citada figura como derogada: verifica qué la reemplaza antes de actuar"
-    if vig not in ("vigente", "modificada"):
+    if vig == "proyecto":
+        return "baja", "la norma citada es solo un proyecto para comentarios: no obliga"
+    if vig not in ("vigente", "modificada", "derogada_parcialmente"):
         return "baja", "no se pudo confirmar la vigencia de la norma citada: verifícala antes de actuar"
+    if vig != "vigente":
+        aviso = "la norma citada tuvo cambios: comprueba que el artículo siga vigente"
+        return ("alta", f"cita literal verificada y requisito validado; {aviso}") if validado else ("media", f"cita literal verificada; {aviso}")
     if validado:
         return "alta", "cita literal verificada en una norma vigente y requisito validado por una persona"
     return "media", "cita literal verificada en una norma vigente; la interpretación es de la IA"
@@ -242,7 +251,7 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
             clave = ""  # observacion unificada sin norma propia: no se atribuye a una norma al azar
         norma = normas.get(clave)
         banderas = []
-        if norma and (norma.get("estado_vigencia") or "").lower() not in ("vigente", "modificada"):
+        if norma and (norma.get("estado_vigencia") or "").lower() not in ("vigente", "modificada", "derogada_parcialmente"):
             banderas.append("Verificar vigencia de la norma")
         elif not norma and clave:
             banderas.append("Norma fuera de la base: confirmar")

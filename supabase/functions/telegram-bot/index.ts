@@ -3,6 +3,7 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
 import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
 import { textoConfianza } from "../_shared/confianza.ts";
+import { advertenciaVigencia, debeCambiarEstado, etiquetaVigencia } from "../_shared/vigencia.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
 import {
@@ -2863,16 +2864,6 @@ function calcularEstadoVigencia(
   return undefined;
 }
 
-// Etiquetas para advertenciasDelBloque() (contexto de /consulta) y para
-// cualquier otro lugar que muestre estado_vigencia al usuario. "vigente" no
-// necesita etiqueta (es el default, no se avisa nada).
-const ETIQUETAS_ESTADO_VIGENCIA: Record<string, string> = {
-  modificada: "MODIFICADA",
-  derogada: "DEROGADA / SIN EFECTO",
-  derogada_parcialmente: "VIGENTE, CON UN ARTÍCULO DEROGADO",
-  suspendida: "SUSPENDIDA",
-};
-
 /** Genera un document_key para una norma que no existe en la base (solo se
  * conoce por mencion de otra norma que la deroga/modifica/etc). Si no hay
  * tipo+numero+anio completos (norma citada de forma ambigua) cae a un hash
@@ -3146,7 +3137,7 @@ function detectarConflictos(eslabones: EslabonVigencia[]): Map<string, EslabonVi
 async function construirReporteVigenciaNorma(documentKey: string): Promise<string> {
   const { data: norma } = await supabase
     .from("digemid_normas")
-    .select("id, document_key, titulo, estado_vigencia, derogacion_analizada")
+    .select("id, document_key, titulo, estado_vigencia, derogacion_analizada, vigencia_norma_fuente, vigencia_observacion")
     .eq("document_key", documentKey)
     .maybeSingle();
 
@@ -3169,13 +3160,14 @@ async function construirReporteVigenciaNorma(documentKey: string): Promise<strin
     `📜 <b>${escapeHtml(norma.document_key)}</b>${norma.titulo ? ` — ${escapeHtml(norma.titulo)}` : ""}`,
   ];
 
-  const etiquetaActual = norma.estado_vigencia && norma.estado_vigencia !== "vigente"
-    ? (ETIQUETAS_ESTADO_VIGENCIA[norma.estado_vigencia] ?? norma.estado_vigencia.toUpperCase())
-    : "VIGENTE";
   lineas.push(
-    `Estado confirmado según relaciones disponibles: <b>${etiquetaActual}</b> ` +
+    `Estado registrado: <b>${etiquetaVigencia(norma.estado_vigencia)}</b> ` +
       "(según la información cargada en el sistema; no descarta normas posteriores aún no ingresadas).",
   );
+  if (norma.vigencia_norma_fuente) {
+    lineas.push(`Norma que lo establece: <b>${escapeHtml(norma.vigencia_norma_fuente)}</b>.`);
+  }
+  if (norma.vigencia_observacion) lineas.push(`Nota: ${escapeHtml(norma.vigencia_observacion)}`);
 
   if (cadena.eslabones.length === 0) {
     lineas.push("", "No hay relaciones confirmadas que afecten a esta norma. Sin más eslabones que mostrar.");
@@ -3244,6 +3236,26 @@ async function construirReporteVigenciaNorma(documentKey: string): Promise<strin
   }
 
   return lineas.join("\n");
+}
+
+/** Guarda el estado que resulta de una relacion confirmada junto con la norma y
+ * la cita que lo sustentan. Un cambio menor no reemplaza a uno mayor. */
+async function aplicarEstadoVigencia(normaId: string, nuevo: string, relacion: any): Promise<void> {
+  const { data: actual } = await supabase
+    .from("digemid_normas")
+    .select("estado_vigencia")
+    .eq("id", normaId)
+    .maybeSingle();
+  if (!debeCambiarEstado(actual?.estado_vigencia, nuevo)) return;
+  await supabase
+    .from("digemid_normas")
+    .update({
+      estado_vigencia: nuevo,
+      vigencia_norma_fuente: relacion.norma_origen_document_key,
+      vigencia_cita: relacion.fragmento_fuente,
+      vigencia_comprobada_en: new Date().toISOString(),
+    })
+    .eq("id", normaId);
 }
 
 /** Resuelve (confirma o rechaza) una relacion de derogacion/modificacion
@@ -3317,7 +3329,7 @@ async function resolverRelacionDerogacion(
     } else if (encontrada.id) {
       normaAfectadaId = encontrada.id;
       if (estadoVigencia) {
-        await supabase.from("digemid_normas").update({ estado_vigencia: estadoVigencia }).eq("id", normaAfectadaId);
+        await aplicarEstadoVigencia(normaAfectadaId!, estadoVigencia, relacion);
       }
     } else {
       const documentKeyStub = construirDocumentKeyStub(
@@ -3337,7 +3349,7 @@ async function resolverRelacionDerogacion(
           titulo: relacion.descripcion_afectada,
           has_file: false,
           process_status: "stub_derogada",
-          estado_vigencia: estadoVigencia ?? "vigente",
+          estado_vigencia: estadoVigencia ?? "sin_verificar",
         })
         .select("id")
         .single();
@@ -3354,7 +3366,7 @@ async function resolverRelacionDerogacion(
       normaAfectadaId = normaCreada.id;
     }
   } else if (estadoVigencia) {
-    await supabase.from("digemid_normas").update({ estado_vigencia: estadoVigencia }).eq("id", normaAfectadaId);
+    await aplicarEstadoVigencia(normaAfectadaId!, estadoVigencia, relacion);
   }
 
   await supabase
@@ -4851,21 +4863,8 @@ function advertenciasDelBloque(chunk: any): string[] {
   // esta advertencia va ANTES del corte por revisado_manual de abajo.
   const advertencias: string[] = [];
 
-  if (chunk.estado_vigencia && chunk.estado_vigencia !== "vigente") {
-    // FASE 3: antes, cualquier estado distinto de "modificada" caia en
-    // "DEROGADA / SIN EFECTO" -incluyendo "derogada_parcialmente" y
-    // "suspendida", que NO significan lo mismo. Una norma con un solo
-    // articulo derogado sigue vigente en todo lo demas: decirle a la IA que
-    // la trate igual que una derogacion total es exactamente el error que
-    // se queria corregir en el dato (calcularEstadoVigencia) y que aqui se
-    // hubiera vuelto a cometer, ahora en la respuesta al usuario.
-    const etiqueta = ETIQUETAS_ESTADO_VIGENCIA[chunk.estado_vigencia] ?? chunk.estado_vigencia.toUpperCase();
-    const instruccion = chunk.estado_vigencia === "derogada_parcialmente"
-      ? "Sigue vigente en todo lo demás; solo un artículo o disposición puntual fue derogado por otra " +
-        "norma posterior. Acláraselo así al usuario -no digas que la norma completa está derogada."
-      : "No la presentes como norma vigente sin esa aclaración: dilo explícitamente en tu respuesta.";
-    advertencias.push(`⚠️ IMPORTANTE: esta norma está marcada como ${etiqueta}. ${instruccion}`);
-  }
+  const vigencia = advertenciaVigencia(chunk.estado_vigencia, chunk.vigencia_norma_fuente);
+  if (vigencia) advertencias.push(vigencia);
 
   if (chunk.revisado_manual) return advertencias;
 
@@ -5735,7 +5734,7 @@ const MAX_PAGINAS_NORMA_PUNTUAL = 25;
 async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent) {
   const { data: norma, error: errorNorma } = await supabase
     .from("digemid_normas")
-    .select("id, document_key, titulo, fecha_publicacion, source_url, pdf_url, estado_vigencia")
+    .select("id, document_key, titulo, fecha_publicacion, source_url, pdf_url, estado_vigencia, vigencia_norma_fuente")
     .eq("document_key", documentKey)
     .maybeSingle();
 
@@ -5850,6 +5849,7 @@ function paginaComoChunk(pagina: any, norma: any) {
     metadata: pagina.metadata,
     posible_formula: pagina.posible_formula,
     estado_vigencia: norma.estado_vigencia,
+    vigencia_norma_fuente: norma.vigencia_norma_fuente,
   };
 }
 
@@ -6029,7 +6029,7 @@ ${BANNER_MARCA_HTML}
     <div class="meta">${escapeHtml(norma.titulo ?? "")}</div>
     <div class="meta">Publicada: ${escapeHtml(norma.fecha_publicacion ?? "sin fecha")}</div>
     <span class="estado ${norma.estado_vigencia === "vigente" ? "vigente" : "otro"}">
-      ${escapeHtml(norma.estado_vigencia ?? "sin estado registrado")}
+      ${escapeHtml(etiquetaVigencia(norma.estado_vigencia))}
     </span>
   </div>
 
@@ -6559,7 +6559,7 @@ function formatNormaDetail(detail: Awaited<ReturnType<typeof getNormaDetail>>): 
     derogadaPor,
   } = detail;
   const fecha = norma.fecha_publicacion ?? norma.fecha_promulgacion ?? "Sin fecha";
-  const vigencia = norma.estado_vigencia ?? "sin confirmar";
+  const vigencia = norma.estado_vigencia ?? "sin_verificar";
 
   const lines = [
     `📚 <b>${escapeHtml(norma.document_key)}</b>`,
@@ -6567,7 +6567,7 @@ function formatNormaDetail(detail: Awaited<ReturnType<typeof getNormaDetail>>): 
     "",
     `📅 <b>Publicación:</b> ${escapeHtml(fecha)}`,
     `🏛️ <b>Entidad:</b> ${escapeHtml(norma.entidad_emisora ?? "No registrada")}`,
-    `⚖️ <b>Vigencia:</b> ${escapeHtml(vigencia)}`,
+    `⚖️ <b>Vigencia:</b> ${escapeHtml(etiquetaVigencia(vigencia))}`,
   ];
 
   if (vigencia === "derogada" && derogadaPor?.norma_origen_document_key) {

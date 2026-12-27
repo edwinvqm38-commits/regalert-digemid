@@ -43,7 +43,7 @@ def fichas_que_coinciden(contenido: str, numero: str) -> list[str]:
 
 
 def buscar(numero: str, institucion: str) -> None:
-    respuesta = requests.get(f"{BASE}/institucion/{institucion}/normas-legales?term={quote(numero)}", headers=AGENTE, timeout=60)
+    respuesta = requests.get(f"{BASE}/institucion/{institucion}/normas-legales?filter%5Bterms%5D={quote(numero)}", headers=AGENTE, timeout=60)
     if not respuesta.ok:
         logger.info("%s -> HTTP %s", numero, respuesta.status_code)
         return

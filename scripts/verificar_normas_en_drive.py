@@ -97,17 +97,26 @@ def archivos_registrados(supabase) -> list[tuple[str, str]]:
 
 def informar_alertas(supabase, items: dict[str, dict]) -> None:
     alertas = (
-        supabase.table("digemid_documentos").select("document_key, published_date, drive_file_id")
+        supabase.table("digemid_documentos").select("document_key, published_date, drive_file_id, raw")
         .eq("source_type", "alerta").order("document_key").limit(1000).execute().data or []
     )
-    fuera = 0
+    fuera, sueltos = 0, 0
     for alerta in alertas:
+        clave, anio = alerta["document_key"], str(alerta["published_date"])[:4]
         ruta = ruta_de(alerta["drive_file_id"], items)
-        if not alerta_en_su_carpeta(alerta["document_key"], str(alerta["published_date"])[:4], ruta):
+        if alerta_en_su_carpeta(clave, anio, ruta):
+            continue
+        # Las primeras alertas se subieron sueltas y despues se copiaron a su
+        # carpeta; Supabase sigue apuntando al archivo suelto.
+        copia = ((alerta.get("raw") or {}).get("drive_structure") or {}).get("copied_pdf_drive_file_id")
+        if alerta_en_su_carpeta(clave, anio, ruta_de(copia, items)):
+            sueltos += 1
+            logger.info("Alerta %s: en su carpeta; duplicado suelto %s", clave, "/".join(ruta))
+        else:
             fuera += 1
-            logger.warning("Alerta %s: %s", alerta["document_key"], "/".join(ruta) or "no esta en Drive")
-    logger.info("Alertas registradas: %s | en su carpeta: %s | fuera: %s",
-                len(alertas), len(alertas) - fuera, fuera)
+            logger.warning("Alerta %s: %s", clave, "/".join(ruta) or "no esta en Drive")
+    logger.info("Alertas registradas: %s | en su carpeta: %s | fuera: %s | con duplicado suelto: %s",
+                len(alertas), len(alertas) - fuera, fuera, sueltos)
 
 
 def main() -> int:
@@ -126,8 +135,8 @@ def main() -> int:
 
     items = listar(service, f"mimeType = '{CARPETA}'")
     for carpeta in items.values():
-        if carpeta["name"] == "02_NORMATIVA":
-            logger.info("Carpeta de normas: https://drive.google.com/drive/folders/%s en %s",
+        if carpeta["name"] in ("01_ALERTAS", "02_NORMATIVA"):
+            logger.info("Carpeta: https://drive.google.com/drive/folders/%s en %s",
                         carpeta["id"], "/".join(ruta_de(carpeta["id"], items)))
     items.update(listar(service, "mimeType = 'application/pdf'"))
 

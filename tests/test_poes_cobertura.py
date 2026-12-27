@@ -82,6 +82,29 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ValidadoPorPersonaTest(unittest.TestCase):
+    def test_solo_un_chat_id_cuenta_como_persona(self):
+        from agents.poes_revision_ia import validado_por_persona
+        for v in ("123456", "-100123", 123456):
+            self.assertTrue(validado_por_persona(v), v)
+        for v in (None, "", "claude:revision-2026-12-22", "chatgpt:ok", "claude:revision (propuesta chatgpt:ok)"):
+            self.assertFalse(validado_por_persona(v), v)
+
+    def test_la_marca_llega_del_requisito_al_informe(self):
+        import json
+        from dataclasses import asdict
+        from agents.poes_informe_html import _Referencias, construir_filas
+        from agents.poes_revision_ia import parsear_cobertura
+        normas = {"N1": {"document_key": "N1", "estado_vigencia": "vigente"}}
+        for marca, nivel, texto in (("claude:revision-2026-12-22", "media", "falta que lo valide una persona"),
+                                    ("123456", "alta", "validado por una persona")):
+            req = {"id": "r", "tema": "T", "requisito": "Registrar", "norma_ref": "N1", "cita": "texto", "validado_por": marca}
+            hs, _ = parsear_cobertura(json.dumps({"cobertura": [{"id": "r", "estado": "falta"}]}), [req], "P")
+            fila = construir_filas({}, {"hallazgos": [asdict(h) for h in hs]}, normas, _Referencias())[0]
+            self.assertEqual((fila.confianza, fila.nivel), (nivel, 1))
+            self.assertIn(texto, fila.confianza_motivo)
+
+
 class ConfianzaFilaTest(unittest.TestCase):
     def test_reglas(self):
         from agents.poes_informe_html import calcular_confianza

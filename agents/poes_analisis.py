@@ -261,6 +261,8 @@ def analizar_poes(
             resumen["no_esta_en_base"].append(etiqueta)
             continue
         estado = (hallado[1] or "").lower()
+        if estado == "derogada_parcialmente":
+            estado = "modificada"
         resumen[estado if estado in ("vigente", "modificada", "derogada") else "otro_estado"].append(etiqueta)
     r.normas = {k: v for k, v in resumen.items() if v}
     return r

@@ -44,6 +44,10 @@ ETIQUETA_VIGENCIA = {
     "vigente": ("Vigente", "ok"),
     "modificada": ("Modificada", "warn"),
     "derogada": ("Derogada", "bad"),
+    "derogada_parcialmente": ("Derogada en parte", "warn"),
+    "suspendida": ("Suspendida", "bad"),
+    "proyecto": ("Proyecto: no obliga", "bad"),
+    "sin_verificar": ("Vigencia sin verificar", "warn"),
 }
 ESTADO_CITA = {
     # estado -> (prioridad, descripcion, accion)
@@ -171,14 +175,16 @@ class Fila:
     referencia: str = ""  # norma, vigencia y fecha de publicacion (de la base, no de la IA)
     confianza: str = ""  # alta | media | baja (calculada por codigo, no por la IA)
     confianza_motivo: str = ""
-    # 1 = respaldado por un requisito validado (o citas/estructura del documento); 2 = sugerencia de la IA.
+    # 1 = respaldado por un requisito de la matriz (o citas/estructura del documento); 2 = sugerencia de la IA.
     nivel: int = 1
 
 
 
-def calcular_confianza(cita: str | None, norma: dict | None, validado: bool) -> tuple[str, str]:
+def calcular_confianza(cita: str | None, norma: dict | None, validado: bool, revisado_ia: bool = False) -> tuple[str, str]:
     """Confianza de una observacion, calculada con reglas (nunca decidida por la IA).
-    Mide el respaldo documental, no que la interpretacion sea juridicamente correcta."""
+    Mide el respaldo documental, no que la interpretacion sea juridicamente correcta.
+    `validado`: una persona valido el requisito. `revisado_ia`: solo lo reviso una IA."""
+    sin_persona = "; el requisito lo revisó una IA y falta que lo valide una persona" if revisado_ia and not validado else ""
     if not cita:
         return "baja", "sin cita literal verificable en la norma: confirma el artículo con el Director Técnico"
     if not norma:
@@ -186,11 +192,16 @@ def calcular_confianza(cita: str | None, norma: dict | None, validado: bool) -> 
     vig = (norma.get("estado_vigencia") or "").lower()
     if vig == "derogada":
         return "baja", "la norma citada figura como derogada: verifica qué la reemplaza antes de actuar"
-    if vig not in ("vigente", "modificada"):
+    if vig == "proyecto":
+        return "baja", "la norma citada es solo un proyecto para comentarios: no obliga"
+    if vig not in ("vigente", "modificada", "derogada_parcialmente"):
         return "baja", "no se pudo confirmar la vigencia de la norma citada: verifícala antes de actuar"
+    if vig != "vigente":
+        aviso = "la norma citada tuvo cambios: comprueba que el artículo siga vigente"
+        return ("alta", f"cita literal verificada y requisito validado por una persona; {aviso}") if validado else ("media", f"cita literal verificada; {aviso}{sin_persona}")
     if validado:
         return "alta", "cita literal verificada en una norma vigente y requisito validado por una persona"
-    return "media", "cita literal verificada en una norma vigente; la interpretación es de la IA"
+    return "media", "cita literal verificada en una norma vigente" + (sin_persona or "; la interpretación es de la IA")
 
 
 def _huella(h: dict) -> tuple:
@@ -242,7 +253,7 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
             clave = ""  # observacion unificada sin norma propia: no se atribuye a una norma al azar
         norma = normas.get(clave)
         banderas = []
-        if norma and (norma.get("estado_vigencia") or "").lower() not in ("vigente", "modificada"):
+        if norma and (norma.get("estado_vigencia") or "").lower() not in ("vigente", "modificada", "derogada_parcialmente"):
             banderas.append("Verificar vigencia de la norma")
         elif not norma and clave:
             banderas.append("Norma fuera de la base: confirmar")
@@ -269,7 +280,8 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
         pagina_txt = ", ".join(dict.fromkeys(paginas))
         nums = [int(i.get("pagina") or i.get("pagina_inicio")) for i in items if i.get("pagina") or i.get("pagina_inicio")]
         conf, conf_motivo = calcular_confianza(
-            con_cita.get("cita"), norma, any(i.get("origen") == "requisito_validado" for i in items)
+            con_cita.get("cita"), norma, con_cita.get("validado_por_persona") is True,
+            revisado_ia=con_cita.get("origen") == "requisito_validado",
         )
         return Fila(
             origen="A", grupo=grupo, confianza=conf, confianza_motivo=conf_motivo, sev=principal.get("severidad", "baja"),
@@ -675,7 +687,7 @@ def construir_informe_html(
 
     if filas_n2:
         w('<section id="sugerencias"><h2>3. Sugerencias de la IA (sin cita verificable en la norma)</h2>')
-        w('<p class="nota">Son opiniones de la IA que <b>no</b> se pudieron respaldar con un requisito validado. '
+        w('<p class="nota">Son opiniones de la IA que <b>no</b> se pudieron respaldar con una cita de la norma. '
           'Úsalas solo como ayuda y confirma con tu Director Técnico antes de cambiar el POES.</p>')
         for f in filas_n2:
             cid = _e(f.codigo)

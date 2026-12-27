@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   calcularFechaFinPago,
   conceptoPoes,
+  limiteDiarioPlan,
   normalizarCodigoOperacion,
   poesIdDeConcepto,
   suscripcionVigente,
@@ -51,4 +52,12 @@ test("codigo de operacion: rechaza lo que no es un codigo", () => {
 test("concepto de pago: distingue un POES de un plan", () => {
   assert.equal(poesIdDeConcepto(conceptoPoes("abc-1")), "abc-1");
   assert.equal(poesIdDeConcepto("basico"), null);
+});
+
+test("cupo diario: empresarial no tiene limite y los demas conservan el suyo", () => {
+  assert.equal(limiteDiarioPlan("empresarial"), null);
+  assert.equal(limiteDiarioPlan("consultoria"), 100);
+  assert.equal(limiteDiarioPlan("basico"), 30);
+  assert.equal(limiteDiarioPlan("gratis"), 5);
+  assert.equal(limiteDiarioPlan("desconocido"), 5);
 });

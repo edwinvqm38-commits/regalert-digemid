@@ -92,7 +92,7 @@ def get_pending_normas(
 ) -> list[dict]:
     query = (
         supabase.table(NORMAS_TABLE)
-        .select("id, document_key, pdf_url, file_name, titulo, process_status, raw")
+        .select("id, document_key, pdf_url, file_name, file_storage_path, titulo, process_status, raw")
         .not_.is_("pdf_url", "null")
         .neq("pdf_url", "")
     )
@@ -191,6 +191,30 @@ def download_pdf(url: str, local_path: Path) -> Path:
         return local_path
 
     raise RuntimeError(f"No se pudo descargar {url} tras {MAX_REINTENTOS_429} intentos (429)")
+
+
+def obtener_pdf(supabase, norma: dict, local_path: Path) -> bool:
+    """Descarga el PDF oficial; si la web lo niega, usa la copia ya respaldada.
+
+    Devuelve True si vino de la web y False si salio de nuestro Storage. Sin
+    copia propia se conserva el error original de la descarga.
+    """
+    try:
+        download_pdf(norma["pdf_url"], local_path)
+        return True
+    except PdfDownloadError as error:
+        object_path = norma.get("file_storage_path")
+        if not object_path:
+            raise
+        contenido = supabase.storage.from_(STORAGE_BUCKET).download(object_path)
+        if not contenido.startswith(b"%PDF"):
+            raise
+        local_path.write_bytes(contenido)
+        logger.warning(
+            "%s: la web respondio HTTP %s; se usa la copia respaldada %s",
+            norma["document_key"], error.status_code, object_path,
+        )
+        return False
 
 
 def respaldar_pdf(supabase, object_path: str, local_path: Path) -> None:
@@ -818,7 +842,7 @@ def main():
 
         try:
             local_path = temp_dir / file_name
-            download_pdf(pdf_url, local_path)
+            desde_web = obtener_pdf(supabase, norma, local_path)
 
             # Extraer y validar el documento completo antes de cualquier
             # escritura. Nunca se vacía primero el corpus existente.
@@ -841,10 +865,11 @@ def main():
             # Respaldo del PDF como evidencia durable (reusa el archivo ya descargado).
             object_path = f"normas/{document_key}/{file_name}"
             try:
-                respaldar_pdf(supabase, object_path, local_path)
-                supabase.table(NORMAS_TABLE).update(
-                    {"file_storage_path": object_path}
-                ).eq("id", norma["id"]).execute()
+                if desde_web:
+                    respaldar_pdf(supabase, object_path, local_path)
+                    supabase.table(NORMAS_TABLE).update(
+                        {"file_storage_path": object_path}
+                    ).eq("id", norma["id"]).execute()
             except Exception:
                 logger.exception("No se pudo respaldar el PDF de %s (se continúa con el texto).", document_key)
 

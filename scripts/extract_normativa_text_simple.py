@@ -321,22 +321,43 @@ def _verify_legacy_persistence(supabase, norma_id: str, expected_numbers: list[i
     return rows
 
 
-MIN_PALABRAS_COMUNES_MISMA_PAGINA = 0.5
+MIN_PARECIDO_MISMA_PAGINA = 0.3
+VENTAJA_DE_OTRA_PAGINA = 0.15
 
 
-def _es_la_misma_pagina(guardado: str, candidato: str) -> bool:
-    """Compara dos lecturas por las palabras que comparten.
+def _pares_de_palabras(texto: str) -> set[tuple[str, str]]:
+    palabras = re.findall(r"\w+", normalize_text(texto).lower())
+    return set(zip(palabras, palabras[1:]))
 
-    El OCR cambia letras sueltas, pero dos lecturas de la misma pagina
-    coinciden en la mayoria de sus palabras y dos paginas distintas no.
+
+def _parecido(a: set, b: set) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def paginas_movidas(guardadas: dict[int, dict], nuevas: dict[int, str]) -> set[int]:
+    """Numeros cuyo texto guardado ya no es el de esa pagina del PDF.
+
+    Se comparan pares de palabras seguidas: las listas y anexos repiten las
+    mismas palabras en paginas vecinas. Una pagina esta movida si se parece
+    claramente mas a otra pagina del PDF, o si no se parece a la suya. Lo
+    segundo no basta en las revisadas a mano: un formulario transcrito difiere
+    mucho de su OCR.
     """
-    a, b = (
-        {p for p in re.findall(r"[^\W\d_]{4,}|\d{3,}", texto.lower())}
-        for texto in (guardado, candidato)
-    )
-    if not a or not b:
-        return a == b
-    return len(a & b) / min(len(a), len(b)) >= MIN_PALABRAS_COMUNES_MISMA_PAGINA
+    pares_nuevos = {numero: _pares_de_palabras(texto) for numero, texto in nuevas.items()}
+    movidas = set()
+    for numero, fila in guardadas.items():
+        pares = _pares_de_palabras(fila.get("text_normalized") or fila.get("text_raw") or "")
+        if numero not in pares_nuevos or not pares:
+            continue
+        propio = _parecido(pares, pares_nuevos[numero])
+        otro = max(
+            (_parecido(pares, p) for n, p in pares_nuevos.items() if n != numero), default=0.0
+        )
+        if otro >= max(MIN_PARECIDO_MISMA_PAGINA, propio + VENTAJA_DE_OTRA_PAGINA) or (
+            propio < MIN_PARECIDO_MISMA_PAGINA and fila.get("revisado_manual") is not True
+        ):
+            movidas.add(numero)
+    return movidas
 
 
 def write_pages(supabase, norma_id: str, extracciones, pdf_unido: bool = False) -> dict:
@@ -437,16 +458,9 @@ def write_pages(supabase, norma_id: str, extracciones, pdf_unido: bool = False) 
         if row.get("id") and row.get("page_number") is not None
     }
 
-    def cambio_de_pagina(payload: dict) -> bool:
-        existing = existing_by_page.get(payload["page_number"])
-        if not pdf_unido or not existing:
-            return False
-        guardado = normalize_text(existing.get("text_normalized") or existing.get("text_raw"))
-        return bool(guardado) and not _es_la_misma_pagina(
-            guardado, normalize_text(payload.get("text_normalized"))
-        )
-
-    movidas = {p["page_number"] for p in prepared if cambio_de_pagina(p)}
+    movidas = paginas_movidas(
+        existing_by_page, {p["page_number"]: p["text_normalized"] for p in prepared}
+    ) if pdf_unido else set()
     revisadas = sorted(
         n for n in movidas if existing_by_page[n].get("revisado_manual") is True
     )

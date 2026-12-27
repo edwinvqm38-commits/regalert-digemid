@@ -161,6 +161,26 @@ class TestExtractNormativaTextSimpleSafeWrite(unittest.TestCase):
             )
         self.assertEqual(db.actions, [])
 
+    def test_pdf_unido_distingue_paginas_vecinas_de_un_mismo_listado(self):
+        listas = [
+            " ".join(f"{nombre} tableta {n} mg" for nombre in nombres)
+            for n, nombres in ((5, ("aaa", "bbb", "ccc")), (5, ("ccc", "bbb", "aaa")), (5, ("bbb", "aaa", "ccc")))
+        ]
+        db = Database([self._pagina(1, listas[1]), self._pagina(2, listas[1])])
+
+        simple.write_pages(
+            db, "norma-1", [extraction(n, t, 0.8) for n, t in enumerate(listas, 1)], pdf_unido=True
+        )
+
+        self.assertEqual([p["text_normalized"] for p in db.pages], listas)
+
+    def test_pdf_unido_conserva_un_formulario_transcrito_a_mano(self):
+        db = Database([self._pagina(1, "Formulario: nombre, cargo, firma", revisado_manual=True)])
+
+        simple.write_pages(db, "norma-1", [extraction(1, "FORMU ARIO n0mbre")], pdf_unido=True)
+
+        self.assertEqual(db.pages[0]["text_normalized"], "Formulario: nombre, cargo, firma")
+
     def test_non_contiguous_preparation_fails_before_writes(self):
         db = Database()
 

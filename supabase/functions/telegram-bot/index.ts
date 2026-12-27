@@ -3,7 +3,18 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
 import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
 import { MODELO_DEEPSEEK } from "../_shared/deepseek.ts";
-import { textoConfianza } from "../_shared/confianza.ts";
+import { escapeHtml, formatConsultaAnswer } from "./negrita_html.ts";
+import { formatearFecha, nombreNorma, nombrarNormas } from "./nombre_norma.ts";
+import {
+  avisosParaPersona,
+  lineasRelaciones,
+  mensajeConsulta,
+  relacionesParaMensaje,
+  separarCuerpo,
+  textoParaAudio,
+} from "./respuesta_formato.ts";
+import { esOcrSinRevisar, parrafosLegibles, textoDePagina } from "./texto_legible.ts";
+import { evaluarConfianza } from "../_shared/confianza.ts";
 import { advertenciaVigencia, debeCambiarEstado, etiquetaVigencia } from "../_shared/vigencia.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
@@ -137,12 +148,14 @@ PAGINA donde esta el sustento. Cada bloque del contexto indica su document_key y
 su numero de pagina.
 - No reemplazas al Director Tecnico ni a la autoridad sanitaria; tu respuesta \
 es informativa, no una decision regulatoria.
-- Si el bloque que usaste para responder trae una linea "ADVERTENCIA DE \
-CONFIABILIDAD", tu respuesta se apoya en una transcripcion no verificada por \
-un humano (posible error de OCR, tabla aplanada a texto, o formula/notacion \
-tecnica). En ese caso agrega una linea final: "⚠️ Verificar con el PDF \
-original: [motivo breve]". No uses ese aviso si el bloque no trae la \
-advertencia — no le bajes confianza a contenido ya verificado.
+- La vigencia de la norma y la lectura por OCR se avisan aparte, de forma \
+automatica: no agregues avisos generales sobre OCR, encabezados deformados o \
+que la norma fue modificada. Si la pregunta trata de eso, o si el contexto dice \
+que otra norma cambio o derogo justo el articulo consultado, explicalo en la \
+respuesta. Nunca afirmes que una norma sigue vigente si el contexto no lo dice.
+- Solo si el bloque usado advierte de una TABLA o FORMULA y tu respuesta se \
+apoya en ella, agrega una linea final: "⚠️ Verificar con el PDF original: \
+[motivo breve]".
 - Para resaltar nombres de productos, numeros de alerta/norma y terminos clave, \
 usa negrita en formato HTML de Telegram: <b>texto</b>. No uses markdown (**texto**).
 
@@ -151,13 +164,14 @@ rapido en un celular:
 
 <b>[resumen de la respuesta en una sola linea, en negrita]</b>
 
-[2 a 4 lineas de detalle de apoyo, con terminos clave en <b>negrita</b>]
+[2 a 4 puntos de apoyo, uno por linea, cada uno empieza con "• " y tiene como \
+maximo 30 palabras; en cada punto pon en <b>negrita</b> solo lo mas importante: \
+quien debe cumplir, que debe hacer, plazos, montos o productos]
 
-📌 Fuente: <b>[numero de alerta o codigo de norma]</b> — [fecha], pag. [numero de pagina]
+📌 Fuente: <b>[numero de alerta o codigo de norma]</b>, art. [numero, si aplica], \
+pag. [numero de pagina] ([fecha])
 
-[SOLO si el bloque usado trae "ADVERTENCIA DE CONFIABILIDAD": una linea final \
-"⚠️ Verificar con el PDF original: [motivo breve]". Omite esta linea por completo \
-si no aplica.]
+[Una linea "📌 Fuente:" por cada documento usado.]
 
 No agregues secciones adicionales ni encabezados fuera de esta estructura. El link \
 oficial del documento se muestra aparte en un boton, no lo incluyas en el texto.`;
@@ -208,62 +222,6 @@ type TelegramUpdate = {
     data?: string;
   };
 };
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
-
-/** Formatea la negrita que el modelo puede haber usado, en cualquiera de
- * los dos formatos (HTML real <b>texto</b> o markdown **texto**), y escapa
- * todo lo demas por seguridad.
- *
- * El modelo a veces envuelve TODO el resumen en <b> y ADEMAS envuelve un
- * termino clave adentro en su propio <b> anidado (HTML invalido: un <b>
- * dentro de otro <b> no tiene sentido, pero el modelo lo escribe igual
- * porque el prompt solo pide "usa <b> para el resumen" Y "usa <b> para
- * terminos clave" sin aclarar que no se combinen). Confirmado en produccion
- * con "<b>La <b>RM-727-2025/MINSA</b> no contiene ninguna tabla...</b>":
- * un simple regex de a-o-b <b>...<\/b> empareja el <b> exterior con el
- * primer <\/b> que encuentra (el del <b> interior), dejando el <\/b>
- * exterior suelto como texto literal. Por eso esto colapsa cualquier nivel
- * de anidamiento a un solo par <b>...</b> en vez de emparejar por regex. */
-function formatConsultaAnswer(rawAnswer: string): string {
-  // Fase 1: markdown **texto** -> <b>texto</b> reales (sin escapar todavia;
-  // puede introducir mas anidamiento, la fase 2 lo colapsa igual).
-  const conNegritaHtml = rawAnswer.replace(/\*\*([\s\S]+?)\*\*/g, "<b>$1</b>");
-
-  // Fase 2: recorre el texto token por token (<b>, </b>, o cualquier otra
-  // cosa) llevando la profundidad de anidamiento; solo emite el PRIMER <b>
-  // que abre y el <\/b> que lo cierra a profundidad 0, todo lo demas
-  // (aperturas/cierres anidados) se descarta sin emitir nada.
-  const tokens = conNegritaHtml.split(/(<b>|<\/b>)/);
-  let profundidad = 0;
-  let resultado = "";
-
-  for (const token of tokens) {
-    if (token === "<b>") {
-      if (profundidad === 0) resultado += "<b>";
-      profundidad++;
-      continue;
-    }
-    if (token === "</b>") {
-      if (profundidad > 0) {
-        profundidad--;
-        if (profundidad === 0) resultado += "</b>";
-      }
-      continue;
-    }
-    resultado += escapeHtml(token);
-  }
-
-  // Si el modelo se olvido de cerrar la negrita, se cierra aqui en vez de
-  // dejar el tag abierto y romper el resto del mensaje.
-  if (profundidad > 0) resultado += "</b>";
-  return resultado;
-}
 
 function isAllowed(chatId: string): boolean {
   if (!BOT_ALLOWED_CHAT_IDS.trim()) {
@@ -1570,7 +1528,10 @@ function bloqueTablaAHtml(filas: string[][], indiceSeparador: number): string {
 /** Recorre el texto de una pagina y, cada vez que encuentra un bloque
  * Markdown "| ... |" que parece tabla real, lo reemplaza por un <table>
  * HTML; el resto del texto queda como <pre> normal. */
-function renderTextoConTablasHtml(texto: string): string {
+function renderTextoConTablasHtml(
+  texto: string,
+  renderTexto: (t: string) => string = (t) => `<pre>${escapeHtml(t)}</pre>`,
+): string {
   const lineas = texto.split("\n");
   const partes: string[] = [];
   let bufferTexto: string[] = [];
@@ -1578,7 +1539,7 @@ function renderTextoConTablasHtml(texto: string): string {
 
   const flushTexto = () => {
     if (bufferTexto.length) {
-      partes.push(`<pre>${escapeHtml(bufferTexto.join("\n"))}</pre>`);
+      partes.push(renderTexto(bufferTexto.join("\n")));
       bufferTexto = [];
     }
   };
@@ -4910,6 +4871,7 @@ function buildConsultaContext(chunks: any[]) {
         headerParts.push(chunk.published_date ?? "sin fecha");
       }
       headerParts.push(`pagina ${chunk.page_number}`);
+      if (chunk.articulo_solicitado) headerParts.push(`texto del articulo ${chunk.articulo_solicitado}`);
       const bloque = [`[${headerParts.join(" - ")}]`];
       if (thematicMetadata) bloque.push(thematicMetadata);
 
@@ -5801,7 +5763,7 @@ async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent
           (data?.length ?? 0) === windowLimit,
         );
         if (selection.status === "found") {
-          paginas = selection.pages;
+          paginas = selection.pages.map((p) => ({ ...p, articulo_solicitado: article }));
           break;
         }
         // Si una coincidencia estructural válida supera el máximo, no probar
@@ -5826,7 +5788,7 @@ async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent
     const { data, error } = await supabase
       .from("digemid_norma_relaciones")
       .select(
-        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
+        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, articulos_afectados, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
       )
       .or(`norma_origen_id.eq.${norma.id},norma_afectada_id.eq.${norma.id}`);
 
@@ -5843,7 +5805,7 @@ function paginaComoChunk(pagina: any, norma: any) {
     title: norma.titulo,
     published_date: norma.fecha_publicacion,
     page_number: pagina.page_number,
-    text_content: pagina.text_normalized ?? pagina.text_raw ?? "",
+    text_content: textoDePagina(pagina),
     detail_url: norma.pdf_url ?? norma.source_url ?? "",
     quality_score: pagina.quality_score,
     revisado_manual: pagina.revisado_manual,
@@ -5851,6 +5813,7 @@ function paginaComoChunk(pagina: any, norma: any) {
     ocr_used: pagina.ocr_used,
     source_asset_id: pagina.source_asset_id,
     article_match_method: pagina.article_match_method,
+    articulo_solicitado: pagina.articulo_solicitado,
     has_tables: pagina.has_tables,
     tabla_verificada: pagina.tabla_verificada,
     metadata: pagina.metadata,
@@ -5881,7 +5844,9 @@ function sufijoConfianzaRelacion(r: any): string {
  * `estado`. Incluye confidence_score/ai_reasoning (FASE 1) para que el
  * modelo pueda ponderar una relacion pendiente en vez de tratarla igual que
  * una ya confirmada por un humano. */
-function formatRelacionesComoContexto(relaciones: any[], norma: any): string {
+function formatRelacionesComoContexto(todas: any[], norma: any): string {
+  // Una relacion rechazada por una persona es un dato falso: no va al modelo.
+  const relaciones = todas.filter((r) => r.estado !== "rechazada");
   if (!relaciones.length) return "";
 
   const lineas = [
@@ -5900,39 +5865,6 @@ function formatRelacionesComoContexto(relaciones: any[], norma: any): string {
       lineas.push(
         `- ${norma.document_key} fue afectada (${r.tipo_relacion}) por ${r.norma_origen_document_key ?? "otra norma"}. ` +
           `Estado: ${r.estado}.` + sufijoConfianzaRelacion(r),
-      );
-    }
-  }
-
-  return lineas.join("\n");
-}
-
-/** Version legible para el USUARIO (no para el modelo) de las relaciones
- * normativas de una norma: mismo contenido que formatRelacionesComoContexto,
- * pero en <b> reales (sin escapar aqui — formatConsultaAnswer se encarga de
- * escapar y convertir negrita en una sola pasada al armar el mensaje final,
- * asi que escapar aqui tambien dejaria el texto escapado dos veces). */
-function formatRelacionesParaUsuario(relaciones: any[], norma: any): string {
-  if (!relaciones.length) return "";
-
-  const lineas = [
-    "",
-    "📚 <b>Otras normas a tener en cuenta</b> (relación detectada automáticamente, verifica antes de asumirla como definitiva):",
-  ];
-
-  for (const r of relaciones) {
-    const etiquetaEstado = r.estado === "verificada" ? "verificada" : "sin verificar por un humano";
-    if (r.norma_origen_id === norma.id) {
-      lineas.push(
-        `• <b>${norma.document_key}</b> ${r.tipo_relacion} a ${r.tipo_norma_afectada ?? "norma"} ` +
-          `${r.numero_afectada ?? "?"}-${r.anio_afectada ?? "?"}` +
-          (r.descripcion_afectada ? ` (${r.descripcion_afectada})` : "") +
-          ` — ${etiquetaEstado}.`,
-      );
-    } else {
-      lineas.push(
-        `• <b>${norma.document_key}</b> fue afectada (${r.tipo_relacion}) por ` +
-          `<b>${r.norma_origen_document_key ?? "otra norma"}</b> — ${etiquetaEstado}.`,
       );
     }
   }
@@ -5965,43 +5897,76 @@ function construirReporteEspecialNorma(
   relaciones: any[],
   interpretacion: string,
 ): string {
+  const articulo: string | null = paginas[0]?.articulo_solicitado ?? null;
+  const nombre = nombreNorma(norma.document_key);
+  const titulo = articulo ? `${nombre} · Artículo ${articulo}` : nombre;
+  const { texto: respuesta, avisos: avisosModelo } = separarCuerpo(interpretacion);
+  const avisos = avisosParaPersona(
+    evaluarConfianza(paginas.map((p: any) => paginaComoChunk(p, norma))),
+    avisosModelo,
+    respuesta.startsWith("⛔"),
+  );
+
   const filasPaginas = paginas
     .map((p: any) => {
-      const advertencias = advertenciasDelBloque(paginaComoChunk(p, norma));
-      const aviso = advertencias.length
-        ? `<div class="aviso">⚠️ ${escapeHtml(advertencias.join("; "))}.</div>`
-        : "";
-      const texto = renderTextoConTablasHtml(p.text_normalized ?? p.text_raw ?? "");
+      const original = textoDePagina(p);
+      const ocr = esOcrSinRevisar(p);
+      // Unir lineas arruinaria una tabla aplanada o una formula: ahi se deja
+      // la transcripcion tal como esta.
+      const sinTocar = p.has_tables === true || p.posible_formula === true;
+      const texto = renderTextoConTablasHtml(
+        original,
+        sinTocar ? undefined : (t) =>
+          parrafosLegibles(t, {
+            ocr,
+            articulo,
+            numeroRecuperado: p.article_match_method === "ocr_contextual_recovery",
+          }).map((parrafo) => {
+            if (parrafo.tipo === "titulo") return `<h4>${escapeHtml(parrafo.texto)}</h4>`;
+            const html = escapeHtml(parrafo.texto)
+              .replace(/^(Art[íi]culo\s+\d+[°º]?(?:-[A-Z])?\s*\.?\s*-?)/, "<b>$1</b>");
+            return `<p>${html}</p>`;
+          }).join("\n"),
+      );
+      const notas = [
+        p.has_tables === true ? "contiene una tabla y sus columnas pueden verse desordenadas" : "",
+        p.posible_formula === true ? "puede contener una fórmula que no se lee completa" : "",
+      ].filter(Boolean);
       return `
         <section class="pagina">
           <h3>Página ${p.page_number}</h3>
-          ${aviso}
-          ${texto}
+          ${notas.length ? `<div class="aviso">Esta página ${notas.join(" y ")}.</div>` : ""}
+          <div class="norma">${texto}</div>
+          ${ocr && !sinTocar ? `<details><summary>Ver la transcripción original</summary><pre>${escapeHtml(original)}</pre></details>` : ""}
         </section>`;
     })
     .join("\n");
 
-  const filasRelaciones = relaciones.length
-    ? relaciones
-      .map((r: any) => {
-        const propia = r.norma_origen_id === norma.id;
-        const texto = propia
-          ? `${escapeHtml(norma.document_key)} <b>${escapeHtml(r.tipo_relacion)}</b> a ` +
-            `${escapeHtml(r.tipo_norma_afectada ?? "norma")} ${escapeHtml(String(r.numero_afectada ?? "?"))}-` +
-            `${escapeHtml(String(r.anio_afectada ?? "?"))}` +
-            (r.descripcion_afectada ? ` (${escapeHtml(r.descripcion_afectada)})` : "")
-          : `${escapeHtml(norma.document_key)} fue afectada (<b>${escapeHtml(r.tipo_relacion)}</b>) por ` +
-            `${escapeHtml(r.norma_origen_document_key ?? "otra norma")}`;
-        return `<li>${texto} — estado: ${escapeHtml(r.estado ?? "sin verificar")}.</li>`;
-      })
-      .join("\n")
-    : "<li>No se detectaron relaciones automáticas con otras normas.</li>";
+  const itemsRelaciones = lineasRelaciones(relaciones, norma).map((l) =>
+    `<li>${escapeHtml(l).replace(/&lt;(\/?[bi])&gt;/g, "<$1>")}.</li>`
+  );
+  const seccionRelaciones = itemsRelaciones.length
+    ? `
+  <section class="bloque">
+    <h2>📚 Normas relacionadas</h2>
+    <ul class="relaciones">${itemsRelaciones.join("\n")}</ul>
+  </section>`
+    : "";
+  const seccionAvisos = avisos.length
+    ? `
+  <section class="bloque avisos">
+    <h2>⚠️ Ten en cuenta</h2>
+    <ul>${avisos.map((a) => `<li>${formatConsultaAnswer(a)}</li>`).join("\n")}</ul>
+  </section>`
+    : "";
+  const pdf = /^https?:\/\//.test(norma.pdf_url ?? norma.source_url ?? "") ? norma.pdf_url ?? norma.source_url : "";
 
   return `<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<title>Reporte — ${escapeHtml(norma.document_key)}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(titulo)}</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; color: #1a1a1a; background: #f7f8fa; }
   .marca { display: flex; align-items: center; gap: 0.6rem; padding: 1rem 2rem; background: #0f172a; color: #fff; font-weight: 600; }
@@ -6025,35 +5990,41 @@ function construirReporteEspecialNorma(
   table.tabla-extraida { border-collapse: collapse; width: auto; margin: 0.5rem 0; }
   table.tabla-extraida th, table.tabla-extraida td { border: 1px solid #999; padding: 0.35rem 0.6rem; font-size: 0.8rem; max-width: 420px; word-break: break-word; }
   table.tabla-extraida th { background: #eef2ff; }
-  footer { text-align: center; color: #888; font-size: 0.8rem; padding: 1rem; }
+  .avisos { border-left: 4px solid #f59e0b; }
+  .avisos ul { margin: 0; padding-left: 1.2rem; line-height: 1.6; font-size: 0.92rem; }
+  .norma p { line-height: 1.65; margin: 0 0 0.8rem; }
+  .norma h4 { font-size: 0.9rem; margin: 1.2rem 0 0.6rem; text-align: center; }
+  details { margin-top: 0.75rem; font-size: 0.85rem; color: #555; }
+  summary { cursor: pointer; }
+  a.pdf { display: inline-block; margin: 0.6rem 0 0 0.6rem; font-size: 0.85rem; color: #1d4ed8; }
+  @media (max-width: 600px) { main { padding: 1rem 0.75rem 2rem; } .marca { padding: 0.8rem 1rem; } .encabezado, section.bloque { padding: 1rem; } }
+  footer { text-align: center; color: #666; font-size: 0.8rem; padding: 1rem; }
 </style>
 </head>
 <body>
 ${BANNER_MARCA_HTML}
 <main>
   <div class="encabezado">
-    <h1>${escapeHtml(norma.document_key)}</h1>
+    <h1>${escapeHtml(titulo)}</h1>
     <div class="meta">${escapeHtml(norma.titulo ?? "")}</div>
-    <div class="meta">Publicada: ${escapeHtml(norma.fecha_publicacion ?? "sin fecha")}</div>
+    <div class="meta">Publicada: ${escapeHtml(norma.fecha_publicacion ? formatearFecha(norma.fecha_publicacion) : "sin fecha")}</div>
     <span class="estado ${norma.estado_vigencia === "vigente" ? "vigente" : "otro"}">
       ${escapeHtml(etiquetaVigencia(norma.estado_vigencia))}
     </span>
+    ${pdf ? `<a class="pdf" href="${escapeHtml(pdf).replaceAll('"', "&quot;")}">Abrir el PDF oficial</a>` : ""}
   </div>
 
   <section class="bloque">
-    <h2>🤖 Interpretación</h2>
-    <div class="interpretacion">${formatConsultaAnswer(interpretacion)}</div>
+    <h2>🤖 Respuesta</h2>
+    <div class="interpretacion">${formatConsultaAnswer(nombrarNormas(respuesta))}</div>
   </section>
+${seccionAvisos}
 
   <section class="bloque">
-    <h2>📚 Normas relacionadas</h2>
-    <ul class="relaciones">${filasRelaciones}</ul>
-  </section>
-
-  <section class="bloque">
-    <h2>📄 Contenido extraído (página por página)</h2>
+    <h2>📄 ${articulo ? `Texto del artículo ${escapeHtml(articulo)}` : "Texto de la norma"}</h2>
     ${filasPaginas}
   </section>
+${seccionRelaciones}
 </main>
 <footer>
   Generado automáticamente por RegAlert a partir de la extracción documental de DIGEMID.
@@ -6091,7 +6062,7 @@ async function getRelacionesTematicas(
   const { data: relaciones, error: errorRelaciones } = await supabase
     .from("digemid_norma_relaciones")
     .select(
-      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
+      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, articulos_afectados, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
     )
     .or(filtros);
 
@@ -6124,7 +6095,7 @@ async function answerConsulta(question: string) {
     buildContext: buildConsultaContext,
     sources: consultaSources,
     formatRelacionesComoContexto,
-    formatRelacionesParaUsuario,
+    formatRelacionesParaUsuario: relacionesParaMensaje,
     getRelacionesTematicas,
     construirReporte: construirReporteEspecialNorma,
     deepseek: DEEPSEEK_API_KEY ? callDeepseek : undefined,
@@ -8102,7 +8073,7 @@ async function handleCommand(
         );
       }
 
-      const { answer, sources, reportHtml, reportFileName, confianza } = await answerConsulta(question);
+      const { answer, sources, reportHtml, reportFileName, confianza, partes } = await answerConsulta(question);
 
       const consultaId = await logConsulta({
         chatId,
@@ -8111,13 +8082,17 @@ async function handleCommand(
         queryText: question,
         resultCount: sources.length,
         status: "ok",
-        raw: { answerText: answer, nivel },
+        raw: {
+          answerText: answer,
+          audioText: partes && confianza ? textoParaAudio(partes, confianza) : undefined,
+          nivel,
+        },
       });
 
       const filasBotones: Array<Array<{ text: string; url?: string; callback_data?: string }>> = sources
         .slice(0, 3)
         .map((source) => [
-          { text: `📄 ${source.documentKey}${source.page ? " (pág. " + source.page + ")" : ""}`, url: source.url },
+          { text: `📄 ${nombreNorma(source.documentKey)}${source.page ? " (pág. " + source.page + ")" : ""}`, url: source.url },
         ]);
 
       const puedeEscucharAudio = isAdmin(chatId) || nivel !== "gratis";
@@ -8135,7 +8110,7 @@ async function handleCommand(
       let pie = "";
       if (limiteUsuario !== null) {
         const restantes = Math.max(0, limiteUsuario - (consultasHoyUsuario + 1));
-        pie = `\n\n<i>Te quedan ${restantes} de ${limiteUsuario} consultas hoy (plan ${escapeHtml(nivel)}).</i>`;
+        pie = `\n\n<i>Te quedan ${restantes} de ${limiteUsuario} consultas hoy.</i>`;
         if (restantes === 0) {
           pie += `\n💡 ¿Necesitas más? Escribe <code>/suscribirme basico</code>`;
         }
@@ -8145,8 +8120,10 @@ async function handleCommand(
         pie += "\n\n💡 Prueba nombrando la norma o el artículo (ej. <code>Resolución Ministerial 123-2026</code>) para una respuesta verificable.";
       }
 
-      const etiquetaConfianza = confianza ? textoConfianza(confianza, "html") : "";
-      await sendMessage(chatId, `🤖 ${encabezadoUltimaNorma}${formatConsultaAnswer(answer)}${etiquetaConfianza}${pie}`, sourceButtons);
+      const mensaje = partes && confianza
+        ? mensajeConsulta(partes, confianza, pie)
+        : `🤖 ${formatConsultaAnswer(answer)}${pie}`;
+      await sendMessage(chatId, `${encabezadoUltimaNorma}${mensaje}`, sourceButtons);
 
       // Cuando la pregunta cito una norma puntual (resolverNormaPuntual
       // dentro de answerConsulta) hay un reporte HTML con el detalle completo
@@ -8159,7 +8136,7 @@ async function handleCommand(
             reportHtml,
             reportFileName,
             "text/html",
-            "📊 Reporte detallado (HTML) — contenido completo, página por página, y normas relacionadas.",
+            "📊 Reporte detallado: respuesta, avisos y texto de la norma. Ábrelo en tu navegador.",
           );
         } catch (error) {
           console.error("CONSULTA_REPORTE_ERROR:", error);
@@ -8331,7 +8308,8 @@ async function handleCallback(update: TelegramUpdate) {
         .eq("id", consultaId)
         .maybeSingle();
 
-      const answerText = (row?.raw as Record<string, unknown> | null)?.answerText;
+      const raw = row?.raw as Record<string, unknown> | null;
+      const answerText = raw?.audioText ?? raw?.answerText;
 
       if (!answerText || typeof answerText !== "string") {
         return await sendMessage(chatId, "⚠️ Ya no tengo guardado el texto de esa respuesta. Vuelve a hacer la consulta.");
@@ -8355,19 +8333,23 @@ async function handleCallback(update: TelegramUpdate) {
     );
 
     try {
-      const { answer, sources } = await answerConsulta(preguntaEjemplo);
+      const { answer, sources, partes, confianza } = await answerConsulta(preguntaEjemplo);
 
       const sourceButtons = sources.length
         ? {
           inline_keyboard: sources
             .slice(0, 3)
             .map((source) => [
-              { text: `📄 ${source.documentKey}${source.page ? " (pág. " + source.page + ")" : ""}`, url: source.url },
+              { text: `📄 ${nombreNorma(source.documentKey)}${source.page ? " (pág. " + source.page + ")" : ""}`, url: source.url },
             ]),
         }
         : undefined;
 
-      await sendMessage(chatId, `🤖 ${formatConsultaAnswer(answer)}`, sourceButtons);
+      await sendMessage(
+        chatId,
+        partes && confianza ? mensajeConsulta(partes, confianza) : `🤖 ${formatConsultaAnswer(answer)}`,
+        sourceButtons,
+      );
       return await sendMessage(
         chatId,
         "✅ Así de fácil. Ahora prueba tú: escribe <code>/consulta</code> seguido de tu pregunta.",

@@ -34,6 +34,11 @@ on:
         options:
           - "false"
           - "true"
+      carril:
+        description: "Carril para correr en paralelo (ej. -b). Nunca repetir una norma en dos carriles a la vez"
+        required: false
+        default: ""
+        type: string
 
   # PAUSADO A PROPOSITO (auditoria de fidelidad documental F-01 · ver
   # docs/F01_AUDITORIA_FIDELIDAD.md).
@@ -58,7 +63,8 @@ on:
   #   - cron: "0 * * * *"
 
 concurrency:
-  group: digemid-normativa-text
+  # Corridas con normas distintas pueden ir a la vez si usan otro carril.
+  group: digemid-normativa-text${{ inputs.carril }}
   cancel-in-progress: false
 
 jobs:

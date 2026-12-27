@@ -12,12 +12,14 @@ rastreo previo de su página oficial (script aparte).
 import argparse
 import logging
 import os
+import re
 import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
+import fitz
 import requests
 from dotenv import load_dotenv
 from supabase import create_client
@@ -193,18 +195,59 @@ def download_pdf(url: str, local_path: Path) -> Path:
     raise RuntimeError(f"No se pudo descargar {url} tras {MAX_REINTENTOS_429} intentos (429)")
 
 
+def anexar_pdfs(local_path: Path, urls: list[str]) -> None:
+    """Agrega al final del PDF los otros PDF oficiales de la misma norma.
+
+    DIGEMID publica algunas normas en dos archivos (anexo y resolucion). Van al
+    final para que las paginas ya guardadas y revisadas conserven su numero.
+    """
+    with fitz.open(local_path) as completo:
+        for indice, url in enumerate(urls, start=1):
+            parte = local_path.with_name(f"{local_path.stem}.adicional{indice}.pdf")
+            download_pdf(url, parte)
+            with fitz.open(parte) as documento:
+                completo.insert_pdf(documento)
+        contenido = completo.tobytes()
+    local_path.write_bytes(contenido)
+
+
+def recortar_paginas(local_path: Path, rango: str) -> None:
+    """Deja solo las paginas "desde-hasta" (desde 1) del PDF.
+
+    Una gaceta puede traer varias normas: guardar las ajenas haria que el bot
+    las citara como si fueran de esta.
+    """
+    desde, hasta = (int(valor) for valor in rango.split("-"))
+    with fitz.open(local_path) as documento:
+        if not 1 <= desde <= hasta <= documento.page_count:
+            raise ValueError(
+                f"pdf_paginas={rango} no cabe en un PDF de {documento.page_count} paginas"
+            )
+        documento.select(list(range(desde - 1, hasta)))
+        contenido = documento.tobytes(garbage=3)
+    local_path.write_bytes(contenido)
+
+
 def obtener_pdf(supabase, norma: dict, local_path: Path) -> bool:
     """Descarga el PDF oficial; si la web lo niega, usa la copia ya respaldada.
 
     Devuelve True si vino de la web y False si salio de nuestro Storage. Sin
     copia propia se conserva el error original de la descarga.
     """
+    raw = norma.get("raw") or {}
+    adicionales = raw.get("pdf_adicionales") or []
     try:
         download_pdf(norma["pdf_url"], local_path)
+        if raw.get("pdf_paginas"):
+            recortar_paginas(local_path, raw["pdf_paginas"])
+        if adicionales:
+            anexar_pdfs(local_path, adicionales)
         return True
     except PdfDownloadError as error:
         object_path = norma.get("file_storage_path")
-        if not object_path:
+        # La copia puede ser anterior a los adicionales: usarla dejaria la
+        # norma incompleta sin que nadie lo note.
+        if not object_path or adicionales:
             raise
         contenido = supabase.storage.from_(STORAGE_BUCKET).download(object_path)
         if not contenido.startswith(b"%PDF"):
@@ -298,13 +341,56 @@ def _verify_legacy_persistence(supabase, norma_id: str, expected_numbers: list[i
     return rows
 
 
-def write_pages(supabase, norma_id: str, extracciones) -> dict:
+MIN_PARECIDO_MISMA_PAGINA = 0.3
+VENTAJA_DE_OTRA_PAGINA = 0.15
+
+
+def _pares_de_palabras(texto: str) -> set[tuple[str, str]]:
+    palabras = re.findall(r"\w+", normalize_text(texto).lower())
+    return set(zip(palabras, palabras[1:]))
+
+
+def _parecido(a: set, b: set) -> float:
+    return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def paginas_movidas(guardadas: dict[int, dict], nuevas: dict[int, str]) -> set[int]:
+    """Numeros cuyo texto guardado ya no es el de esa pagina del PDF.
+
+    Se comparan pares de palabras seguidas: las listas y anexos repiten las
+    mismas palabras en paginas vecinas. Una pagina esta movida si se parece
+    claramente mas a otra pagina del PDF, o si no se parece a la suya. Lo
+    segundo no basta en las revisadas a mano: un formulario transcrito difiere
+    mucho de su OCR.
+    """
+    pares_nuevos = {numero: _pares_de_palabras(texto) for numero, texto in nuevas.items()}
+    movidas = set()
+    for numero, fila in guardadas.items():
+        pares = _pares_de_palabras(fila.get("text_normalized") or fila.get("text_raw") or "")
+        if numero not in pares_nuevos or not pares:
+            continue
+        propio = _parecido(pares, pares_nuevos[numero])
+        otro = max(
+            (_parecido(pares, p) for n, p in pares_nuevos.items() if n != numero), default=0.0
+        )
+        if otro >= max(MIN_PARECIDO_MISMA_PAGINA, propio + VENTAJA_DE_OTRA_PAGINA) or (
+            propio < MIN_PARECIDO_MISMA_PAGINA and fila.get("revisado_manual") is not True
+        ):
+            movidas.add(numero)
+    return movidas
+
+
+def write_pages(supabase, norma_id: str, extracciones, pdf_unido: bool = False) -> dict:
     """Escribe páginas y devuelve estadísticas de la norma para auditoría:
     cuántas quedaron con baja calidad, cuántas usaron OCR, cuántas traen
     tablas detectadas y cuántas se marcaron con posible fórmula/notación
     técnica (estas dos últimas requieren revisión humana antes de usarse en
     consultas legales, ya que ni el texto plano ni el OCR las reconstruyen
-    con fidelidad)."""
+    con fidelidad).
+
+    Con `pdf_unido` el PDF puede tener otro orden que el ya guardado: una
+    pagina solo se conserva por calidad si es la misma pagina. Si una pagina
+    revisada a mano no coincide, se detiene antes de escribir."""
     stats = {
         "baja_calidad": 0,
         "ocr_usado": False,
@@ -392,6 +478,17 @@ def write_pages(supabase, norma_id: str, extracciones) -> dict:
         if row.get("id") and row.get("page_number") is not None
     }
 
+    movidas = paginas_movidas(
+        existing_by_page, {p["page_number"]: p["text_normalized"] for p in prepared}
+    ) if pdf_unido else set()
+    revisadas = sorted(
+        n for n in movidas if existing_by_page[n].get("revisado_manual") is True
+    )
+    if revisadas:
+        raise ValueError(
+            f"El PDF unido no coincide con paginas revisadas a mano: {revisadas}"
+        )
+
     for payload in prepared:
         existing = existing_by_page.get(payload["page_number"])
         if not existing:
@@ -411,7 +508,7 @@ def write_pages(supabase, norma_id: str, extracciones) -> dict:
                 or float(existing_quality or 0.0) >= float(payload["quality_score"])
             )
         )
-        if preserve:
+        if preserve and payload["page_number"] not in movidas:
             stats["preservadas"] += 1
             continue
 
@@ -873,7 +970,10 @@ def main():
             except Exception:
                 logger.exception("No se pudo respaldar el PDF de %s (se continúa con el texto).", document_key)
 
-            stats = write_pages(supabase, norma["id"], extracciones)
+            stats = write_pages(
+                supabase, norma["id"], extracciones,
+                pdf_unido=bool((norma.get("raw") or {}).get("pdf_adicionales")),
+            )
             promedio = sum(p.quality for p in extracciones) / max(1, len(extracciones))
             if stats["ocr_required"]:
                 estado = (

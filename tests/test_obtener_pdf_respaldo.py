@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import fitz
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import extract_normativa_text_simple as simple  # noqa: E402
@@ -47,6 +49,48 @@ class ObtenerPdfTests(unittest.TestCase):
             with self.assertRaises(simple.PdfDownloadError):
                 simple.obtener_pdf(self.supabase, self.norma, self.destino)
             self.norma["file_storage_path"] = None
+            with self.assertRaises(simple.PdfDownloadError):
+                simple.obtener_pdf(self.supabase, self.norma, self.destino)
+
+    def test_la_resolucion_se_agrega_despues_del_anexo(self):
+        def descarga(url, ruta):
+            with fitz.open() as doc:
+                doc.new_page().insert_text((72, 72), url)
+                doc.save(ruta)
+
+        self.norma["raw"] = {"pdf_adicionales": ["resolucion"]}
+        with patch.object(simple, "download_pdf", side_effect=descarga):
+            self.assertTrue(simple.obtener_pdf(self.supabase, self.norma, self.destino))
+        with fitz.open(self.destino) as doc:
+            textos = [pagina.get_text().strip() for pagina in doc]
+        self.assertEqual(textos, ["https://x/a.pdf", "resolucion"])
+
+    def _gaceta(self, paginas):
+        def descarga(_url, ruta):
+            with fitz.open() as doc:
+                for numero in range(1, paginas + 1):
+                    doc.new_page().insert_text((72, 72), f"pagina {numero}")
+                doc.save(ruta)
+        return descarga
+
+    def test_de_una_gaceta_solo_quedan_las_paginas_de_la_norma(self):
+        self.norma["raw"] = {"pdf_paginas": "2-3"}
+        with patch.object(simple, "download_pdf", side_effect=self._gaceta(5)):
+            simple.obtener_pdf(self.supabase, self.norma, self.destino)
+        with fitz.open(self.destino) as doc:
+            textos = [pagina.get_text().strip() for pagina in doc]
+        self.assertEqual(textos, ["pagina 2", "pagina 3"])
+
+    def test_un_rango_que_no_cabe_en_la_gaceta_falla(self):
+        self.norma["raw"] = {"pdf_paginas": "4-9"}
+        with patch.object(simple, "download_pdf", side_effect=self._gaceta(5)):
+            with self.assertRaises(ValueError):
+                simple.obtener_pdf(self.supabase, self.norma, self.destino)
+
+    def test_si_falla_un_adicional_no_usa_la_copia_incompleta(self):
+        self.norma["raw"] = {"pdf_adicionales": ["resolucion"]}
+        self._descarga_storage(b"%PDF-1.4 copia")
+        with patch.object(simple, "download_pdf", side_effect=_error_403()):
             with self.assertRaises(simple.PdfDownloadError):
                 simple.obtener_pdf(self.supabase, self.norma, self.destino)
 

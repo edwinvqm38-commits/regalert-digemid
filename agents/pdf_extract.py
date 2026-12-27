@@ -77,6 +77,11 @@ class PageExtraction:
 
 _TOKEN_RE = re.compile(r"\S+")
 
+# Fuentes sin tabla de equivalencias: el texto embebido sale como caracteres de
+# control (PyMuPDF) o como "(cid:12)" (pdfplumber) aunque la página se vea bien.
+_CARACTER_ILEGIBLE_RE = re.compile(r"[\x00-\x08\x0e-\x1f\x7f\ufffd]|\(cid:\d+\)")
+_MAX_CALIDAD_ILEGIBLE = 0.2
+
 # Símbolos que indican notación matemática/técnica (fórmulas, unidades con
 # exponentes, etc.) que el texto plano u OCR no reconstruyen con fidelidad.
 _SIMBOLOS_FORMULA = set("=×÷≤≥≠≈∑∏∫√πΩ∆αβγδθλμσφ±")
@@ -96,6 +101,10 @@ def quality_score(text: str) -> float:
     tokens = _TOKEN_RE.findall(t)
     if not tokens:
         return 0.0
+
+    # Con una parte visible del texto ilegible se fuerza el paso a OCR.
+    if len(_CARACTER_ILEGIBLE_RE.findall(t)) / len(t) > 0.03:
+        return _MAX_CALIDAD_ILEGIBLE
 
     # Palabras pegadas: tokens exageradamente largos sin espacios.
     glued = sum(1 for w in tokens if len(w) > 25)

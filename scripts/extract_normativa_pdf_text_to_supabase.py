@@ -38,6 +38,7 @@ RESULT_REPORT_PATH = REPORTS_DIR / "normativa_text_extraction_result.md"
 RESULT_JSON_PATH = REPORTS_DIR / "normativa_text_extraction_result.json"
 MIN_PDF_BYTES = 10 * 1024
 PAGE_TABLE_NAME = "digemid_norma_paginas"
+FILAS_POR_CONSULTA = 1000
 ASSET_TABLE_NAME = "digemid_norma_assets"
 NORMA_TABLE_NAME = "digemid_normas"
 NORMA_SELECT_FIELDS = (
@@ -462,17 +463,28 @@ def get_pdf_assets(supabase, norma_id: str) -> list[dict]:
 
 
 def get_existing_pages_by_asset(supabase, norma_id: str, source_asset_id: int) -> dict[int, dict]:
-    response = (
-        supabase.table(PAGE_TABLE_NAME)
-        .select(
-            "id, page_number, source_asset_id, text_raw, text_normalized, "
-            "extraction_method, ocr_used, quality_score, revisado_manual, metadata"
+    # La API devuelve como maximo 1000 filas por consulta. Sin paginar, en una
+    # norma mas larga las paginas siguientes parecian no existir, se intentaba
+    # insertarlas y la base las rechazaba por duplicadas.
+    page_rows: list[dict] = []
+    while True:
+        lote = (
+            supabase.table(PAGE_TABLE_NAME)
+            .select(
+                "id, page_number, source_asset_id, text_raw, text_normalized, "
+                "extraction_method, ocr_used, quality_score, revisado_manual, metadata"
+            )
+            .eq("norma_id", norma_id)
+            .eq("source_asset_id", source_asset_id)
+            .order("page_number")
+            .range(len(page_rows), len(page_rows) + FILAS_POR_CONSULTA - 1)
+            .execute()
+            .data
+            or []
         )
-        .eq("norma_id", norma_id)
-        .eq("source_asset_id", source_asset_id)
-        .execute()
-    )
-    page_rows = response.data or []
+        page_rows.extend(lote)
+        if len(lote) < FILAS_POR_CONSULTA:
+            break
     return {
         int(row["page_number"]): row
         for row in page_rows

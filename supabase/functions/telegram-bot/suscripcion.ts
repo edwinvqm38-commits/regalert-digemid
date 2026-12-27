@@ -7,6 +7,22 @@ export type SuscripcionActual = {
   fecha_fin: string | null;
 } | null;
 
+/** Consultas con IA por dia de cada plan. null = sin limite por usuario. */
+export const NIVEL_LIMITES_DIARIOS: Record<string, number | null> = {
+  gratis: 5,
+  basico: 30,
+  consultoria: 100,
+  empresarial: null,
+};
+
+/** Cupo diario de un plan. Un nivel desconocido usa el cupo gratis; null se
+ * devuelve tal cual (con `??` el plan empresarial caia al cupo gratis). */
+export function limiteDiarioPlan(nivel: string): number | null {
+  return Object.hasOwn(NIVEL_LIMITES_DIARIOS, nivel)
+    ? NIVEL_LIMITES_DIARIOS[nivel]
+    : NIVEL_LIMITES_DIARIOS.gratis;
+}
+
 function sumarDias(isoDate: string, dias: number): string {
   const [year, month, day] = isoDate.split("-").map(Number);
   return new Date(Date.UTC(year, month - 1, day + dias)).toISOString().slice(0, 10);

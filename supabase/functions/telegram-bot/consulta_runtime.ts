@@ -5,6 +5,8 @@ import {
   evaluateConsultaSafety,
   executeConsultaWithSafetyGate,
 } from "./consulta_safety.ts";
+import type { PartesRespuesta } from "./respuesta_formato.ts";
+import { textoDePagina } from "./texto_legible.ts";
 import type { NormaResolution } from "./norm_identity.ts";
 import {
   type ConsultaIntent,
@@ -26,6 +28,8 @@ export type ConsultaRespuesta = {
   blocked?: boolean;
   /** Confianza de las fuentes usadas, calculada por codigo (no por el modelo). */
   confianza?: ConfianzaRespuesta;
+  /** La misma respuesta por partes, para ordenar el mensaje sin repetir avisos. */
+  partes?: PartesRespuesta;
 };
 
 export function hasRecoverableText(chunk: ConsultaChunk): boolean {
@@ -219,6 +223,8 @@ export async function hydrateConsultaChunks(
       : page.contiene_tablas ?? page.has_table;
     return normalizeConsultaEvidence({
       ...chunk,
+      // Misma fila y misma verificación: solo elige la versión sin palabras pegadas.
+      text_content: norma ? textoDePagina(page) : chunk.text_content,
       has_tables: chunk.has_tables === true ? true : hasTables,
       possible_table:
         chunk.possible_table === true || chunk.metadata?.possible_table === true
@@ -391,6 +397,7 @@ export async function answerConsultaRuntime(
         blocked: false,
         confianza: evaluarConfianza(safeChunks),
       };
+      let relacionesUsuario = "";
       if (exact) {
         const permittedPages = new Set(
           safeChunks.map((chunk) => chunk.page_number),
@@ -402,15 +409,29 @@ export async function answerConsultaRuntime(
           answerWithOcrWarning,
         );
         response.reportFileName = `reporte_${exact.norma.document_key}.html`;
-        response.answer += deps.formatRelacionesParaUsuario(
+        relacionesUsuario = deps.formatRelacionesParaUsuario(
           relations,
           exact.norma,
         );
       } else if (tematicRelationBlocks.length) {
-        response.answer += tematicRelationBlocks
+        relacionesUsuario = tematicRelationBlocks
           .map((b) => deps.formatRelacionesParaUsuario(b.relaciones, b.norma))
           .join("");
       }
+      response.answer += relacionesUsuario;
+      response.partes = {
+        cuerpo: encabezadoNoRige(safeChunks) + answer,
+        relaciones: relacionesUsuario,
+        norma: exact
+          ? {
+            documentKey: exact.norma.document_key,
+            titulo: exact.norma.titulo,
+            fecha: exact.norma.fecha_publicacion,
+          }
+          : undefined,
+        articulo: exact && intent.intent === "article_lookup" ? intent.article : null,
+        paginas: [...new Set(safeChunks.map((c) => Number(c.page_number)).filter(Number.isInteger))],
+      };
       return response;
     },
   );

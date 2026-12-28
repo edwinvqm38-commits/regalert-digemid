@@ -518,6 +518,9 @@ def get_documents_to_process(supabase, limit: int, force: bool, document_key: st
         .table("digemid_documentos")
         .select("id, document_key, title, process_status")
         .eq("source_type", "alerta")
+        # "text_extracted" va antes que "text_extracted_no_products": si no, las que
+        # ya se sabe que no traen productos ocupan el limite de cada corrida.
+        .order("process_status")
         .order("published_date", desc=True)
         .limit(limit)
     )

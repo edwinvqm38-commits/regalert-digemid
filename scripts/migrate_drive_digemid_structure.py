@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import sys
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +15,9 @@ import requests
 from supabase import create_client
 
 from google_drive_auth import get_drive_service
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agents.pdf_alertas import leer_de_storage  # noqa: E402
 
 
 DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -39,7 +43,7 @@ SUPABASE_SELECT_FIELDS = (
     "id, source_type, source_section, document_key, title, published_date, "
     "file_url, file_name, drive_file_id, drive_file_url, drive_folder_id, "
     "drive_download_url, uploaded_to_drive_at, mime_type, file_size_bytes, "
-    "file_hash, raw"
+    "file_hash, file_storage_path, raw"
 )
 
 logging.basicConfig(
@@ -165,7 +169,21 @@ def download_and_validate_pdf(file_url: str) -> dict:
             f"Descarga PDF fallo con HTTP {response.status_code}: {file_url}"
         )
 
-    content = response.content or b""
+    return validate_pdf(
+        response.content or b"",
+        file_url,
+        response.status_code,
+        response.headers.get("Content-Type"),
+    )
+
+
+def read_and_validate_stored_pdf(supabase, row: dict) -> dict:
+    """PDF desde la copia de Storage, para no volver a pedirselo a DIGEMID."""
+    content = leer_de_storage(supabase, row["file_storage_path"])
+    return validate_pdf(content, row.get("file_url"), None, "application/pdf")
+
+
+def validate_pdf(content: bytes, file_url: str, http_status: int | None, content_type: str | None) -> dict:
     if not content:
         raise ValueError(f"Descarga PDF vacia: {file_url}")
     if not content.startswith(b"%PDF"):
@@ -180,8 +198,8 @@ def download_and_validate_pdf(file_url: str) -> dict:
         "content": content,
         "size_bytes": len(content),
         "sha256": hashlib.sha256(content).hexdigest(),
-        "http_status": response.status_code,
-        "content_type": response.headers.get("Content-Type"),
+        "http_status": http_status,
+        "content_type": content_type,
         "source_url": file_url,
     }
 
@@ -646,6 +664,8 @@ def get_documents(
             len(rows),
             total_candidates,
         )
+    # Primero las que ya tienen copia en Storage: no dependen de DIGEMID.
+    rows.sort(key=lambda row: not row.get("file_storage_path"))
     if limit:
         rows = rows[:limit]
 
@@ -1039,9 +1059,11 @@ def process_document(service, supabase, root_folder_id: str, row: dict, apply_ch
     migrated_at_iso = datetime.now(timezone.utc).isoformat()
 
     direct_custody = is_direct_file_url_custody(row)
-    direct_download = (
-        download_and_validate_pdf(row.get("file_url")) if direct_custody else None
-    )
+    direct_download = None
+    if direct_custody and row.get("file_storage_path"):
+        direct_download = read_and_validate_stored_pdf(supabase, row)
+    elif direct_custody:
+        direct_download = download_and_validate_pdf(row.get("file_url"))
     original_drive_file = (
         {} if direct_custody else drive_get_file(service, row["drive_file_id"])
     )

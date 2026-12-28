@@ -22,6 +22,17 @@ export function configuracionCompleta(config: ConfigAuth): boolean {
     config.secretoSesion.length >= LARGO_MINIMO_SECRETO;
 }
 
+/** Clave con la que se firman las sesiones. Sale del secreto de Telegram, así hay
+ * una sola clave que cuidar; renovarla en @BotFather cierra todas las sesiones. */
+export async function derivarSecretoSesion(clientSecret: string): Promise<string> {
+  if (!clientSecret) return "";
+  const clave = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(clientSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  const firma = await crypto.subtle.sign("HMAC", clave, new TextEncoder().encode("regalert-web/sesion/v1"));
+  return Array.from(new Uint8Array(firma), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** Cambia el código de un solo uso por el id_token. */
 export async function canjearCodigo(
   config: ConfigAuth,

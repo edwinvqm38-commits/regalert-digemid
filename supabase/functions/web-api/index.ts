@@ -1,6 +1,8 @@
 /** Función web-api: une las rutas con Supabase. Separada del bot a propósito,
  * para que un fallo de la web no afecte a Telegram. */
 import { createClient } from "@supabase/supabase-js";
+import { CLIENTE_TELEGRAM, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
+import { derivarSecretoSesion } from "./auth.ts";
 import { atender, type Datos } from "./handler.ts";
 
 const supabase = createClient(
@@ -111,13 +113,17 @@ const datos: Datos = {
   },
 };
 
+const clientSecret = Deno.env.get("TELEGRAM_LOGIN_CLIENT_SECRET") ?? "";
+const administradores = (Deno.env.get("ADMIN_CHAT_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+
 const dependencias = {
   auth: {
-    clientId: Deno.env.get("TELEGRAM_LOGIN_CLIENT_ID") ?? "",
-    clientSecret: Deno.env.get("TELEGRAM_LOGIN_CLIENT_SECRET") ?? "",
-    secretoSesion: Deno.env.get("WEB_SESSION_SECRET") ?? "",
+    clientId: CLIENTE_TELEGRAM,
+    clientSecret,
+    secretoSesion: await derivarSecretoSesion(clientSecret),
   },
-  origenes: (Deno.env.get("WEB_ORIGINS") ?? "").split(",").map((o) => o.trim()).filter(Boolean),
+  origenes: ORIGENES,
+  soloCuentas: EN_PRUEBA ? administradores : null,
   datos,
   hoy: () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date()),
 };

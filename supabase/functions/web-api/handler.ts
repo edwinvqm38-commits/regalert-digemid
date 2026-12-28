@@ -38,6 +38,8 @@ export type Dependencias = {
   origenes: string[];
   datos: Datos;
   hoy: () => string;
+  /** Durante la prueba, únicas cuentas que entran. null: entra cualquier usuario activo. */
+  soloCuentas: string[] | null;
   canjear?: typeof canjearCodigo;
   verificar?: typeof idDeTelegram;
 };
@@ -50,6 +52,9 @@ const NOMBRES_PLAN: Record<string, string> = {
   empresarial: "Empresarial",
 };
 const MAX_CUERPO = 4096;
+const AVISO_PRUEBA = "La web está en prueba y todavía no está abierta para esta cuenta. El bot sigue funcionando igual.";
+
+const cuentaPermitida = (dep: Dependencias, chatId: string) => dep.soloCuentas === null || dep.soloCuentas.includes(chatId);
 
 export async function atender(request: Request, dep: Dependencias): Promise<Response> {
   const origen = request.headers.get("Origin");
@@ -89,6 +94,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
 
     const chatId = await leerSesion(request.headers.get("Authorization"), dep.auth.secretoSesion);
     if (!chatId) return error(401, "Tu sesión terminó. Vuelve a entrar.");
+    if (!cuentaPermitida(dep, chatId)) return error(401, AVISO_PRUEBA);
     // Se comprueba en cada pedido: una cuenta dada de baja pierde el acceso al momento.
     const usuario = await dep.datos.usuario(chatId);
     if (!usuario) return error(401, "Tu cuenta ya no está activa en el bot.");
@@ -187,6 +193,7 @@ async function iniciarSesion(
   try {
     const idToken = await (dep.canjear ?? canjearCodigo)(dep.auth, { codigo, verificador, redirectUri: `${origen}/` });
     const chatId = await (dep.verificar ?? idDeTelegram)(idToken, dep.auth.clientId);
+    if (!cuentaPermitida(dep, chatId)) return error(403, AVISO_PRUEBA);
     if (!(await dep.datos.usuario(chatId))) {
       return error(403, "Esta cuenta de Telegram aún no usa RegAlert. Abre el bot, escribe /start y vuelve a entrar.");
     }

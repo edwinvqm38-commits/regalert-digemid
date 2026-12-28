@@ -25,17 +25,16 @@ el workflow actual) y las revisiones nuevas empiezan a guardar su PDF en el buck
 Para activar la web, en este orden:
 
 1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`. Sin esta columna, abrir un documento falla.
-2. Crear el sitio en Cloudflare con la carpeta `web/` como salida, sin comando de compilación, y anotar su dirección.
-3. En @BotFather, abrir Login Widget del bot, agregar como URL permitida la dirección del sitio terminada en `/` y copiar el Client ID y el Client Secret.
-4. En Supabase, crear los secretos de la función:
-   - `TELEGRAM_LOGIN_CLIENT_ID` y `TELEGRAM_LOGIN_CLIENT_SECRET`
-   - `WEB_SESSION_SECRET`: 32 caracteres al azar o más (`openssl rand -hex 32`)
-   - `WEB_ORIGINS`: dirección del sitio, sin `/` final. Admite varias separadas por comas.
-5. Ejecutar a mano el workflow "Deploy web-api".
-6. Completar `web/config.js` (dirección de la función, Client ID y usuario del bot). Son datos públicos.
-7. Entrar con dos cuentas distintas y comprobar que cada una ve solo lo suyo.
+2. En Cloudflare Pages, conectar este repositorio con la carpeta `web` como salida y sin comando de compilación. Anotar la dirección.
+3. En @BotFather, abrir Login Widget del bot, agregar la dirección del sitio (con y sin `/` final) y copiar el Client ID y el Client Secret.
+4. En Supabase, guardar el secreto `TELEGRAM_LOGIN_CLIENT_SECRET`. Es la única clave nueva. No va en el código ni en un chat.
+5. Completar los datos públicos: `supabase/functions/web-api/ajustes.ts` (Client ID y dirección del sitio) y `web/config.js` (Client ID y usuario del bot).
+6. Desplegar la función `web-api`. Con el PR fusionado, sirve el workflow manual "Deploy web-api".
+7. Entrar y revisar documentos, archivos, alertas y normas.
 
-Para cerrar todas las sesiones de inmediato, cambiar `WEB_SESSION_SECRET`. Para apagar la web, borrar ese secreto: la función responde 503 y el bot sigue igual.
+Al inicio `EN_PRUEBA` está en `true` y solo entran las cuentas de `ADMIN_CHAT_IDS`, el mismo secreto que usa el bot. Para abrirla a todos los usuarios, cambiarlo a `false` y volver a desplegar.
+
+Para cerrar todas las sesiones, renovar el Client Secret en @BotFather y guardarlo en Supabase. Para apagar la web, borrar ese secreto: la función responde 503 y el bot sigue igual.
 
 ## Pruebas
 

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
-import { canjearCodigo, crearSesion, EMISOR_TELEGRAM, idDeTelegram, leerSesion } from "./auth.ts";
+import { canjearCodigo, crearSesion, derivarSecretoSesion, EMISOR_TELEGRAM, idDeTelegram, leerSesion } from "./auth.ts";
 import { atender, type Datos, type Dependencias } from "./handler.ts";
 import { asuntoAlerta, limpiarBusqueda, urlSegura, vistaAlerta, vistaDetalle } from "./vistas.ts";
 
@@ -40,7 +40,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
 }
 
 const dep = (cambios: Partial<Dependencias> = {}): Dependencias => ({
-  auth: AUTH, origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", ...cambios,
+  auth: AUTH, origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, ...cambios,
 });
 
 async function pedir(ruta: string, chat: string | null, d = dep(), init: RequestInit = {}) {
@@ -144,6 +144,23 @@ Deno.test("quien no usa el bot no entra, y un pedido incompleto se rechaza", asy
   const d = dep({ canjear: () => Promise.resolve("t"), verificar: () => Promise.resolve("999") });
   assert.equal((await pedir("/sesion", null, d, ENTRAR(PEDIDO))).estado, 403);
   assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: "abc" }))).estado, 400);
+});
+
+Deno.test("durante la prueba solo entran las cuentas indicadas, y sin lista no entra nadie", async () => {
+  const entrada = { canjear: () => Promise.resolve("t"), verificar: () => Promise.resolve("200") };
+  const prueba = dep({ ...entrada, soloCuentas: ["100"] });
+  assert.equal((await pedir("/sesion", null, prueba, ENTRAR(PEDIDO))).estado, 403);
+  assert.equal((await pedir("/documentos", "200", prueba)).estado, 401);
+  assert.equal((await pedir("/documentos", "100", prueba)).estado, 200);
+  assert.equal((await pedir("/documentos", "100", dep({ soloCuentas: [] }))).estado, 401);
+});
+
+Deno.test("la clave de sesión depende del secreto de Telegram y no lo revela", async () => {
+  const clave = await derivarSecretoSesion("secreto-a");
+  assert.equal(clave.length, 64);
+  assert.notEqual(clave, await derivarSecretoSesion("secreto-b"));
+  assert.ok(!clave.includes("secreto-a"));
+  assert.equal(await derivarSecretoSesion(""), "");
 });
 
 Deno.test("la firma de Telegram se comprueba de verdad", async () => {

@@ -1,14 +1,14 @@
 // Web de RegAlert, etapa de consulta: muestra lo que ya hay y envía al bot de
 // Telegram para subir, pagar o cambiar algo.
-import { CONFIG } from "./config.js";
-import { aro, envase, HOJA, LOGO as ESCUDO, PORTADA } from "./dibujos.js";
-import { cerrarSesion, configurada, entrar, haySesion, pedir, volverDeTelegram } from "./sesion.js";
+import { aro, envase, HOJA } from "./dibujos.js";
+import { enBot, esc, externo, icono, LOGO, marca } from "./piezas.js";
+import { PLANES } from "./planes.js";
+import { chatDelPlan, portada, RECORRIDO } from "./portada.js";
+import { abrirDemo, cerrarSesion, configurada, enDemo, entrar, haySesion, pedir, volverDeTelegram } from "./sesion.js";
 
 const $ = (selector) => document.querySelector(selector);
-const esc = (valor) => String(valor ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
 const soles = (n) => `S/ ${Number(n).toFixed(2)}`;
-const BOT = `https://t.me/${CONFIG.bot}`;
 
 /** Una fecha sin hora es un día del calendario; con hora, se muestra en hora de Lima. */
 function fecha(valor) {
@@ -19,18 +19,6 @@ function fecha(valor) {
   });
 }
 
-const TRAZOS = {
-  inicio: "M4 11l8-7 8 7v9h-5v-6H9v6H4z",
-  documentos: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
-  alertas: "M6 17V11a6 6 0 0112 0v6l1 1H5zM10 21h4",
-  normas: "M5 4h6l1 1 1-1h6v15h-6l-1 1-1-1H5zM12 5v15",
-  cuenta: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c0-5 4-6 8-6s8 1 8 6",
-  telegram: "M21 4L3 11l6 2 2 6 3-4 5 4zM9 13l12-9",
-  sigue: "M9 6l6 6-6 6",
-  salir: "M10 4H5v16h5M14 8l4 4-4 4M18 12H9",
-};
-const icono = (nombre) => `<svg class="icono" viewBox="0 0 24 24" aria-hidden="true"><path d="${TRAZOS[nombre]}"/></svg>`;
-const LOGO = `<a class="logo" href="#inicio">${ESCUDO}<span>RegAlert</span></a>`;
 const MENU = [["inicio", "Inicio"], ["documentos", "Documentos"], ["alertas", "Alertas"], ["normas", "Normas"], ["cuenta", "Mi cuenta"]];
 
 const TONO_ESTADO = { cotizado: "ambar", error: "rojo", pendiente_analisis: "azul", confirmado_ia: "azul", revisado: "verde" };
@@ -41,14 +29,8 @@ const SEVERIDAD = {
   baja: ["Baja", "", "En la próxima revisión anual"],
 };
 const TONO_ALERTA = { seguridad: "ambar", falsificado: "rojo", retiro: "rojo", sin_registro: "rojo", venta_ilegal: "rojo" };
-const PLANES = [["Básico", 29, "30 consultas con IA al día"], ["Consultoría", 79, "100 consultas con IA al día"], ["Empresarial", 199, "Consultas con IA sin límite"]];
 const OBSERVACIONES_POR_TANDA = 25;
 
-const marca = (texto, tono = "") => `<span class="marca ${tono}">${esc(texto)}</span>`;
-const enBot = (texto, clase = "") =>
-  CONFIG.bot ? `<a class="boton ${clase}" href="${esc(BOT)}" target="_blank" rel="noopener">${icono("telegram")}${esc(texto)}</a>` : "";
-const externo = (url, texto, clase = "") =>
-  url ? `<a class="boton ${clase}" href="${esc(url)}" target="_blank" rel="noopener">${esc(texto)}</a>` : "";
 const cabecera = (titulo, texto = "", acciones = "") =>
   `<div class="cabecera"><div><h1>${esc(titulo)}</h1>${texto ? `<p>${texto}</p>` : ""}</div>${acciones ? `<div class="acciones">${acciones}</div>` : ""}</div>`;
 const ficha = (pares) =>
@@ -315,8 +297,8 @@ async function normas(_, filtros) {
 
 async function cuenta() {
   const c = await pedir("/cuenta");
-  const planes = PLANES.map(([nombre, precio, detalle]) =>
-    `<section class="tarjeta plan ${c.plan === nombre ? "actual" : ""}"><b>${nombre}</b><strong>${`S/ ${precio}`}</strong><p>${detalle}</p>${
+  const planes = PLANES.map(({ nombre, precio, para, incluye }) =>
+    `<section class="tarjeta plan ${c.plan === nombre ? "actual" : ""}"><b>${nombre}</b><strong>S/ ${precio}</strong><p>${para}. ${incluye[0]}.</p>${
       c.plan === nombre ? marca("Tu plan actual", "azul") : enBot("Pedir en Telegram")
     }</section>`
   ).join("");
@@ -389,43 +371,19 @@ function fallo(error) {
 
 function pintarMarco() {
   const enlace = ([k, t]) => `<a href="#${k}">${icono(k)}${t}</a>`;
-  $("#raiz").innerHTML = `<div id="app"><aside><div>${LOGO}${enBot("Subir un POES", "claro")}<nav aria-label="Principal">${
+  const demo = enDemo()
+    ? `<div class="demo"><span>Demostración con una botica inventada</span><button data-hacer="salir">Volver a la portada</button></div>`
+    : "";
+  $("#raiz").innerHTML = `${demo}<div id="app"><aside><div>${LOGO}${enBot("Subir un POES", "claro")}<nav aria-label="Principal">${
     MENU.map(enlace).join("")
   }</nav><button class="salir" data-hacer="salir">${icono("salir")}Salir</button></div></aside>
     <div><div class="movil">${LOGO}<button data-hacer="salir" aria-label="Salir">${icono("salir")}</button></div><main tabindex="-1"></main></div>
     <div class="barra" role="navigation" aria-label="Accesos">${MENU.map(enlace).join("")}</div></div>`;
 }
 
-const PREGUNTAS = [
-  ["¿Tengo que dejar de usar el bot?", "No. El bot sigue igual y la web muestra los mismos datos."],
-  ["¿Quién puede ver mis documentos?", "Solo se abren con la cuenta de Telegram que los envió. Cada archivo se abre con un enlace que vence a los pocos minutos."],
-  ["¿Reemplaza al director técnico?", "No. La revisión es orientativa y muestra la norma que la sustenta. El director técnico decide qué se aplica."],
-  ["¿De dónde salen las alertas y las normas?", "De publicaciones oficiales, y casi todas enlazan a su fuente. RegAlert no es una página de DIGEMID."],
-];
-
-/** Portada pública y entrada. El manual y el chat son ejemplos inventados. */
 function pintarEntrada(mensaje = "") {
   document.title = "RegAlert: tu manual y las alertas de DIGEMID";
-  const lista = configurada();
-  const entrarCon = `<button class="claro" data-hacer="entrar" ${lista ? "" : "disabled"}>${icono("telegram")}Entrar con Telegram</button>`;
-  const alerta = mensaje || (lista ? "" : "La web aún no está activada.");
-  $("#raiz").innerHTML = `<div class="sitio"><div class="tope">${LOGO.replace("#inicio", "#")}<button class="enlace" data-hacer="ir" data-a="telegram">Con Telegram</button><button class="enlace" data-hacer="ir" data-a="funciones">Qué hace</button><button class="enlace" data-hacer="ir" data-a="planes">Planes</button></div>
-  <main tabindex="-1" class="portada"><div><h1>Tu botica, lista para la inspección</h1><p>Lee la revisión de tu manual con la norma al lado, y consulta las alertas y normas de DIGEMID en un solo lugar.</p>${
-    alerta ? `<div class="nota ambar" role="alert"><p>${esc(alerta)}</p></div>` : ""
-  }${entrarCon}<small>Usas la misma cuenta del bot. Sin otra contraseña.</small></div>${PORTADA}</main>
-  <section class="franja oscura par" id="telegram"><div class="telefono"><div><header>${ESCUDO}<span>RegAlert<small>Ejemplo de conversación</small></span></header><p class="mio">manual-poes.pdf</p><p><b>Análisis listo</b>Leí 34 páginas y encontré 9 procedimientos. ¿Quieres la revisión con IA?</p><p class="mio">Sí</p><p><b>Tu manual está revisado</b>Ya puedes ver las observaciones, con la norma que las sustenta.</p></div></div><div><h2>El bot te avisa. La web te da el espacio para trabajar.</h2><p>Los dos usan los mismos datos. Lo que envías al bot aparece en la web.</p><dl><div><dt>En Telegram</dt><dd>Envías tu PDF, pagas, preguntas y recibes los avisos.</dd></div><div><dt>En la web</dt><dd>Lees las observaciones junto a tu manual, y buscas alertas y normas con calma.</dd></div></dl></div></section>
-  <section class="franja par" id="funciones"><div><h2>Ves la línea exacta que hay que corregir</h2><p>Cada observación con respaldo muestra qué dice tu manual, qué exige la norma y, cuando corresponde, un texto propuesto para copiar.</p><div class="propuesto"><b>Texto propuesto</b><p>Todo producto expirado se rotula, se retira del anaquel el mismo día y se traslada al área de bajas.</p></div></div>
-  <div class="mesa"><div><span>Manual de ejemplo</span><span>Página 18</span></div><div class="hoja">9. Productos vencidos\n\nCada mes se revisa la fecha de vencimiento de las existencias. <mark>Los productos vencidos se informan al encargado.</mark> El resultado se anota en el cuaderno de control.</div></div></section>
-  <section class="franja clara par"><div><h2>Las alertas, siempre con su PDF oficial</h2><p>Busca por producto o por número. Cada alerta indica de qué trata y te lleva al documento de DIGEMID para comparar el lote.</p></div><div class="tarjeta">${
-    [["retiro", "Retiro del mercado", "Un lote no pasó el control de calidad"], ["falsificado", "Producto falsificado", "Se encontró en acciones de control"], ["sin_registro", "Sin registro sanitario", "Se vende sin autorización"], ["seguridad", "Seguridad de uso", "Nuevos riesgos o advertencias"]]
-      .map(([k, t, x]) => `<div class="fila">${envase(k)}<span><b>${t}</b><small>${x}</small></span></div>`).join("")
-  }</div></section>
-  <section class="franja" id="planes"><h2>Planes por 30 días</h2><p>Los pides y pagas en el bot, con Yape. No se renuevan solos. Las alertas y normas nuevas son gratis.</p><div class="planes">${
-    PLANES.map(([nombre, precio, detalle]) => `<section class="tarjeta plan"><b>${nombre}</b><strong>S/ ${precio}</strong><p>${detalle}</p>${enBot("Pedir en Telegram")}</section>`).join("")
-  }</div><small>La revisión de un manual se cotiza aparte según sus páginas. El análisis inicial es gratis.</small></section>
-  <section class="franja clara"><h2>Preguntas frecuentes</h2>${PREGUNTAS.map(([p, x]) => `<details><summary>${p}</summary><p>${x}</p></details>`).join("")}</section>
-  <section class="franja cierre"><h2>Empieza con el manual que ya tienes</h2>${entrarCon}</section>
-  <footer>${LOGO.replace("#inicio", "#")}<p>Apoyo documentario para boticas y farmacias del Perú. Servicio independiente, sin vínculo con DIGEMID.</p></footer></div>`;
+  $("#raiz").innerHTML = portada(mensaje, configurada());
 }
 
 let relojAviso;
@@ -444,7 +402,21 @@ const ACCIONES = {
     cerrarSesion();
     turno++;
     doc = null;
+    history.replaceState(null, "", location.pathname);
     pintarEntrada();
+    scrollTo(0, 0);
+  },
+  demo: () => {
+    abrirDemo();
+    location.hash === "#inicio" ? pintar() : (location.hash = "inicio");
+  },
+  recorrido: (b) => {
+    document.querySelectorAll("[data-hacer=recorrido]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    $("#recorrido").innerHTML = RECORRIDO[b.dataset.i].vista;
+  },
+  plan: (b) => {
+    document.querySelectorAll("[data-hacer=plan]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    $("#chat-plan").innerHTML = chatDelPlan(PLANES[b.dataset.i]);
   },
   ir: (b) => document.getElementById(b.dataset.a).scrollIntoView(),
   reintentar: pintar,

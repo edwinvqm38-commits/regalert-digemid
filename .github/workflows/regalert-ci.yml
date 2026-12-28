@@ -52,7 +52,7 @@ jobs:
           deno test supabase/functions/_shared/vigencia_test.ts
           deno test supabase/functions/telegram-bot/requisitos_chatgpt.test.ts
           deno test supabase/functions/telegram-bot/zip_simple.test.ts
-          deno test supabase/functions/web-api/web_api.test.ts
+          deno test --allow-read supabase/functions/web-api/web_api.test.ts
           deno test supabase/functions/telegram-bot/respuesta_formato.test.ts
 
   python-tests:

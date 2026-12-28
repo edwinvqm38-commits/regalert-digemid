@@ -9,6 +9,8 @@ revisión, las alertas y las normas. Solo lee: para subir, pagar o cambiar algo 
 | Función | `supabase/functions/web-api/` | Comprueba la cuenta y entrega solo los datos de esa persona |
 | Informe | `guardar_informe_pdf` en `scripts/poes_integracion.py` | Guarda el PDF de las revisiones nuevas en el bucket privado |
 
+La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manual y pagos inventados; las alertas y normas son públicas. No consulta la base. Los planes están en `web/planes.js` y una prueba falla si los nombres o precios dejan de coincidir con el bot. Las capturas de `web/imagenes/` salen de la demostración.
+
 ## Seguridad
 
 - Telegram confirma la identidad (OpenID Connect con PKCE). La sesión dura 8 horas y vive solo en la pestaña.

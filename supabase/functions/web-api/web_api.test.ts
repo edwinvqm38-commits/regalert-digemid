@@ -2,6 +2,8 @@ import { strict as assert } from "node:assert";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
 import { canjearCodigo, crearSesion, derivarSecretoSesion, EMISOR_TELEGRAM, idDeTelegram, leerSesion } from "./auth.ts";
 import { atender, type Datos, type Dependencias } from "./handler.ts";
+import { NIVEL_LIMITES_DIARIOS } from "../telegram-bot/suscripcion.ts";
+import { PLANES } from "../../../web/planes.js";
 import { asuntoAlerta, limpiarBusqueda, urlSegura, vistaAlerta, vistaDetalle } from "./vistas.ts";
 
 const ORIGEN = "https://web.example";
@@ -215,4 +217,14 @@ Deno.test("el asunto de la alerta sale del texto oficial y define su tipo", () =
   assert.equal(tipo("RIESGOS DEL USO DE PRODUCTOS FALSIFICADOS"), "seguridad");
   assert.equal(tipo("COMERCIALIZACIÓN ILEGAL DE PRODUCTO SIN REGISTRO SANITARIO"), "sin_registro");
   assert.equal(vistaAlerta({ title: "ALERTA N°1", digemid_documento_paginas: [] }).titulo, "ALERTA N°1");
+});
+
+Deno.test("la web ofrece los mismos planes y precios que el bot", async () => {
+  const bot = await Deno.readTextFile(new URL("../telegram-bot/index.ts", import.meta.url));
+  const pagados = Object.keys(NIVEL_LIMITES_DIARIOS).filter((nivel) => nivel !== "gratis");
+  assert.deepEqual(PLANES.map((plan) => plan.clave).sort(), pagados.sort());
+  for (const plan of PLANES) {
+    assert.equal(plan.sinLimite, NIVEL_LIMITES_DIARIOS[plan.clave] === null, plan.clave);
+    assert.ok(bot.includes(`${plan.nombre} (S/${plan.precio})`), `El precio de ${plan.nombre} no coincide con el bot`);
+  }
 });

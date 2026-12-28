@@ -4,14 +4,20 @@ import { CONFIG } from "./config.js";
 
 const TOKEN = "regalert.token";
 const INTENTO = "regalert.intento";
+const DEMO = "regalert.demo";
 
 const base64url = (bytes) =>
   btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 const azar = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 
 export const configurada = () => Boolean(CONFIG.api && CONFIG.clienteTelegram);
-export const haySesion = () => sessionStorage.getItem(TOKEN) !== null;
-export const cerrarSesion = () => sessionStorage.removeItem(TOKEN);
+export const enDemo = () => sessionStorage.getItem(DEMO) !== null;
+export const abrirDemo = () => sessionStorage.setItem(DEMO, "1");
+export const haySesion = () => enDemo() || sessionStorage.getItem(TOKEN) !== null;
+export function cerrarSesion() {
+  sessionStorage.removeItem(TOKEN);
+  sessionStorage.removeItem(DEMO);
+}
 
 export class ErrorApi extends Error {
   constructor(estado, mensaje) {
@@ -32,8 +38,15 @@ async function llamar(ruta, opciones) {
   return cuerpo;
 }
 
-export const pedir = (ruta) =>
-  llamar(ruta, { headers: { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` } });
+export async function pedir(ruta) {
+  if (enDemo()) {
+    const { responderDemo } = await import("./demo.js");
+    const respuesta = responderDemo(ruta);
+    if (!respuesta) throw new ErrorApi(404, "Esto no está en la demostración.");
+    return respuesta;
+  }
+  return await llamar(ruta, { headers: { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` } });
+}
 
 export async function entrar() {
   const intento = { estado: azar(), verificador: azar() };
@@ -63,6 +76,7 @@ export async function volverDeTelegram() {
   if (!intento || parametros.get("state") !== intento.estado) {
     throw new ErrorApi(0, "La entrada no coincide con este navegador. Intenta de nuevo.");
   }
+  sessionStorage.removeItem(DEMO);
   const { token } = await llamar("/sesion", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

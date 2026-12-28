@@ -1,6 +1,7 @@
 /** Da forma a lo que ve la web. Solo sale lo que se nombra aquí: rutas internas
  * de archivos, costos de IA y errores técnicos nunca se envían. */
 import { etiquetaVigencia } from "../_shared/vigencia.ts";
+import { nombrarNormas } from "../telegram-bot/nombre_norma.ts";
 
 // deno-lint-ignore no-explicit-any
 type Fila = Record<string, any>;
@@ -14,12 +15,28 @@ export const ESTADOS_POES: Record<string, string> = {
   error: "No se pudo procesar",
 };
 
-const TIPOS_ALERTA: Record<string, string> = {
-  producto_falsificado: "Producto falsificado",
-  producto_sanitario_falsificado: "Producto sanitario falsificado",
-  retiro_mercado_control_calidad: "Retiro del mercado",
-  comercializacion_ilegal_producto_sin_rs: "Sin registro sanitario",
-};
+// El primero que coincide decide: una alerta de riesgos puede mencionar falsificados.
+const TIPOS_ALERTA: [RegExp, string, string][] = [
+  [/RIESGO|ACTUALIZACI[OÓ]N|RECOMENDACI/i, "seguridad", "Seguridad de uso"],
+  [/FALSIFIC/i, "falsificado", "Producto falsificado"],
+  [/RETIRO/i, "retiro", "Retiro del mercado"],
+  [/SIN REGISTRO SANITARIO/i, "sin_registro", "Sin registro sanitario"],
+  [/COMERCIALIZACI[OÓ]N/i, "venta_ilegal", "Venta ilegal"],
+];
+
+const ENCABEZADO_ALERTA =
+  /ALERTA\s+(?:DIGEMID\s+)?N\S{0,2}\s*\d+\s*[-–]\s*\d+\s+([\s\S]+?)\s+La\s+Direcci[oó]n\s+General/i;
+
+/** Asunto que DIGEMID escribe bajo el número de la alerta. El título guardado
+ * solo repite el número, así que no le dice nada a quien lee la lista. */
+export function asuntoAlerta(textoPagina: string | null | undefined): string | null {
+  const asunto = textoPagina?.match(ENCABEZADO_ALERTA)?.[1].replace(/\s+/g, " ").trim();
+  if (!asunto || asunto.length > 300) return null;
+  // Con cifras o iniciales suele haber marcas, dosis o empresas: se deja como en el original.
+  if (/\d|\bS\.\s?A\./.test(asunto)) return asunto;
+  const minusculas = asunto.toLowerCase().replace(/\b(oms|anmat|digemid|amdaa)\b/g, (sigla) => sigla.toUpperCase());
+  return minusculas[0].toUpperCase() + minusculas.slice(1);
+}
 
 const ORDEN_SEVERIDAD: Record<string, number> = { alta: 0, media: 1, baja: 2 };
 const lista = (valor: unknown): unknown[] => Array.isArray(valor) ? valor : [];
@@ -106,12 +123,14 @@ export function vistaDetalle(f: Fila) {
 }
 
 export function vistaAlerta(f: Fila) {
-  const tipos = lista(f.digemid_alerta_productos).map((p) => (p as Fila).alert_type);
+  const asunto = asuntoAlerta((lista(f.digemid_documento_paginas)[0] as Fila | undefined)?.text_content);
+  const tipo = TIPOS_ALERTA.find(([patron]) => asunto && patron.test(asunto));
   return {
     clave: f.document_key,
-    titulo: f.title,
+    titulo: asunto ?? f.title,
     fecha: f.published_date,
-    tipo: TIPOS_ALERTA[tipos[0]] ?? null,
+    tipo: tipo?.[1] ?? null,
+    tipo_texto: tipo?.[2] ?? null,
     pdf: urlSegura(f.file_url),
     ficha: urlSegura(f.detail_url),
   };
@@ -125,7 +144,7 @@ export function vistaNorma(f: Fila) {
     fecha: f.fecha_publicacion ?? null,
     estado: f.estado_vigencia ?? "sin_verificar",
     estado_texto: etiquetaVigencia(f.estado_vigencia),
-    por: texto(f.vigencia_norma_fuente),
+    por: texto(nombrarNormas(f.vigencia_norma_fuente ?? "")),
     nota: texto(f.vigencia_observacion),
     enlace: urlSegura(f.source_url) ?? urlSegura(f.pdf_url),
   };

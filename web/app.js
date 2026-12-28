@@ -1,6 +1,7 @@
 // Web de RegAlert, etapa de consulta: muestra lo que ya hay y envía al bot de
 // Telegram para subir, pagar o cambiar algo.
 import { CONFIG } from "./config.js";
+import { aro, envase, HOJA, LOGO as ESCUDO, PORTADA } from "./dibujos.js";
 import { cerrarSesion, configurada, entrar, haySesion, pedir, volverDeTelegram } from "./sesion.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -25,11 +26,11 @@ const TRAZOS = {
   normas: "M5 4h6l1 1 1-1h6v15h-6l-1 1-1-1H5zM12 5v15",
   cuenta: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c0-5 4-6 8-6s8 1 8 6",
   telegram: "M21 4L3 11l6 2 2 6 3-4 5 4zM9 13l12-9",
-  menu: "M4 7h16M4 12h16M4 17h16",
+  sigue: "M9 6l6 6-6 6",
   salir: "M10 4H5v16h5M14 8l4 4-4 4M18 12H9",
 };
 const icono = (nombre) => `<svg class="icono" viewBox="0 0 24 24" aria-hidden="true"><path d="${TRAZOS[nombre]}"/></svg>`;
-const LOGO = `<div class="logo"><img src="icono.svg" width="30" height="30" alt="">RegAlert</div>`;
+const LOGO = `<a class="logo" href="#inicio">${ESCUDO}<span>RegAlert</span></a>`;
 const MENU = [["inicio", "Inicio"], ["documentos", "Documentos"], ["alertas", "Alertas"], ["normas", "Normas"], ["cuenta", "Mi cuenta"]];
 
 const TONO_ESTADO = { cotizado: "ambar", error: "rojo", pendiente_analisis: "azul", confirmado_ia: "azul", revisado: "verde" };
@@ -39,6 +40,8 @@ const SEVERIDAD = {
   media: ["Media", "ambar", "Dentro de 30 días"],
   baja: ["Baja", "", "En la próxima revisión anual"],
 };
+const TONO_ALERTA = { seguridad: "ambar", falsificado: "rojo", retiro: "rojo", sin_registro: "rojo", venta_ilegal: "rojo" };
+const PLANES = [["Básico", 29, "30 consultas con IA al día"], ["Consultoría", 79, "100 consultas con IA al día"], ["Empresarial", 199, "Consultas con IA sin límite"]];
 const OBSERVACIONES_POR_TANDA = 25;
 
 const marca = (texto, tono = "") => `<span class="marca ${tono}">${esc(texto)}</span>`;
@@ -54,26 +57,54 @@ const vacio = (titulo, texto, accion = "") => `<div class="vacio"><h2>${esc(titu
 
 function filaDocumento(d) {
   const detalle = [d.paginas && plural(d.paginas, "página", "páginas"), `subido el ${fecha(d.subido)}`].filter(Boolean).join(", ");
-  return `<a class="fila" href="#documentos/${esc(d.id)}">${icono("documentos")}<span><b>${esc(d.nombre)}</b><small>${esc(detalle)}</small></span>${marca(d.estado_texto, TONO_ESTADO[d.estado])}</a>`;
+  return `<a class="fila" href="#documentos/${esc(d.id)}">${HOJA}<span><b>${esc(d.nombre)}</b><small>${esc(detalle)}</small></span>${marca(d.estado_texto, TONO_ESTADO[d.estado])}</a>`;
 }
 const filaAlerta = (a, conTipo = true) =>
-  `<a class="fila" href="#alertas/${encodeURIComponent(a.clave)}">${icono("alertas")}<span><b>Alerta ${esc(a.clave)}</b><small>${esc(a.titulo)}</small><small>${fecha(a.fecha)}</small></span>${conTipo && a.tipo ? marca(a.tipo) : ""}</a>`;
+  `<a class="fila alta" href="#alertas/${encodeURIComponent(a.clave)}">${envase(a.tipo)}<span><b>${esc(a.titulo)}</b><small>Alerta ${esc(a.clave)}, ${fecha(a.fecha)}</small></span>${conTipo && a.tipo ? marca(a.tipo_texto, TONO_ALERTA[a.tipo]) : ""}</a>`;
 
 // --- Páginas. Cada una recibe la parte de la ruta que sigue y devuelve su HTML. ---
 
+/** Lo que cada documento le pide a su dueño, de lo más a lo menos urgente. */
+const TAREAS = {
+  error: ["rojo", "Volver a enviar", "No se pudo leer el archivo"],
+  cotizado: ["ambar", "Decidir la revisión de", "El análisis inicial está listo"],
+  revisado: ["azul", "Ver las observaciones de", "Revisión terminada"],
+};
+
 async function inicio() {
-  const [{ documentos }, { alertas }] = await Promise.all([pedir("/documentos"), pedir("/alertas")]);
-  const pendientes = documentos.filter((d) => d.estado === "cotizado" || d.estado === "error").length;
-  return cabecera(
-    "Inicio",
-    pendientes ? `Tienes ${plural(pendientes, "documento que espera", "documentos que esperan")} una decisión tuya.` : "Tus documentos y las alertas más recientes de DIGEMID.",
-    enBot("Subir un POES en Telegram", "principal"),
-  ) + `<div class="dos">
-    <section class="tarjeta"><header><h2>Tus documentos</h2><a href="#documentos">Ver todos</a></header>${
-    documentos.slice(0, 5).map(filaDocumento).join("") || vacio("Aún no tienes documentos", "Envía el PDF de tu manual al bot y aparecerá aquí.")
+  const [{ documentos }, { alertas, total }] = await Promise.all([pedir("/documentos"), pedir("/alertas")]);
+  const contar = (...estados) => documentos.filter((d) => estados.includes(d.estado)).length;
+  const esperan = contar("cotizado", "error");
+  const revisados = contar("revisado");
+  const tareas = Object.keys(TAREAS).flatMap((estado) => documentos.filter((d) => d.estado === estado)).slice(0, 5);
+  const primera = tareas[0];
+  const titulo = esperan
+    ? `${plural(esperan, "documento espera", "documentos esperan")} tu decisión`
+    : documentos.length ? "Tus manuales están al día" : "Empieza con el manual que ya tienes";
+  const texto = esperan
+    ? `Lo primero: ${primera.nombre}`
+    : documentos.length ? "No hay decisiones pendientes." : "Envía el PDF al bot. El análisis inicial es gratis y aparecerá aquí.";
+  const cifras = [
+    ["documentos", documentos.length, "Manuales enviados"],
+    ["documentos", esperan, "Esperan tu decisión"],
+    ["documentos", contar("pendiente_analisis", "confirmado_ia"), "En proceso"],
+    ["alertas", total, "Alertas de DIGEMID"],
+  ];
+  return `<section class="panel"><div><h1>${titulo}</h1><p>${esc(texto)}</p></div>${
+    documentos.length ? aro(revisados, documentos.length, "manuales<br>revisados") : ""
+  }<div class="acciones">${
+    primera ? `<a class="boton claro" href="#documentos/${esc(primera.id)}">Abrir documento</a>` : ""
+  }${enBot("Subir un POES", primera ? "velo" : "claro")}</div></section>
+  <div class="cifras">${cifras.map(([ruta, n, t]) => `<a href="#${ruta}"><b>${n}</b><small>${t}</small></a>`).join("")}</div>
+  <div class="dos"><section class="tarjeta"><header><h2>Qué hacer ahora</h2><a href="#documentos">Ver documentos</a></header>${
+    tareas.map((d) => {
+      const [tono, accion, motivo] = TAREAS[d.estado];
+      return `<a class="fila" href="#documentos/${esc(d.id)}"><span class="cuadro ${tono}">${icono("documentos")}</span><span><b>${accion} ${esc(d.nombre)}</b><small>${motivo}</small></span>${icono("sigue")}</a>`;
+    }).join("") || vacio(documentos.length ? "Nada pendiente" : "Aún no tienes documentos", documentos.length ? "Te avisamos por Telegram cuando termine lo que está en proceso." : "Envía el PDF de tu manual al bot y aparecerá aquí.")
   }</section>
-    <section class="tarjeta"><header><h2>Últimas alertas</h2><a href="#alertas">Ver todas</a></header>${alertas.slice(0, 5).map((a) => filaAlerta(a, false)).join("")}</section>
-  </div>`;
+    <section class="tarjeta"><header><h2>Últimas alertas</h2><a href="#alertas">Ver todas</a></header>${
+    alertas.slice(0, 5).map((a) => filaAlerta(a, false)).join("")
+  }</section></div>`;
 }
 
 async function documentos(id) {
@@ -85,6 +116,8 @@ async function documentos(id) {
     }</section>`;
 }
 
+const VOLVER = `<a class="volver" href="#documentos">Volver a documentos</a>`;
+
 /** Documento abierto. `abierta` es el índice de la observación desplegada. */
 let doc = null;
 
@@ -92,7 +125,7 @@ async function documento(id) {
   const d = await pedir(`/documentos/${encodeURIComponent(id)}`);
   const conRespaldo = d.observaciones.some((o) => o.respaldada);
   doc = { d, id, origen: conRespaldo ? "respaldo" : "ia", severidad: "", limite: OBSERVACIONES_POR_TANDA, abierta: -1, pagina: 0 };
-  const acciones = `<button data-hacer="abrir" data-que="archivo">Abrir el PDF enviado</button>` +
+  const acciones = `<button data-hacer="abrir" data-que="archivo">Abrir mi PDF</button>` +
     (d.informe ? `<button class="principal" data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "");
   const datos = `<section class="tarjeta"><header><h2>Datos del documento</h2></header><div class="relleno">${
     ficha([
@@ -108,13 +141,13 @@ async function documento(id) {
   const orden = avisosDeEstructura(d.analisis);
 
   if (d.estado !== "revisado") {
-    return cabecera(d.nombre, "", acciones) + notaDeEstado(d) + `<div class="dos"><div class="pila">${orden}</div>${datos}</div>`;
+    return VOLVER + cabecera(d.nombre, "", acciones) + notaDeEstado(d) + `<div class="dos"><div class="pila">${orden}</div>${datos}</div>`;
   }
   const informe = d.informe ? "" : `<div class="nota azul"><p>El informe en PDF de esta revisión está en tu chat de Telegram.</p></div>`;
   const sinRevisar = d.sin_revisar
     ? `<div class="nota ambar"><p>${plural(d.sin_revisar, "parte del manual no se pudo revisar", "partes del manual no se pudieron revisar")}. Que no tenga observaciones no significa que esté conforme.</p></div>`
     : "";
-  return cabecera(d.nombre, "Revisión asistida por IA. El Director Técnico confirma cada observación antes de aplicarla.", acciones) +
+  return VOLVER + cabecera(d.nombre, "Revisión asistida por IA. El Director Técnico confirma cada observación antes de aplicarla.", acciones) +
     informe + sinRevisar + `<div id="observaciones"></div><div class="dos seccion"><div class="pila">${orden}</div>${datos}</div>`;
 }
 
@@ -245,7 +278,7 @@ async function alertas(clave, filtros) {
   if (clave) return await alerta(clave);
   const r = await pedir(`/alertas?${new URLSearchParams(filtros)}`);
   return cabecera("Alertas", `${plural(r.total, "alerta de DIGEMID", "alertas de DIGEMID")}${filtros.q ? ` para «${esc(filtros.q)}»` : ""}. La más reciente va primero.`) +
-    `<div class="herramientas">${buscador("Buscar por número o producto", filtros.q)}</div>
+    `<div class="herramientas">${buscador("Busca un producto o número", filtros.q)}</div>
     <section class="tarjeta">${r.alertas.map((a) => filaAlerta(a)).join("") || vacio("Sin resultados", "Prueba con otra palabra o con el número de la alerta. Para confirmar un lote, revisa siempre el PDF oficial.")}</section>${paginador("alertas", filtros, r)}`;
 }
 
@@ -253,12 +286,13 @@ async function alerta(clave) {
   const a = await pedir(`/alertas/${encodeURIComponent(clave)}`);
   // Une las líneas cortadas del PDF y separa los puntos numerados.
   const parrafos = a.texto.split(/\n\s*(?=\d{1,2}\.\s)/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
-  return cabecera(`Alerta ${a.clave}`, esc(a.titulo), externo(a.pdf, "Abrir el PDF oficial", "principal") + externo(a.ficha, "Ver en DIGEMID")) +
-    `<div class="nota ambar"><p>Compara el producto y el lote con el PDF oficial de DIGEMID. El texto de abajo se leyó automáticamente y puede tener errores.</p></div>
-    <div class="dos"><section class="tarjeta"><header><h2>Texto de la alerta</h2></header><div class="relleno">${
+  return `<a class="volver" href="#alertas">Volver a alertas</a><section class="panel aviso"><div><h1>${esc(a.titulo)}</h1><p>Alerta ${esc(a.clave)}, ${fecha(a.fecha)}${a.tipo ? `. ${esc(a.tipo_texto)}` : ""}</p></div>${envase(a.tipo)}<div class="acciones">${
+    externo(a.pdf, "Abrir el PDF oficial", "claro")
+  }${externo(a.ficha, "Ver en DIGEMID", "velo")}</div></section>
+    <div class="nota ambar"><p>Compara el producto y el lote con el PDF oficial. El texto de abajo se leyó automáticamente y puede tener errores.</p></div>
+    <section class="tarjeta"><header><h2>Texto de la alerta</h2></header><div class="relleno lectura">${
       parrafos.map((p) => `<p>${esc(p)}</p>`).join("") || "<p>Esta alerta aún no tiene texto. Abre el PDF oficial.</p>"
-    }</div></section>
-    <section class="tarjeta"><header><h2>Datos</h2></header><div class="relleno">${ficha([["Publicada", fecha(a.fecha)], ["Tipo", a.tipo && marca(a.tipo)]])}</div></section></div>`;
+    }</div></section>`;
 }
 
 const ESTADOS_NORMA = {
@@ -269,11 +303,11 @@ const ESTADOS_NORMA = {
 async function normas(_, filtros) {
   const r = await pedir(`/normas?${new URLSearchParams(filtros)}`);
   const fila = (n) =>
-    `<div class="fila">${icono("normas")}<span><b>${esc(n.titulo)}</b><small>${
-      [n.clave, n.fecha ? fecha(n.fecha) : n.anio, n.por && `por ${n.por}`].filter(Boolean).map(esc).join(", ")
+    `<div class="fila"><span class="cuadro ${TONO_NORMA[n.estado] ?? ""}">${icono("normas")}</span><span><b>${esc(n.titulo)}</b><small>${
+      [n.fecha ? fecha(n.fecha) : n.anio, n.por && `${ESTADOS_NORMA[n.estado]} por ${n.por}`].filter(Boolean).map(esc).join(". ")
     }</small>${n.nota ? `<small>${esc(n.nota)}</small>` : ""}</span>${marca(ESTADOS_NORMA[n.estado] ?? n.estado_texto, TONO_NORMA[n.estado])}${externo(n.enlace, "Abrir")}</div>`;
   return cabecera("Normas", `${plural(r.total, "norma", "normas")} en la base de RegAlert. «Sin verificar» quiere decir que aún no confirmamos si sigue vigente.`) +
-    `<div class="herramientas">${buscador("Buscar por número o tema", filtros.q)}<select id="estado" aria-label="Estado de la norma"><option value="">Todos los estados</option>${
+    `<div class="herramientas">${buscador("Busca por número, como 014-2011", filtros.q)}<select id="estado" aria-label="Estado de la norma"><option value="">Todos los estados</option>${
       Object.entries(ESTADOS_NORMA).map(([k, t]) => `<option value="${k}" ${filtros.estado === k ? "selected" : ""}>${t}</option>`).join("")
     }</select></div>
     <section class="tarjeta">${r.normas.map(fila).join("") || vacio("Sin resultados", "Prueba con otra palabra o con el número de la norma.")}</section>${paginador("normas", filtros, r)}`;
@@ -281,13 +315,18 @@ async function normas(_, filtros) {
 
 async function cuenta() {
   const c = await pedir("/cuenta");
+  const planes = PLANES.map(([nombre, precio, detalle]) =>
+    `<section class="tarjeta plan ${c.plan === nombre ? "actual" : ""}"><b>${nombre}</b><strong>${`S/ ${precio}`}</strong><p>${detalle}</p>${
+      c.plan === nombre ? marca("Tu plan actual", "azul") : enBot("Pedir en Telegram")
+    }</section>`
+  ).join("");
   const plan = c.plan ? `Plan ${c.plan}` : "Sin plan activo";
-  return cabecera("Mi cuenta", c.nombre ? esc(c.nombre) : "", enBot("Cambiar de plan en Telegram")) + `<div class="dos">
-    <section class="tarjeta"><header><h2>Pagos</h2></header>${
-    c.pagos.map((p) => `<div class="fila"><span><b>${esc(p.concepto)}</b><small>${fecha(p.fecha)}${p.operacion ? `, operación ${esc(p.operacion)}` : ""}</small></span>${marca(p.estado === "confirmado" ? "Confirmado" : p.estado === "rechazado" ? "Rechazado" : "Por verificar", p.estado === "confirmado" ? "verde" : "ambar")}<b>${soles(p.monto)}</b></div>`).join("") ||
-    vacio("Sin pagos", "Cuando pagues un plan o una revisión, aparecerá aquí.")
-  }</section>
-    <section class="tarjeta"><header><h2>Plan</h2></header><div class="relleno">${ficha([["Plan actual", esc(plan)], ["Vence", c.plan_vence && fecha(c.plan_vence)]])}</div></section></div>`;
+  const vence = c.plan_vence ? `, vence el ${fecha(c.plan_vence)}` : "";
+  return cabecera("Mi cuenta", `${c.nombre ? `${esc(c.nombre)}. ` : ""}${esc(plan)}${vence}.`) +
+    `<div class="planes">${planes}</div><section class="tarjeta"><header><h2>Pagos</h2></header>${
+      c.pagos.map((p) => `<div class="fila"><span><b>${esc(p.concepto)}</b><small>${fecha(p.fecha)}${p.operacion ? `, operación ${esc(p.operacion)}` : ""}</small></span>${marca(p.estado === "confirmado" ? "Confirmado" : p.estado === "rechazado" ? "Rechazado" : "Por verificar", p.estado === "confirmado" ? "verde" : "ambar")}<strong>${soles(p.monto)}</strong></div>`).join("") ||
+      vacio("Sin pagos", "Cuando pagues un plan o una revisión, aparecerá aquí.")
+    }</section>`;
 }
 
 // --- Navegación ---
@@ -308,8 +347,7 @@ async function pintar() {
   const { nombre, parte, filtros } = leerRuta();
   const mio = ++turno;
   if (!$("#app")) pintarMarco();
-  document.body.classList.remove("menu-abierto");
-  document.querySelectorAll("nav a").forEach((a) =>
+  document.querySelectorAll("nav a, .barra a").forEach((a) =>
     a.getAttribute("href") === `#${nombre}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")
   );
   document.title = `${MENU.find(([k]) => k === nombre)[1]} | RegAlert`;
@@ -350,23 +388,44 @@ function fallo(error) {
 }
 
 function pintarMarco() {
-  $("#raiz").innerHTML = `<div id="app"><aside><div>${LOGO}<nav aria-label="Principal">${
-    MENU.map(([k, t]) => `<a href="#${k}">${icono(k)}${t}</a>`).join("")
-  }</nav><div class="quien"><button class="salir" data-hacer="salir">${icono("salir")}Salir</button></div></div></aside>
-    <div><div class="movil"><button data-hacer="menu" aria-label="Abrir el menú">${icono("menu")}</button><b>RegAlert</b></div><main tabindex="-1"></main></div></div>`;
+  const enlace = ([k, t]) => `<a href="#${k}">${icono(k)}${t}</a>`;
+  $("#raiz").innerHTML = `<div id="app"><aside><div>${LOGO}${enBot("Subir un POES", "claro")}<nav aria-label="Principal">${
+    MENU.map(enlace).join("")
+  }</nav><button class="salir" data-hacer="salir">${icono("salir")}Salir</button></div></aside>
+    <div><div class="movil">${LOGO}<button data-hacer="salir" aria-label="Salir">${icono("salir")}</button></div><main tabindex="-1"></main></div>
+    <div class="barra" role="navigation" aria-label="Accesos">${MENU.map(enlace).join("")}</div></div>`;
 }
 
+const PREGUNTAS = [
+  ["¿Tengo que dejar de usar el bot?", "No. El bot sigue igual y la web muestra los mismos datos."],
+  ["¿Quién puede ver mis documentos?", "Solo se abren con la cuenta de Telegram que los envió. Cada archivo se abre con un enlace que vence a los pocos minutos."],
+  ["¿Reemplaza al director técnico?", "No. La revisión es orientativa y muestra la norma que la sustenta. El director técnico decide qué se aplica."],
+  ["¿De dónde salen las alertas y las normas?", "De publicaciones oficiales, y casi todas enlazan a su fuente. RegAlert no es una página de DIGEMID."],
+];
+
+/** Portada pública y entrada. El manual y el chat son ejemplos inventados. */
 function pintarEntrada(mensaje = "") {
-  document.title = "Entrar | RegAlert";
-  document.body.classList.remove("menu-abierto");
+  document.title = "RegAlert: tu manual y las alertas de DIGEMID";
   const lista = configurada();
-  $("#raiz").innerHTML = `<div class="entrada"><div>${LOGO}<h1>Tus documentos y las alertas de DIGEMID, en una sola página</h1><ul>
-      <li>${icono("documentos")}Consulta la revisión de tus manuales con la página al lado</li>
-      <li>${icono("alertas")}Busca alertas y abre su PDF oficial</li>
-      <li>${icono("normas")}Revisa qué normas fueron modificadas o derogadas</li></ul></div>
-    <main tabindex="-1"><h1>Entrar</h1><p>Usa la misma cuenta de Telegram con la que hablas con el bot. No necesitas otra contraseña.</p>${
-    mensaje || !lista ? `<div class="nota ambar" role="alert"><p>${esc(mensaje || "La web aún no está activada.")}</p></div>` : ""
-  }<button class="principal" data-hacer="entrar" ${lista ? "" : "disabled"}>${icono("telegram")}Entrar con Telegram</button>${enBot("Abrir el bot")}</main></div>`;
+  const entrarCon = `<button class="claro" data-hacer="entrar" ${lista ? "" : "disabled"}>${icono("telegram")}Entrar con Telegram</button>`;
+  const alerta = mensaje || (lista ? "" : "La web aún no está activada.");
+  $("#raiz").innerHTML = `<div class="sitio"><div class="tope">${LOGO.replace("#inicio", "#")}<button class="enlace" data-hacer="ir" data-a="telegram">Con Telegram</button><button class="enlace" data-hacer="ir" data-a="funciones">Qué hace</button><button class="enlace" data-hacer="ir" data-a="planes">Planes</button></div>
+  <main tabindex="-1" class="portada"><div><h1>Tu botica, lista para la inspección</h1><p>Lee la revisión de tu manual con la norma al lado, y consulta las alertas y normas de DIGEMID en un solo lugar.</p>${
+    alerta ? `<div class="nota ambar" role="alert"><p>${esc(alerta)}</p></div>` : ""
+  }${entrarCon}<small>Usas la misma cuenta del bot. Sin otra contraseña.</small></div>${PORTADA}</main>
+  <section class="franja oscura par" id="telegram"><div class="telefono"><div><header>${ESCUDO}<span>RegAlert<small>Ejemplo de conversación</small></span></header><p class="mio">manual-poes.pdf</p><p><b>Análisis listo</b>Leí 34 páginas y encontré 9 procedimientos. ¿Quieres la revisión con IA?</p><p class="mio">Sí</p><p><b>Tu manual está revisado</b>Ya puedes ver las observaciones, con la norma que las sustenta.</p></div></div><div><h2>El bot te avisa. La web te da el espacio para trabajar.</h2><p>Los dos usan los mismos datos. Lo que envías al bot aparece en la web.</p><dl><div><dt>En Telegram</dt><dd>Envías tu PDF, pagas, preguntas y recibes los avisos.</dd></div><div><dt>En la web</dt><dd>Lees las observaciones junto a tu manual, y buscas alertas y normas con calma.</dd></div></dl></div></section>
+  <section class="franja par" id="funciones"><div><h2>Ves la línea exacta que hay que corregir</h2><p>Cada observación con respaldo muestra qué dice tu manual, qué exige la norma y, cuando corresponde, un texto propuesto para copiar.</p><div class="propuesto"><b>Texto propuesto</b><p>Todo producto expirado se rotula, se retira del anaquel el mismo día y se traslada al área de bajas.</p></div></div>
+  <div class="mesa"><div><span>Manual de ejemplo</span><span>Página 18</span></div><div class="hoja">9. Productos vencidos\n\nCada mes se revisa la fecha de vencimiento de las existencias. <mark>Los productos vencidos se informan al encargado.</mark> El resultado se anota en el cuaderno de control.</div></div></section>
+  <section class="franja clara par"><div><h2>Las alertas, siempre con su PDF oficial</h2><p>Busca por producto o por número. Cada alerta indica de qué trata y te lleva al documento de DIGEMID para comparar el lote.</p></div><div class="tarjeta">${
+    [["retiro", "Retiro del mercado", "Un lote no pasó el control de calidad"], ["falsificado", "Producto falsificado", "Se encontró en acciones de control"], ["sin_registro", "Sin registro sanitario", "Se vende sin autorización"], ["seguridad", "Seguridad de uso", "Nuevos riesgos o advertencias"]]
+      .map(([k, t, x]) => `<div class="fila">${envase(k)}<span><b>${t}</b><small>${x}</small></span></div>`).join("")
+  }</div></section>
+  <section class="franja" id="planes"><h2>Planes por 30 días</h2><p>Los pides y pagas en el bot, con Yape. No se renuevan solos. Las alertas y normas nuevas son gratis.</p><div class="planes">${
+    PLANES.map(([nombre, precio, detalle]) => `<section class="tarjeta plan"><b>${nombre}</b><strong>S/ ${precio}</strong><p>${detalle}</p>${enBot("Pedir en Telegram")}</section>`).join("")
+  }</div><small>La revisión de un manual se cotiza aparte según sus páginas. El análisis inicial es gratis.</small></section>
+  <section class="franja clara"><h2>Preguntas frecuentes</h2>${PREGUNTAS.map(([p, x]) => `<details><summary>${p}</summary><p>${x}</p></details>`).join("")}</section>
+  <section class="franja cierre"><h2>Empieza con el manual que ya tienes</h2>${entrarCon}</section>
+  <footer>${LOGO.replace("#inicio", "#")}<p>Apoyo documentario para boticas y farmacias del Perú. Servicio independiente, sin vínculo con DIGEMID.</p></footer></div>`;
 }
 
 let relojAviso;
@@ -387,10 +446,7 @@ const ACCIONES = {
     doc = null;
     pintarEntrada();
   },
-  menu: () => {
-    document.body.classList.add("menu-abierto");
-    $("nav a").focus();
-  },
+  ir: (b) => document.getElementById(b.dataset.a).scrollIntoView(),
   reintentar: pintar,
   filtrar: (b) => {
     Object.assign(doc, { [b.dataset.clave]: b.dataset.valor, limite: OBSERVACIONES_POR_TANDA, abierta: -1 });
@@ -428,9 +484,6 @@ const ACCIONES = {
 };
 
 document.addEventListener("click", async (evento) => {
-  if (document.body.classList.contains("menu-abierto") && !evento.target.closest("aside, .movil")) {
-    document.body.classList.remove("menu-abierto");
-  }
   const boton = evento.target.closest("[data-hacer]");
   if (!boton) return;
   try {
@@ -439,10 +492,6 @@ document.addEventListener("click", async (evento) => {
     error.estado === 401 ? fallo(error) : avisar(error.estado === undefined ? "No se pudo completar. Intenta de nuevo." : error.message);
   }
 });
-document.addEventListener("keydown", (evento) => {
-  if (evento.key === "Escape") document.body.classList.remove("menu-abierto");
-});
-
 const irConFiltros = (cambios) => {
   const { nombre, filtros } = leerRuta();
   const nuevos = Object.entries({ ...filtros, ...cambios, pagina: "" }).filter(([, v]) => v);

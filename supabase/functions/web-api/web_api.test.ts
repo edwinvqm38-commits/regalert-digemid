@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
 import { canjearCodigo, crearSesion, EMISOR_TELEGRAM, idDeTelegram, leerSesion } from "./auth.ts";
 import { atender, type Datos, type Dependencias } from "./handler.ts";
-import { limpiarBusqueda, urlSegura, vistaDetalle } from "./vistas.ts";
+import { asuntoAlerta, limpiarBusqueda, urlSegura, vistaAlerta, vistaDetalle } from "./vistas.ts";
 
 const ORIGEN = "https://web.example";
 const BASE = "https://x.supabase.co/functions/v1/web-api";
@@ -184,4 +184,18 @@ Deno.test("la búsqueda no puede alterar el filtro y los enlaces raros se descar
   assert.equal(limpiarBusqueda("DS 014-2011/SA N°"), "DS 014-2011/SA N°");
   assert.equal(urlSegura("javascript:alert(1)"), null);
   assert.equal(urlSegura("https://www.digemid.minsa.gob.pe/a.pdf"), "https://www.digemid.minsa.gob.pe/a.pdf");
+});
+
+Deno.test("el asunto de la alerta sale del texto oficial y define su tipo", () => {
+  const pagina = (asunto: string) =>
+    `1En base al Artículo 2...\nMINISTERIO DE SALUD\nALERTA DIGEMID N° 143 - 2026 \n \n${asunto} \n \nLa Dirección General de Medicamentos`;
+  const tipo = (asunto: string) =>
+    vistaAlerta({ title: "ALERTA N°1", digemid_documento_paginas: [{ text_content: pagina(asunto) }] }).tipo;
+  assert.equal(asuntoAlerta(pagina("RETIRO DEL MERCADO DE UN \nLOTE")), "Retiro del mercado de un lote");
+  assert.equal(asuntoAlerta(pagina("FALSIFICACIÓN DE CHAO NF 500mg")), "FALSIFICACIÓN DE CHAO NF 500mg");
+  assert.equal(asuntoAlerta(pagina("MEDICAMENTOS COMUNICADOS A LA OMS")), "Medicamentos comunicados a la OMS");
+  assert.equal(tipo("RETIRO DEL MERCADO DE UN LOTE"), "retiro");
+  assert.equal(tipo("RIESGOS DEL USO DE PRODUCTOS FALSIFICADOS"), "seguridad");
+  assert.equal(tipo("COMERCIALIZACIÓN ILEGAL DE PRODUCTO SIN REGISTRO SANITARIO"), "sin_registro");
+  assert.equal(vistaAlerta({ title: "ALERTA N°1", digemid_documento_paginas: [] }).titulo, "ALERTA N°1");
 });

@@ -12,7 +12,7 @@ const supabase = createClient(
 const BUCKET = "poes-usuarios";
 const SEGUNDOS_ENLACE = 300;
 const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en";
-const ALERTA = "id, document_key, title, published_date, file_url, detail_url, digemid_alerta_productos(alert_type)";
+const ALERTA = "id, document_key, title, published_date, file_url, detail_url, digemid_documento_paginas(text_content)";
 const NORMA = "document_key, titulo, anio, fecha_publicacion, estado_vigencia, vigencia_norma_fuente, " +
   "vigencia_observacion, source_url, pdf_url";
 
@@ -68,7 +68,8 @@ const datos: Datos = {
     return data?.signedUrl ?? null;
   },
   async alertas(busqueda, desde, hasta) {
-    let consulta = supabase.from("digemid_documentos").select(ALERTA, { count: "exact" }).eq("source_type", "alerta");
+    let consulta = supabase.from("digemid_documentos").select(ALERTA, { count: "exact" }).eq("source_type", "alerta")
+      .eq("digemid_documento_paginas.page_number", 1);
     if (busqueda) {
       // El texto se busca en el PDF oficial, no en la tabla de productos y lotes,
       // que tiene datos mal leídos.
@@ -89,7 +90,8 @@ const datos: Datos = {
   async alerta(clave) {
     const fila = exigir(
       await supabase.from("digemid_documentos").select(ALERTA)
-        .eq("source_type", "alerta").eq("document_key", clave).maybeSingle(),
+        .eq("source_type", "alerta").eq("document_key", clave)
+        .eq("digemid_documento_paginas.page_number", 1).maybeSingle(),
     );
     if (!fila) return null;
     const paginas = exigir(

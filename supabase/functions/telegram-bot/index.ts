@@ -65,10 +65,18 @@ import { createTelegramWebhookHandler } from "./webhook_handler.ts";
 import {
   calcularFechaFinPago,
   conceptoPoes,
+  conceptoRecarga,
+  consultasDeRecarga,
+  describirCupo,
+  estadoVentana,
   normalizarCodigoOperacion,
   poesIdDeConcepto,
   limiteDiarioPlan,
   NIVEL_LIMITES_DIARIOS,
+  RECARGA_CONSULTAS,
+  RECARGA_PRECIO,
+  saldoRecarga,
+  SEMANA_MS,
   suscripcionVigente,
 } from "./suscripcion.ts";
 
@@ -273,6 +281,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
   ] },
   { titulo: "Cuenta", admin: false, items: [
     ["/suscribirme", "Solicita activar un plan pagado.", "Para contratar."],
+    ["/recargar", "Compra consultas extra para tu plan.", "Cuando se te acaba el cupo."],
     ["/pague", "Reporta tu código de operación Yape.", "Después de pagar."],
     ["/registrarme", "Registra el nombre de tu cuenta.", "Primera vez."],
     ["/miperfil", "Tu nombre y estado de plan.", "Para ver si tu plan sigue activo."],
@@ -537,7 +546,19 @@ const ACCESO_REQUERIDO_TEXTO =
   "Tus alertas de DIGEMID siguen llegando gratis. Elige una opción:";
 
 const PLANES_TEXTO_CORTO =
-  "• <b>Básico</b> S/29 — 30 consultas/día\n• <b>Consultoría</b> S/79 — 100/día\n• <b>Empresarial</b> S/199 — sin límite";
+  ["basico", "consultoria", "empresarial"]
+    .map((nivel) => `• <b>${NOMBRES_PLAN[nivel]}</b> S/${NIVEL_PRECIOS[nivel]} — ${describirCupo(nivel)}`)
+    .join("\n") +
+  `\n\n➕ Con un plan activo puedes recargar ${RECARGA_CONSULTAS} consultas por S/${RECARGA_PRECIO}.`;
+
+function recargaKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: `➕ Recargar ${RECARGA_CONSULTAS} consultas — S/${RECARGA_PRECIO}`, callback_data: "recarga:comprar" }],
+      [{ text: "💳 Ver planes", callback_data: "menu:planes" }],
+    ],
+  };
+}
 
 async function telegram(method: string, payload: Record<string, unknown>) {
   const response = await fetch(`${TELEGRAM_API}/${method}`, {
@@ -4128,6 +4149,9 @@ function helpText(esAdmin = false) {
     "<b>/suscribirme nivel</b>",
     "Pide activar un plan pagado (basico, consultoria o empresarial). Ejemplo: /suscribirme basico",
     "",
+    "<b>/recargar</b>",
+    `Compra ${RECARGA_CONSULTAS} consultas extra por S/${RECARGA_PRECIO}. Se usan solo cuando se te acaba el cupo de tu plan.`,
+    "",
     "<b>/pague codigo_de_operacion</b>",
     "Reporta el código de operación de tu Yape luego de pagar un plan. Ejemplo: /pague 000123456",
     "",
@@ -5060,6 +5084,9 @@ function getLimaStartOfDayIso(): string {
   return `${isoDate}T05:00:00.000Z`;
 }
 
+// Las consultas pagadas con recarga no gastan el cupo del plan.
+const SIN_RECARGA = "raw->>recarga.is.null,raw->>recarga.neq.true";
+
 /** Consultas respondidas con IA hoy. Con chatId, las de esa persona; sin el,
  * las de todos los que no pagan. No cuentan los rechazos por limite, los
  * errores ni las preguntas resueltas sin IA. */
@@ -5072,7 +5099,7 @@ async function contarConsultasHoy(chatId?: string): Promise<number> {
     .gte("created_at", getLimaStartOfDayIso());
 
   query = chatId
-    ? query.eq("telegram_chat_id", chatId)
+    ? query.eq("telegram_chat_id", chatId).or(SIN_RECARGA)
     : query.or("raw->>nivel.is.null,raw->>nivel.in.(gratis,prueba)");
 
   const { count, error } = await query;
@@ -5145,6 +5172,99 @@ function limiteDiarioUsuario(chatId: string, estado: EstadoAcceso): number | nul
   return PRUEBA_IA_CONSULTAS_DIA;
 }
 
+type Cupo = {
+  restantes: number; // del plan o la prueba, sin contar la recarga
+  tope: number;
+  motivo: "dia" | "ventana" | "semana";
+  liberaEn: Date | null;
+  recarga: number; // consultas extra; solo se consulta con el cupo agotado
+};
+
+async function getCupo(chatId: string, estado: EstadoAcceso): Promise<Cupo> {
+  const limite = limiteDiarioUsuario(chatId, estado);
+  let cupo: Omit<Cupo, "recarga">;
+
+  if (limite === null) {
+    const { data, error } = await supabase
+      .from("digemid_bot_consultas")
+      .select("created_at")
+      .eq("telegram_chat_id", chatId)
+      .eq("command", "/consulta")
+      .eq("status", "ok")
+      .or(SIN_RECARGA)
+      .gte("created_at", new Date(Date.now() - SEMANA_MS).toISOString())
+      .order("created_at", { ascending: false })
+      .limit(1000);
+
+    if (error) throw error;
+    cupo = estadoVentana((data ?? []).map((fila) => new Date(fila.created_at)), new Date());
+  } else {
+    const usadas = await contarConsultasHoy(chatId);
+    cupo = { restantes: Math.max(0, limite - usadas), tope: limite, motivo: "dia", liberaEn: null };
+  }
+
+  const recarga = cupo.restantes === 0 && estado.nivelPagado ? await getSaldoRecarga(chatId) : 0;
+  return { ...cupo, recarga };
+}
+
+async function getSaldoRecarga(chatId: string): Promise<number> {
+  const [pagos, gastadas] = await Promise.all([
+    supabase
+      .from("digemid_pagos_yape")
+      .select("nivel")
+      .eq("chat_id", chatId)
+      .eq("estado", "confirmado")
+      .like("nivel", "recarga:%"),
+    supabase
+      .from("digemid_bot_consultas")
+      .select("id", { count: "exact", head: true })
+      .eq("telegram_chat_id", chatId)
+      .eq("command", "/consulta")
+      .eq("status", "ok")
+      .eq("raw->>recarga", "true"),
+  ]);
+
+  if (pagos.error) throw pagos.error;
+  if (gastadas.error) throw gastadas.error;
+
+  return saldoRecarga((pagos.data ?? []).map((pago) => pago.nivel), gastadas.count ?? 0);
+}
+
+function formatMomentoLima(fecha: Date): string {
+  return fecha.toLocaleString("es-PE", {
+    timeZone: "America/Lima",
+    weekday: "long",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+}
+
+function textoCupoAgotado(cupo: Cupo): string {
+  if (cupo.motivo === "dia") {
+    return `⚠️ Usaste tus <b>${cupo.tope}</b> consultas de hoy. Vuelven mañana.`;
+  }
+  const periodo = cupo.motivo === "semana" ? "de los últimos 7 días" : "de este bloque de 5 horas";
+  const cuando = cupo.liberaEn ? ` Puedes volver a consultar el <b>${formatMomentoLima(cupo.liberaEn)}</b>.` : "";
+  return `⚠️ Usaste tus <b>${cupo.tope}</b> consultas ${periodo}.${cuando}`;
+}
+
+function pieCupo(cupo: Cupo, nivelPagado: string | null): string {
+  if (cupo.restantes === 0) {
+    return `\n\n<i>Usaste una consulta de tu recarga. Te quedan ${Math.max(0, cupo.recarga - 1)}.</i>`;
+  }
+
+  const restantes = cupo.restantes - 1;
+  const periodo = cupo.motivo === "dia" ? "hoy" : cupo.motivo === "semana" ? "esta semana" : "en este bloque de 5 horas";
+  let pie = `\n\n<i>Te quedan ${restantes} de ${cupo.tope} consultas ${periodo}.</i>`;
+  if (restantes === 0) {
+    pie += nivelPagado
+      ? `\n💡 ¿Necesitas más? Escribe /recargar para sumar ${RECARGA_CONSULTAS} consultas por S/${RECARGA_PRECIO}.`
+      : "\n💡 ¿Necesitas más? Escribe <code>/suscribirme basico</code>";
+  }
+  return pie;
+}
+
 async function consultaIaLabel(chatId: string): Promise<string> {
   const estado = await getEstadoAcceso(chatId);
 
@@ -5152,16 +5272,9 @@ async function consultaIaLabel(chatId: string): Promise<string> {
     return "🤖 Consulta IA (activar prueba)";
   }
 
-  const limite = limiteDiarioUsuario(chatId, estado);
+  const cupo = await getCupo(chatId, estado);
 
-  if (limite === null) {
-    return "🤖 Consulta IA (sin límite)";
-  }
-
-  const usadas = await contarConsultasHoy(chatId);
-  const restantes = Math.max(0, limite - usadas);
-
-  return `🤖 Consulta IA (quedan ${restantes})`;
+  return `🤖 Consulta IA (quedan ${cupo.restantes || cupo.recarga})`;
 }
 
 function formatResumenUsuarios(totalUsuarios: number, suscripciones: any[]): string {
@@ -6189,6 +6302,45 @@ async function solicitarPlan(
   );
 }
 
+/** Consultas extra para quien ya tiene un plan pagado vigente. */
+async function solicitarRecarga(chatId: string, userId: string | undefined): Promise<void> {
+  const { nivelPagado } = await getEstadoAcceso(chatId);
+
+  if (!nivelPagado) {
+    return await sendMessage(
+      chatId,
+      `Las recargas son para quienes tienen un plan activo. Elige el tuyo:\n\n${PLANES_TEXTO_CORTO}`,
+      planesKeyboard(),
+    );
+  }
+
+  await logConsulta({ chatId, userId, command: "/recargar", status: "ok" });
+
+  const { error } = await supabase
+    .from("digemid_bot_usuarios")
+    .update({ pago_pendiente_nivel: conceptoRecarga(RECARGA_CONSULTAS) })
+    .eq("telegram_chat_id", chatId);
+
+  if (error) {
+    return await sendMessage(chatId, "⚠️ No pude preparar el pago. Intenta de nuevo en unos minutos.");
+  }
+
+  if (!YAPE_NUMERO) {
+    await avisarAdmins(
+      `⚠️ Falta configurar YAPE_NUMERO. <code>${escapeHtml(chatId)}</code> quiere una recarga de S/${RECARGA_PRECIO}.`,
+    );
+    return await sendMessage(chatId, "✅ Solicitud registrada. En breve te contactamos para coordinar el pago.");
+  }
+
+  return await sendMessage(
+    chatId,
+    `➕ <b>Recarga de ${RECARGA_CONSULTAS} consultas — S/${RECARGA_PRECIO}</b>\n\n` +
+      `1️⃣ Yapea <b>S/${RECARGA_PRECIO}</b> a este número: <b>${escapeHtml(YAPE_NUMERO)}</b>${YAPE_TITULAR ? ` (${escapeHtml(YAPE_TITULAR)})` : ""}\n` +
+      "2️⃣ Escribe aquí <code>/pague</code> seguido del número de operación. Ejemplo: <code>/pague 000123456</code>\n\n" +
+      "Se usan solo cuando se te acaba el cupo de tu plan, y no vencen mientras tu plan siga activo.",
+  );
+}
+
 /** El cliente acepto el precio de la revision con IA: se le pide el Yape. La
  * revision NO empieza aqui, sino cuando un administrador confirma el pago
  * (ver confirmarPagoPoes). */
@@ -6235,13 +6387,18 @@ async function solicitarPagoPoes(chatId: string, poesId: string): Promise<Respon
   );
 }
 
-/** Que se esta pagando y cuanto: un plan mensual o la revision de un POES.
+/** Que se esta pagando y cuanto: un plan mensual, una recarga o la revision de un POES.
  * null si no hay nada pendiente o ese POES ya no se puede pagar. */
 async function detallePagoPendiente(
   chatId: string,
   concepto: string | null | undefined,
 ): Promise<{ monto: number; descripcion: string } | null> {
   if (!concepto) return null;
+
+  const recarga = consultasDeRecarga(concepto);
+  if (recarga) {
+    return { monto: RECARGA_PRECIO, descripcion: `Recarga: <b>${recarga} consultas</b> (S/${RECARGA_PRECIO}, pago único)` };
+  }
 
   const poesId = poesIdDeConcepto(concepto);
   if (!poesId) {
@@ -6353,6 +6510,8 @@ async function reportarPagoYape(
     chatId,
     poesIdDeConcepto(nivel)
       ? "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, empieza la revisión de tu POES."
+      : consultasDeRecarga(nivel)
+      ? "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, sumamos tu recarga (normalmente en minutos)."
       : "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, activamos tu plan (normalmente en minutos).",
   );
 }
@@ -6989,11 +7148,15 @@ async function handleCommand(
     if (!nivelSolicitado || !(nivelSolicitado in NIVEL_PRECIOS) || nivelSolicitado === "gratis") {
       return await sendMessage(
         chatId,
-        "Uso:\n<code>/suscribirme basico</code>\n\nPlanes disponibles:\n• <b>basico</b> — S/29/mes (30 consultas/día)\n• <b>consultoria</b> — S/79/mes (100 consultas/día)\n• <b>empresarial</b> — S/199/mes (sin límite)",
+        `Uso:\n<code>/suscribirme basico</code> (o consultoria / empresarial)\n\nPlanes disponibles, por mes:\n${PLANES_TEXTO_CORTO}`,
       );
     }
 
     return await solicitarPlan(chatId, userId, nivelSolicitado);
+  }
+
+  if (trimmed.startsWith("/recargar")) {
+    return await solicitarRecarga(chatId, userId);
   }
 
   if (trimmed.startsWith("/pague")) {
@@ -8034,10 +8197,9 @@ async function handleCommand(
       const estadoAccesoConsulta = await getEstadoAcceso(chatId);
       const nivel = estadoAccesoConsulta.nivelPagado ??
         (estadoAccesoConsulta.legado ? "gratis" : "prueba");
-      const limiteUsuario = limiteDiarioUsuario(chatId, estadoAccesoConsulta);
 
-      const [consultasHoyUsuario, consultasHoyCompartidas] = await Promise.all([
-        limiteUsuario === null ? Promise.resolve(0) : contarConsultasHoy(chatId),
+      const [cupo, consultasHoyCompartidas] = await Promise.all([
+        getCupo(chatId, estadoAccesoConsulta),
         estadoAccesoConsulta.nivelPagado ? Promise.resolve(0) : contarConsultasHoy(),
       ]);
 
@@ -8057,7 +8219,7 @@ async function handleCommand(
         );
       }
 
-      if (limiteUsuario !== null && consultasHoyUsuario >= limiteUsuario) {
+      if (cupo.restantes === 0 && cupo.recarga === 0) {
         await logConsulta({
           chatId,
           userId,
@@ -8068,8 +8230,10 @@ async function handleCommand(
 
         return await sendMessage(
           chatId,
-          `⚠️ Alcanzaste tu límite diario de <b>${limiteUsuario}</b> consultas (${nivel === "prueba" ? "prueba gratuita" : `plan <b>${escapeHtml(nivel)}</b>`}).\n\nTus alertas automáticas siguen llegando igual. Si quieres más consultas con IA:\n\n${PLANES_TEXTO_CORTO}`,
-          planesKeyboard(),
+          estadoAccesoConsulta.nivelPagado
+            ? `${textoCupoAgotado(cupo)}\n\nSi no quieres esperar, recarga ${RECARGA_CONSULTAS} consultas por S/${RECARGA_PRECIO}. Tus alertas siguen llegando igual.`
+            : `${textoCupoAgotado(cupo)}\n\nTus alertas automáticas siguen llegando igual. Si quieres más consultas con IA:\n\n${PLANES_TEXTO_CORTO}`,
+          estadoAccesoConsulta.nivelPagado ? recargaKeyboard() : planesKeyboard(),
         );
       }
 
@@ -8086,6 +8250,7 @@ async function handleCommand(
           answerText: answer,
           audioText: partes && confianza ? textoParaAudio(partes, confianza) : undefined,
           nivel,
+          recarga: cupo.restantes === 0 ? true : undefined,
         },
       });
 
@@ -8107,14 +8272,7 @@ async function handleCommand(
       }
       const sourceButtons = filasBotones.length ? { inline_keyboard: filasBotones } : undefined;
 
-      let pie = "";
-      if (limiteUsuario !== null) {
-        const restantes = Math.max(0, limiteUsuario - (consultasHoyUsuario + 1));
-        pie = `\n\n<i>Te quedan ${restantes} de ${limiteUsuario} consultas hoy.</i>`;
-        if (restantes === 0) {
-          pie += `\n💡 ¿Necesitas más? Escribe <code>/suscribirme basico</code>`;
-        }
-      }
+      let pie = pieCupo(cupo, estadoAccesoConsulta.nivelPagado);
 
       if (answer.includes("NO CONFIRMADO AUTOMÁTICAMENTE")) {
         pie += "\n\n💡 Prueba nombrando la norma o el artículo (ej. <code>Resolución Ministerial 123-2026</code>) para una respuesta verificable.";
@@ -8406,6 +8564,10 @@ async function handleCallback(update: TelegramUpdate) {
     return;
   }
 
+  if (data === "recarga:comprar") {
+    return await solicitarRecarga(chatId, callbackUserId);
+  }
+
   if (data.startsWith("recordatorio:")) {
     if (!isAdmin(chatId)) {
       return await sendMessage(chatId, "⛔ No autorizado.");
@@ -8498,7 +8660,11 @@ async function handleCallback(update: TelegramUpdate) {
     }
 
     const poesId = poesIdDeConcepto(pago.nivel);
-    const { fechaFin, error } = poesId
+    // Una recarga no activa nada: su saldo sale de los pagos confirmados.
+    const recarga = consultasDeRecarga(pago.nivel);
+    const { fechaFin, error } = recarga
+      ? { fechaFin: "", error: null }
+      : poesId
       ? { fechaFin: "", error: await confirmarPagoPoes(pago.chat_id, poesId) }
       : await activarPlanPagado(pago.chat_id, pago.nivel);
 
@@ -8525,6 +8691,13 @@ async function handleCallback(update: TelegramUpdate) {
       .update({ pago_pendiente_nivel: null })
       .eq("telegram_chat_id", pago.chat_id)
       .eq("pago_pendiente_nivel", pago.nivel);
+
+    if (recarga) {
+      const nota = await avisarCliente(
+        `✅ Pago verificado. Sumamos <b>${recarga} consultas</b> a tu cuenta; se usan solo cuando se te acaba el cupo de tu plan.`,
+      );
+      return await sendMessage(chatId, `✅ Recarga de ${recarga} consultas confirmada para <code>${escapeHtml(pago.chat_id)}</code>.${nota}`);
+    }
 
     if (poesId) {
       const nota = await avisarCliente("✅ Pago verificado. Estoy preparando la revisión de tu POES; te la mando en cuanto esté lista.");

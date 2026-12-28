@@ -99,8 +99,8 @@ const GEMINI_MODEL = "gemini-flash-latest";
 /** Mismos limites diarios de consulta IA por nivel que usa Telegram. */
 const NIVEL_LIMITES_DIARIOS: Record<string, number | null> = {
   gratis: 5,
-  basico: 30,
-  consultoria: 100,
+  basico: 5,
+  consultoria: 20,
   empresarial: null,
 };
 

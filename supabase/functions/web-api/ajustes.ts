@@ -4,7 +4,7 @@
 export const CLIENTE_TELEGRAM = "";
 
 /** Direcciones exactas de la página, sin `/` al final. Ninguna otra puede usar la función. */
-export const ORIGENES: string[] = [];
+export const ORIGENES: string[] = ["https://regalert-digemid.pages.dev"];
 
 /** Mientras sea true, solo entran las cuentas de ADMIN_CHAT_IDS. */
 export const EN_PRUEBA = true;

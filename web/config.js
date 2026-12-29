@@ -5,5 +5,5 @@ export const CONFIG = {
   // Client ID que entrega @BotFather en Login Widget.
   clienteTelegram: "",
   // Usuario del bot, sin @.
-  bot: "",
+  bot: "AlertDigemidPeru_bot",
 };

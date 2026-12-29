@@ -26,7 +26,7 @@ jobs:
       - name: Verificar tipos y pruebas
         run: |
           deno check --import-map=supabase/functions/import_map.json supabase/functions/web-api/index.ts
-          deno test supabase/functions/web-api/web_api.test.ts
+          deno test --allow-read supabase/functions/web-api/web_api.test.ts
 
       - name: Configurar Supabase CLI
         uses: supabase/setup-cli@v1

@@ -15,7 +15,8 @@ import { huellaArchivo, POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes
 import { limpiarNombre, MAX_ARCHIVO, MAX_POR_CUENTA, MAX_POR_OBSERVACION, tipoDeArchivo } from "./sustentos.ts";
 import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
 import { ESTADOS_OBSERVACION, limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma, vistaSustento } from "./vistas.ts";
-import { conceptoPoes, suscripcionVigente } from "../telegram-bot/suscripcion.ts";
+import { avisoCodigoRepetido, avisoDePago, descripcionPoes } from "../_shared/pago_yape.ts";
+import { conceptoPoes, normalizarCodigoOperacion, suscripcionVigente } from "../telegram-bot/suscripcion.ts";
 
 // deno-lint-ignore no-explicit-any
 type Fila = Record<string, any>;
@@ -33,6 +34,8 @@ export interface Datos {
   usuario(chatId: string): Promise<Fila | null>;
   suscripcion(chatId: string): Promise<Fila | null>;
   pagos(chatId: string): Promise<Fila[]>;
+  /** Registra un pago por verificar. null si ese código de operación ya se usó. */
+  crearPago(chatId: string, concepto: string, monto: number, codigo: string): Promise<string | null>;
   documentos(chatId: string): Promise<Fila[]>;
   documento(chatId: string, id: string): Promise<Fila | null>;
   /** Guarda el PDF, lo deja por analizar y avisa al analizador. */
@@ -63,6 +66,10 @@ export type Dependencias = {
   soloCuentas: string[] | null;
   /** Cuentas sin tope de POES por día, igual que en el bot. */
   administradores: string[];
+  /** Cuenta que recibe los pagos. null: el pago se coordina en Telegram. */
+  yape: { numero: string; titular: string } | null;
+  /** Mensaje de Telegram a los administradores. No falla: el pago ya quedó registrado. */
+  avisarAdministradores: (texto: string, teclado?: Fila) => Promise<void>;
   verificarGoogle?: typeof idDeGoogle;
 };
 
@@ -125,9 +132,10 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     const marca = request.method === "POST" && ruta.length === 3 && ruta[0] === "documentos" && ruta[2] === "avance";
     const enSustentos = ruta[0] === "documentos" && ruta[2] === "sustentos";
     const sube = request.method === "POST" && enSustentos && ruta.length === 3;
+    const paga = request.method === "POST" && ruta.length === 3 && ruta[0] === "documentos" && ruta[2] === "pago";
     const nuevo = request.method === "POST" && ruta.length === 1 && ruta[0] === "documentos";
     const quita = request.method === "DELETE" && enSustentos && ruta.length === 4;
-    if (request.method !== "GET" && !quitaGoogle && !marca && !sube && !quita && !nuevo) return error(405, "Método no permitido");
+    if (request.method !== "GET" && !quitaGoogle && !marca && !sube && !quita && !nuevo && !paga) return error(405, "Método no permitido");
 
     const chatId = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
     if (!chatId) return error(401, "Tu sesión terminó. Vuelve a entrar.");
@@ -200,6 +208,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         }
         return error(409, "Tu avance cambió en otro equipo. Recarga la página e intenta de nuevo.");
       }
+      if (paga) return await reportarPago(request, dep, chatId, fila, usuario, responder, error);
       if (sube) return await subirSustento(request, url, dep, chatId, fila, responder, error);
       if (sub === "sustentos" && ruta.length === 4) {
         const sustento = (await dep.datos.sustentos(chatId)).find((s) => s.id === extra && s.poes_id === fila.id);
@@ -213,13 +222,17 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       }
       if (ruta.length === 2) {
         const sustentos = fila.estado === "revisado" ? await dep.datos.sustentos(chatId) : [];
-        const reportado = fila.estado === "cotizado" &&
-          (await dep.datos.pagos(chatId)).some((p) => p.nivel === conceptoPoes(id.toLowerCase()) && p.estado === "pendiente");
+        const pagos = fila.estado === "cotizado" ? await pagosDe(dep, chatId, fila) : [];
+        const porVerificar = pagos.some((p) => p.estado === "pendiente");
         const previa = fila.igual_a ?? fila.anterior_id;
         const anterior = previa ? await dep.datos.documento(chatId, previa) : null;
+        const detalle = vistaDetalle(fila, anterior);
         return responder(200, {
-          ...vistaDetalle(fila, anterior),
-          pago_en_verificacion: reportado,
+          ...detalle,
+          pago_en_verificacion: porVerificar,
+          // El más reciente va primero.
+          pago_rechazado: !porVerificar && pagos[0]?.estado === "rechazado",
+          yape: detalle.revisable && detalle.precio && !porVerificar ? dep.yape : null,
           sustentos: sustentos.filter((s) => s.poes_id === fila.id).map(vistaSustento),
         });
       }
@@ -267,6 +280,31 @@ async function leerCuerpo(request: Request): Promise<Fila | null> {
   } catch {
     return null;
   }
+}
+
+const pagosDe = async (dep: Dependencias, chatId: string, fila: Fila) =>
+  (await dep.datos.pagos(chatId)).filter((p) => p.nivel === conceptoPoes(fila.id));
+
+/** Lo mismo que /pague en el bot: queda por verificar y un administrador lo confirma en Telegram. */
+async function reportarPago(
+  request: Request, dep: Dependencias, chatId: string, fila: Fila, usuario: Fila, responder: Responder, error: Rechazar,
+): Promise<Response> {
+  const codigo = normalizarCodigoOperacion(String((await leerCuerpo(request))?.operacion ?? ""));
+  if (!codigo) return error(400, "Escribe el número de operación que te muestra Yape. Solo números, de 6 a 20 cifras.");
+  // El monto sale de la cotización guardada, nunca de lo que envía el navegador.
+  const { revisable, precio } = vistaDetalle(fila);
+  if (!revisable || !precio) return error(409, "Esta revisión ya no está por pagar. Recarga la página para ver su estado.");
+  if ((await pagosDe(dep, chatId, fila)).some((p) => p.estado === "pendiente")) {
+    return error(409, "Ya recibimos tu pago de esta revisión. No pagues de nuevo.");
+  }
+  const id = await dep.datos.crearPago(chatId, conceptoPoes(fila.id), precio, codigo);
+  if (!id) {
+    await dep.avisarAdministradores(avisoCodigoRepetido(chatId, codigo));
+    return error(409, "Ese número de operación ya fue registrado antes. Revísalo o escríbenos por Telegram.");
+  }
+  const aviso = avisoDePago({ id, chatId, codigo }, usuario, `${descripcionPoes(fila.file_name, precio)}\nReportado desde la web`);
+  await dep.avisarAdministradores(aviso.texto, aviso.teclado);
+  return responder(200, { pago_en_verificacion: true });
 }
 
 /** null si pasa del máximo. El tamaño declarado evita leer entero lo que se va a rechazar. */

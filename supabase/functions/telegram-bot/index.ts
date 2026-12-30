@@ -24,6 +24,7 @@ import {
 } from "../_shared/codigo_web.ts";
 import { EN_PRUEBA as WEB_EN_PRUEBA, ORIGENES as ORIGENES_WEB } from "../web-api/ajustes.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
+import { avisoCodigoRepetido, avisoDePago, descripcionPoes } from "../_shared/pago_yape.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
 import {
   COLUMNAS_REPETIDO,
@@ -2184,7 +2185,8 @@ async function avisarPoesRepetido(chatId: string, huella: string): Promise<Respo
     .from("digemid_poes")
     .select(COLUMNAS_REPETIDO)
     .eq("chat_id", chatId)
-    .eq("huella_archivo", huella);
+    .eq("huella_archivo", huella)
+    .order("created_at", { ascending: false });
   if (error) {
     // Sin poder comprobarlo se analiza igual: el analisis inicial es gratis.
     console.error("POES_REPETIDO_ERROR:", error.message);
@@ -6479,7 +6481,7 @@ async function detallePagoPendiente(
   if (!poes || !(precio > 0)) return null;
   return {
     monto: precio,
-    descripcion: `Revisión de POES: <b>${escapeHtml(poes.file_name)}</b> (S/${precio.toFixed(2)}, pago único)`,
+    descripcion: descripcionPoes(poes.file_name, precio),
   };
 }
 
@@ -6525,8 +6527,6 @@ async function reportarPagoYape(
   }
 
   const { monto, descripcion } = detalle;
-  const nombreMostrado = usuario?.nombre || "Usuario";
-
   const { data: pago, error } = await supabase
     .from("digemid_pagos_yape")
     .insert({
@@ -6542,9 +6542,7 @@ async function reportarPagoYape(
     if (error.code === "23505") {
       // Codigo de operacion repetido: alguien ya lo registro antes (mismo usuario o
       // alguien que lo comparte). No se acepta un codigo dos veces.
-      await avisarAdmins(
-        `⚠️ <b>Código de operación repetido</b>\n\nchat_id <code>${escapeHtml(chatId)}</code> reportó el código <code>${escapeHtml(codigoOperacion)}</code>, que ya estaba registrado. Revisa si es un intento de reusar/compartir un pago.`,
-      );
+      await avisarAdmins(avisoCodigoRepetido(chatId, codigoOperacion));
 
       return await sendMessage(
         chatId,
@@ -6555,17 +6553,8 @@ async function reportarPagoYape(
     return await sendMessage(chatId, `⚠️ Error al reportar el pago: ${escapeHtml(error.message)}`);
   }
 
-  await avisarAdmins(
-    `💰 <b>Nuevo pago Yape reportado</b>\n\nNombre: ${escapeHtml(nombreMostrado)}\nTeléfono: ${escapeHtml(usuario?.telefono ?? "sin dato")}\nchat_id: <code>${escapeHtml(chatId)}</code>\n${descripcion}\nCódigo de operación: <code>${escapeHtml(codigoOperacion)}</code>\n\nVerifica en tu Yape que el código y el monto coincidan antes de confirmar.`,
-    {
-      inline_keyboard: [
-        [
-          { text: "✅ Confirmar pago", callback_data: `pago:confirmar:${pago.id}` },
-          { text: "❌ Rechazar", callback_data: `pago:rechazar:${pago.id}` },
-        ],
-      ],
-    },
-  );
+  const aviso = avisoDePago({ id: pago.id, chatId, codigo: codigoOperacion }, usuario, descripcion);
+  await avisarAdmins(aviso.texto, aviso.teclado);
 
   await sendMessage(
     chatId,
@@ -6581,13 +6570,13 @@ function textoSoporte(): string {
   return SOPORTE_CONTACTO ? `escríbenos a ${escapeHtml(SOPORTE_CONTACTO)}` : "contáctanos";
 }
 
-/** Entrega el código de un solo uso para entrar a la web. Pedir otro anula el anterior. */
 /** Durante la prueba, la web solo se ofrece a los administradores. */
 function webDisponible(chatId: string): boolean {
   return !WEB_EN_PRUEBA || isAdmin(chatId);
 }
 
-/** poesId: documento que se abre al entrar, si el codigo se pidio desde su mensaje. */
+/** Entrega el código de un solo uso para entrar a la web. Pedir otro anula el anterior.
+ * poesId: documento que se abre al entrar, si el codigo se pidio desde su mensaje. */
 async function enviarCodigoWeb(chatId: string, userId: string | undefined, chatType: string, poesId = "") {
   if (chatType !== "private") {
     return await sendMessage(chatId, "🔐 El código para entrar a la web solo se entrega en el chat privado con el bot.");

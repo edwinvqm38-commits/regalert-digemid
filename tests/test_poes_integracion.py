@@ -138,6 +138,16 @@ class RevisionAnteriorTest(unittest.TestCase):
         r = buscar_revision_anterior(self._Q(self.FILAS), {"id": "9", "chat_id": "c", "file_name": "Manual POES v2.pdf", "anterior_id": "1"})
         self.assertEqual(r["id"], "1")
 
+    def test_la_version_elegida_se_busca_aunque_no_este_entre_las_ultimas(self):
+        from scripts.poes_integracion import buscar_revision_anterior
+        supabase = MagicMock()
+        cadena = supabase.table.return_value.select.return_value.eq.return_value.eq.return_value.neq.return_value
+        cadena.order.return_value.limit.return_value.execute.return_value.data = [self.FILAS[1]]
+        cadena.eq.return_value.execute.return_value.data = [self.FILAS[0]]
+        r = buscar_revision_anterior(supabase, {"id": "9", "chat_id": "c", "file_name": "Manual POES v2.pdf", "anterior_id": self.FILAS[0]["id"]})
+        self.assertEqual(r["id"], self.FILAS[0]["id"])
+        cadena.eq.assert_called_once_with("id", self.FILAS[0]["id"])
+
     def test_sin_coincidencia_devuelve_none(self):
         from scripts.poes_integracion import buscar_revision_anterior
         self.assertIsNone(buscar_revision_anterior(self._Q(self.FILAS), {"id": "9", "chat_id": "c", "file_name": "Nada que ver.pdf"}))
@@ -154,7 +164,7 @@ class MismoContenidoTest(unittest.TestCase):
         from scripts.poes_integracion import buscar_mismo_contenido
         supabase = MagicMock()
         cadena = supabase.table.return_value.select.return_value.eq.return_value.eq.return_value
-        cadena.in_.return_value.neq.return_value.execute.return_value.data = filas
+        cadena.in_.return_value.neq.return_value.order.return_value.execute.return_value.data = filas
         return buscar_mismo_contenido(supabase, {"id": "9", "chat_id": "c"}, huella)
 
     def test_prefiere_el_revisado_y_descarta_el_que_no_leyo_nada(self):

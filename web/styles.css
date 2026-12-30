@@ -206,8 +206,15 @@ label.boton:has(:disabled) { opacity: .6; }
 .cambios b { display: block; font-size: 28px; line-height: 1.1; }
 .version summary { padding: 12px 0; font-size: 16px; }
 .version li { margin-bottom: 6px; }
-.pago { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 40px; align-items: center; padding: clamp(18px, 2.6vw, 28px); margin-bottom: 24px; border-color: var(--btn); }
-.pago p { margin: 8px 0 18px; }
+.pago { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 40px; align-items: start; padding: clamp(18px, 2.6vw, 28px); margin-bottom: 24px; border-color: var(--btn); }
+.pago p { margin: 8px 0 0; }
+.pago div > .boton { margin-top: 18px; }
+.pago > .boton { grid-column: -2 / -1; justify-self: start; }
+.yape { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 6px 0 4px; padding: 10px 14px; border-radius: 12px; background: var(--sel); }
+.yape b { flex: 1; font-size: 22px; letter-spacing: .02em; white-space: nowrap; }
+.yape small { flex-basis: 100%; }
+.pago form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.pago input { flex: 1 1 150px; width: auto; }
 .pago ol { display: grid; gap: 8px; margin: 0; padding-left: 22px; }
 .propuesto { margin-top: 4px; padding: 12px 14px; border-radius: 12px; background: var(--sel); }
 .propuesto p { margin: 0 0 8px; white-space: pre-line; }

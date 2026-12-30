@@ -210,9 +210,18 @@ function notaDeEstado(d) {
 }
 
 const pagoDeRevision = (d) =>
-  `<section class="tarjeta pago"><div><h2>Revisión completa${d.precio ? `: ${soles(d.precio)}` : ""}</h2><p>Pago único por este documento. Comparamos cada procedimiento con las normas y te damos la lista de lo que debes corregir.</p>${
-    enBot(d.precio ? `Pagar ${soles(d.precio)} en Telegram` : "Pagar en Telegram", "principal", `poes_${d.id}`)
-  }</div><ol><li>El bot te da el número de Yape y el monto.</li><li>Paga y envíale el número de operación.</li><li>Verificamos el pago y empieza la revisión.</li><li>Tus observaciones aparecen aquí para levantarlas una por una.</li></ol></section>`;
+  `<section class="tarjeta pago"><div>${
+    d.pago_rechazado ? `<div class="nota rojo"><p>No pudimos verificar tu pago anterior. Revisa el número de operación y envíalo otra vez.</p></div>` : ""
+  }<h2>Revisión completa${d.precio ? `: ${soles(d.precio)}` : ""}</h2><p>Pago único por este documento. Comparamos cada procedimiento con las normas y te damos la lista de lo que debes corregir.</p>${
+    d.yape ? "" : enBot(d.precio ? `Pagar ${soles(d.precio)} en Telegram` : "Pagar en Telegram", "principal", `poes_${d.id}`)
+  }</div><ol>${
+    d.yape
+      ? `<li>Yapea <b>${soles(d.precio)}</b> a este número:<div class="yape"><b>${esc(d.yape.numero)}</b><button data-hacer="copiar-yape">Copiar</button>${d.yape.titular ? `<small>A nombre de ${esc(d.yape.titular)}</small>` : ""}</div></li>
+      <li><label for="operacion">Escribe el número de operación que te muestra Yape:</label><form id="pago"><input id="operacion" name="operacion" inputmode="numeric" autocomplete="off" maxlength="30" placeholder="000123456" required><button class="principal">Enviar pago</button></form></li>`
+      : "<li>El bot te da el número de Yape y el monto.</li><li>Paga y envíale el número de operación.</li>"
+  }<li>Verificamos el pago y empieza la revisión.</li><li>Tus observaciones aparecen aquí para levantarlas una por una.</li></ol>${
+    d.yape ? enBot("Prefiero pagar en Telegram", "", `poes_${d.id}`) : ""
+  }</section>`;
 
 function avisosDeEstructura(a) {
   const grupos = a
@@ -651,6 +660,10 @@ const ACCIONES = {
       if (doc?.d === d) pintarObservaciones();
     }
   },
+  "copiar-yape": async () => {
+    await navigator.clipboard.writeText(doc.d.yape.numero.replace(/\s/g, ""));
+    avisar("Número copiado");
+  },
   copiar: async () => {
     await navigator.clipboard.writeText(buscarObservacion(doc.abierta).texto_propuesto);
     avisar("Texto copiado");
@@ -685,6 +698,15 @@ document.addEventListener("submit", async (evento) => {
   evento.preventDefault();
   const boton = evento.target.querySelector("button");
   boton.disabled = true;
+  if (evento.target.id === "pago") {
+    await intentar(async () => {
+      await pedir(`/documentos/${encodeURIComponent(doc.id)}/pago`, { operacion: evento.target.operacion.value });
+      await pintar();
+      avisar("Recibimos tu pago");
+    });
+    boton.disabled = false;
+    return;
+  }
   try {
     await entrarConCodigo(evento.target.codigo.value);
     history.replaceState(null, "", `/#${destino}`);

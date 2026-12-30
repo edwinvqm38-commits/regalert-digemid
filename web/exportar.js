@@ -26,8 +26,10 @@ function tabla(anchos, titulos, filas) {
 
 /** El fragmento tal como está en la página, aunque cambien los espacios o saltos de línea. */
 export function patronDe(fragmento, banderas = "gi") {
-  const palabras = (fragmento ?? "").trim().split(/\s+/).filter(Boolean).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return palabras.length > 1 ? new RegExp(palabras.join("\\s+"), banderas) : null;
+  // Los informes antiguos cortaban las frases largas: ahí se busca hasta el final de la oración.
+  const cortado = /(…|\.\.\.)\s*$/.test(fragmento ?? "");
+  const palabras = (fragmento ?? "").replace(/(…|\.\.\.)\s*$/, "").trim().split(/\s+/).filter(Boolean).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return palabras.length > 1 ? new RegExp(palabras.join("\\s+") + (cortado ? "[^.]{0,400}\\.?" : ""), banderas) : null;
 }
 
 /** Reparte los textos aceptados: los que reemplazan algo hallado y los que se agregan al final de una página. */

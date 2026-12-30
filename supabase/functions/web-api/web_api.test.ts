@@ -679,6 +679,10 @@ Deno.test("el manual corregido solo cambia la página de la observación y no da
   assert.equal(agregados.size, 0);
   assert.equal(aplicarCambios(paginas, [{ ...base, pagina: 3, pagina_fin: 3 }]).agregados.get(3)?.length, 1);
 
+  // Una frase que el análisis guardó cortada se reemplaza hasta el final de su oración.
+  const cortada = aplicarCambios(["Uno. Registrar fecha y firma del\nresponsable. Dos."], [{ ...base, pagina: 1, texto_actual: "Registrar fecha y firma…" }]);
+  assert.equal(cortada.hojas[0].map((t: { texto: string }) => t.texto).join(""), "Uno. Registrar fecha, hora y firma. Dos.");
+
   const documento = (estado: string) =>
     documentoXml({ nombre: "M", perfil: {}, observaciones: [{ ...base, estado }], sustentos: [], paginas, hoy: "hoy" });
   assert.match(documento("pendiente"), /Borrador: falta 1 observación/);

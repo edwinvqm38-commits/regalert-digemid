@@ -50,6 +50,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
       ]),
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
+    crearDocumento: () => Promise.resolve(DOC),
     guardarAvance: () => Promise.resolve(true),
     sustentos: () => Promise.resolve([]),
     guardarSustento: () => Promise.resolve(),
@@ -64,7 +65,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
 }
 
 const dep = (cambios: Partial<Dependencias> = {}): Dependencias => ({
-  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, ...cambios,
+  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, administradores: [], ...cambios,
 });
 
 async function pedir(ruta: string, chat: string | null, d = dep(), init: RequestInit = {}) {
@@ -151,6 +152,29 @@ Deno.test("el estado de una observación se guarda por su posición y solo en el
   assert.deepEqual(vista.map((o) => [o.i, o.estado]), [[1, "levantada"], [0, "pendiente"]]);
 });
 
+Deno.test("un POES se sube desde la web con los mismos límites que en el bot", async () => {
+  const creados: unknown[] = [];
+  const subir = (body: BodyInit, documentos: string[] = [], administradores: string[] = []) =>
+    pedir("/documentos?nombre=manual%20bot%C3%ADca.pdf", "100", dep({
+      administradores,
+      datos: datos({
+        documentos: () => Promise.resolve(documentos.map((created_at) => ({ created_at }))),
+        crearDocumento: (c, nombre, pdf) => (creados.push([c, nombre, pdf.length]), Promise.resolve(DOC)),
+      }),
+    }), { method: "POST", body });
+  const pdf = new TextEncoder().encode("%PDF-1.7");
+  assert.deepEqual((await subir(pdf)).cuerpo, { id: DOC });
+  assert.deepEqual(creados.pop(), ["100", "manual botíca.pdf", 8]);
+
+  assert.equal((await subir(new Uint8Array([0xff, 0xd8, 0xff]))).estado, 415);
+  assert.equal((await subir(new Uint8Array(15 * 1024 * 1024 + 1))).estado, 413);
+  const hoy = new Date().toISOString();
+  assert.equal((await subir(pdf, [hoy, hoy, hoy])).estado, 409);
+  assert.deepEqual(creados, []);
+  assert.equal((await subir(pdf, [hoy, hoy, "2020-01-01T00:00:00Z"])).estado, 200);
+  assert.equal((await subir(pdf, [hoy, hoy, hoy], ["100"])).estado, 200, "el administrador no tiene tope");
+});
+
 Deno.test("dos equipos a la vez no se borran el avance", async () => {
   let avance: Record<string, unknown> = {};
   let version = 0;
@@ -234,7 +258,7 @@ Deno.test("solo se ofrece pagar una revisión posible y que no esté pagada", as
 
 Deno.test("fuera del avance no acepta cambios", async () => {
   for (const method of ["POST", "PUT", "DELETE"]) {
-    assert.equal((await pedir("/documentos", "100", dep(), { method, headers: { Origin: ORIGEN } })).estado, 405);
+    assert.equal((await pedir("/cuenta", "100", dep(), { method, headers: { Origin: ORIGEN } })).estado, 405);
   }
 });
 

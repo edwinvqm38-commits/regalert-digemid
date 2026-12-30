@@ -2,7 +2,8 @@
 
 La persona entra con su cuenta de Telegram y ve sus POES, las observaciones de la
 revisión, las alertas y las normas. En un POES revisado marca cada observación como levantada,
-por confirmar o no aplica. Para subir o pagar, los botones abren el bot en ese paso.
+por confirmar o no aplica. Puede subir un POES en la web o en el bot: es el mismo registro, los mismos
+límites (`_shared/poes_entrada.ts`) y el mismo análisis, y el resultado llega a los dos. Para pagar, el botón abre el bot.
 
 | Parte | Dónde | Qué hace |
 |---|---|---|

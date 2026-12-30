@@ -61,6 +61,10 @@ const ficha = (pares) =>
   `<dl>${pares.filter(([, v]) => v).map(([t, v]) => `<div><dt>${esc(t)}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
 const vacio = (titulo, texto, accion = "") => `<div class="vacio"><h2>${esc(titulo)}</h2><p>${esc(texto)}</p>${accion}</div>`;
 
+/** Un manual entra por cualquiera de los dos lados y se sigue en ambos. */
+const subirPoes = (texto, clase = "") =>
+  `<label class="boton ${clase}">${icono("documentos")}<span>${esc(texto)}</span><input class="oculto" type="file" accept="application/pdf,.pdf" data-poes></label>`;
+
 function filaDocumento(d) {
   const detalle = [d.paginas && plural(d.paginas, "página", "páginas"), `subido el ${fecha(d.subido)}`].filter(Boolean).join(", ");
   return `<a class="fila" href="#documentos/${esc(d.id)}">${HOJA}<span><b>${esc(titulo(d.nombre))}</b><small>${esc(detalle)}</small></span>${marca(d.estado_texto, TONO_ESTADO[d.estado])}</a>`;
@@ -89,7 +93,7 @@ async function inicio() {
     : documentos.length ? "Tus manuales están al día" : "Empieza con el manual que ya tienes";
   const texto = esperan
     ? `Lo primero: ${titulo(primera.nombre)}`
-    : documentos.length ? "No hay decisiones pendientes." : "Envía el PDF al bot. El análisis inicial es gratis y aparecerá aquí.";
+    : documentos.length ? "No hay decisiones pendientes." : "Sube el PDF aquí o envíalo al bot. El análisis inicial es gratis.";
   const cifras = [
     ["documentos", documentos.length, "Manuales enviados"],
     ["documentos", esperan, "Esperan tu decisión"],
@@ -100,13 +104,13 @@ async function inicio() {
     documentos.length ? aro(revisados, documentos.length, "manuales<br>revisados") : ""
   }<div class="acciones">${
     primera ? `<a class="boton claro" href="#documentos/${esc(primera.id)}">Abrir documento</a>` : ""
-  }${enBot("Subir un POES", primera ? "velo" : "claro", "poes")}</div></section>
+  }${subirPoes("Subir un POES", primera ? "velo" : "claro")}</div></section>
   <div class="cifras">${cifras.map(([ruta, n, t]) => `<a href="#${ruta}"><b>${n}</b><small>${t}</small></a>`).join("")}</div>
   <div class="dos"><section class="tarjeta"><header><h2>Qué hacer ahora</h2><a href="#documentos">Ver documentos</a></header>${
     tareas.map((d) => {
       const [tono, accion, motivo] = TAREAS[d.estado];
       return `<a class="fila" href="#documentos/${esc(d.id)}"><span class="cuadro ${tono}">${icono("documentos")}</span><span><b>${accion} ${esc(titulo(d.nombre))}</b><small>${motivo}</small></span>${icono("sigue")}</a>`;
-    }).join("") || vacio(documentos.length ? "Nada pendiente" : "Aún no tienes documentos", documentos.length ? "Te avisamos por Telegram cuando termine lo que está en proceso." : "Envía el PDF de tu manual al bot y aparecerá aquí.")
+    }).join("") || vacio(documentos.length ? "Nada pendiente" : "Aún no tienes documentos", documentos.length ? "Te avisamos por Telegram cuando termine lo que está en proceso." : "Sube el PDF de tu manual aquí o envíalo al bot.")
   }</section>
     <section class="tarjeta"><header><h2>Últimas alertas</h2><a href="#alertas">Ver todas</a></header>${
     alertas.slice(0, 5).map((a) => filaAlerta(a, false)).join("")
@@ -116,9 +120,9 @@ async function inicio() {
 async function documentos(id) {
   if (id) return await documento(id);
   const { documentos: lista } = await pedir("/documentos");
-  return cabecera("Documentos", "Los manuales de procedimientos que enviaste a RegAlert.", enBot("Subir un POES en Telegram", "principal", "poes")) +
+  return cabecera("Documentos", "Sube tu manual aquí o por Telegram: lo ves y lo continúas en los dos. PDF de hasta 15 MB.", subirPoes("Subir un POES", "principal") + enBot("Subir por Telegram", "", "poes")) +
     `<section class="tarjeta">${
-      lista.map(filaDocumento).join("") || vacio("Aún no tienes documentos", "Envía el PDF de tu manual al bot y aparecerá aquí.")
+      lista.map(filaDocumento).join("") || vacio("Aún no tienes documentos", "Sube el PDF de tu manual aquí o envíalo al bot.")
     }</section>`;
 }
 
@@ -162,17 +166,17 @@ async function documento(id) {
 function notaDeEstado(d) {
   if (d.estado === "cotizado" && d.revisable && !d.pago_en_verificacion) return pagoDeRevision(d);
   const textos = {
-    pendiente_analisis: ["azul", "Estamos leyendo tu documento. Te avisaremos por Telegram cuando termine."],
+    pendiente_analisis: ["azul", "Estamos leyendo tu documento. Suele tardar unos minutos. El resultado aparecerá aquí y en tu chat de Telegram."],
     cotizado: d.pago_en_verificacion
       ? ["azul", "Recibimos tu pago. Cuando lo verifiquemos empieza la revisión y tus observaciones aparecerán en esta página."]
-      : ["ambar", "En este análisis no reconocimos los procedimientos de tu manual, así que no te cobraremos la revisión. Envía el PDF otra vez: el análisis inicial es gratis."],
+      : ["ambar", "En este análisis no reconocimos los procedimientos de tu manual, así que no te cobraremos la revisión. Sube el PDF otra vez: el análisis inicial es gratis."],
     confirmado_ia: ["azul", "La revisión está en curso. Cuando termine te avisamos por Telegram y tus observaciones aparecerán en esta página."],
     cancelado: ["", "Cancelaste la revisión de este documento."],
-    error: ["rojo", "No pudimos procesar este archivo. Vuelve a enviarlo por Telegram; si es un escaneo, prueba con uno más nítido."],
+    error: ["rojo", "No pudimos procesar este archivo. Vuelve a subirlo; si es un escaneo, prueba con uno más nítido."],
   };
   const [tono, texto] = textos[d.estado] ?? ["azul", "El documento está en proceso."];
   const reenviar = d.estado === "error" || (d.estado === "cotizado" && !d.pago_en_verificacion);
-  return `<div class="nota ${tono}"><p>${esc(texto)}</p>${reenviar ? enBot("Enviar el PDF otra vez", "", "poes") : ""}</div>`;
+  return `<div class="nota ${tono}"><p>${esc(texto)}</p>${reenviar ? `<div class="acciones">${subirPoes("Subir el PDF otra vez")}${enBot("Enviarlo por Telegram", "", "poes")}</div>` : ""}</div>`;
 }
 
 const pagoDeRevision = (d) =>
@@ -267,6 +271,25 @@ const sustento = (i) =>
       `<div>${icono("clip")}<span>${esc(s.nombre)}<small>Subido el ${fecha(s.subido)}</small></span><button data-hacer="abrir" data-que="sustentos/${esc(s.id)}">Abrir</button><button data-hacer="quitar-sustento" data-id="${esc(s.id)}" aria-label="Quitar ${esc(s.nombre)}">Quitar</button></div>`
     ).join("")
   }<label class="boton">${icono("clip")}<span>Subir PDF o foto</span><input class="oculto" type="file" accept="application/pdf,image/*" multiple data-sustento="${i}"></label><small>Hasta 5 archivos de 10 MB. Que la hoja salga completa, derecha y con buena luz. Tapa los datos de pacientes.</small></div>`;
+
+async function subirDocumento(campo) {
+  const [pdf] = campo.files;
+  const texto = campo.previousElementSibling;
+  const antes = texto.textContent;
+  try {
+    if (pdf.size > 15 * 1024 * 1024) throw Object.assign(new Error("El PDF pesa más de 15 MB. Sube uno más liviano."), { estado: 0 });
+    campo.disabled = true;
+    texto.textContent = "Subiendo…";
+    const { id } = await cambiarArchivo("POST", `/documentos?${new URLSearchParams({ nombre: pdf.name })}`, pdf);
+    // Si la persona ya abrió otra página, no se la quita de enfrente.
+    if (campo.isConnected) location.hash = `documentos/${id}`;
+    avisar("Recibimos tu manual");
+  } finally {
+    campo.disabled = false;
+    campo.value = "";
+    texto.textContent = antes;
+  }
+}
 
 async function subirSustentos(campo) {
   const { d, id } = doc;
@@ -642,6 +665,7 @@ document.addEventListener("input", ({ target }) => {
 });
 document.addEventListener("change", ({ target }) => {
   if (target.id === "estado") irConFiltros({ estado: target.value });
+  if (target.dataset.poes !== undefined && target.files.length) intentar(() => subirDocumento(target));
   if (target.dataset.sustento && target.files.length) intentar(() => subirSustentos(target));
   if (target.dataset.estado) {
     intentar(async () => {
@@ -658,14 +682,17 @@ document.addEventListener("change", ({ target }) => {
   }
 });
 addEventListener("hashchange", pintar);
-// Al volver de Telegram, el documento muestra el pago o la revisión sin tener que recargar.
-document.addEventListener("visibilitychange", async () => {
+// El documento muestra el análisis, el pago o la revisión sin tener que recargar:
+// al volver de Telegram y, si la página está a la vista, cada 20 segundos.
+async function actualizarEstado() {
   if (document.hidden || !doc || !["pendiente_analisis", "cotizado", "confirmado_ia"].includes(doc.d.estado)) return;
   const actual = doc;
   const nuevo = await pedir(`/documentos/${encodeURIComponent(doc.id)}`).catch(() => null);
   const cambio = nuevo && (nuevo.estado !== actual.d.estado || nuevo.pago_en_verificacion !== actual.d.pago_en_verificacion);
   if (cambio && doc === actual) pintar();
-});
+}
+document.addEventListener("visibilitychange", actualizarEstado);
+setInterval(actualizarEstado, 20000);
 
 try {
   await volverDeGoogle();

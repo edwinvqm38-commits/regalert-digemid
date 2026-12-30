@@ -145,7 +145,7 @@ a.fila:hover { background: var(--fill); }
 .nota.ambar { background-color: var(--ambbg); }
 .nota.azul { background-color: var(--sel); }
 .nota p { margin: 0; color: inherit; }
-.nota p + .boton { margin-top: 12px; }
+.nota p + .acciones { margin-top: 12px; }
 .herramientas { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .herramientas > input { flex: 1 1 230px; width: auto; }
 .herramientas > select { flex: 0 1 250px; width: auto; }
@@ -195,9 +195,11 @@ progress::-moz-progress-bar { background: var(--btn); }
 .sustento > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--up); }
 .sustento > div > span { flex: 1 1 150px; overflow-wrap: anywhere; }
 .sustento small { display: block; }
-.sustento > .boton { position: relative; justify-self: start; border-color: var(--btn); color: var(--blue); }
-.sustento > .boton:focus-within { outline: 3px solid var(--blue); outline-offset: 2px; }
-.sustento > .boton:has(:disabled) { opacity: .6; }
+label.boton { position: relative; }
+label.boton:focus-within { outline: 3px solid var(--blue); outline-offset: 2px; }
+label.boton:has(:disabled) { opacity: .6; }
+.panel label.boton:focus-within { outline-color: #fff; }
+.sustento > .boton { justify-self: start; border-color: var(--btn); color: var(--blue); }
 .pago { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 40px; align-items: center; padding: clamp(18px, 2.6vw, 28px); margin-bottom: 24px; border-color: var(--btn); }
 .pago p { margin: 8px 0 18px; }
 .pago ol { display: grid; gap: 8px; margin: 0; padding-left: 22px; }

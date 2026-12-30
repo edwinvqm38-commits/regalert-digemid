@@ -11,6 +11,7 @@ import {
   leerSesion,
   leerVinculo,
 } from "./auth.ts";
+import { POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes_entrada.ts";
 import { limpiarNombre, MAX_ARCHIVO, MAX_POR_CUENTA, MAX_POR_OBSERVACION, tipoDeArchivo } from "./sustentos.ts";
 import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
 import { ESTADOS_OBSERVACION, limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma, vistaSustento } from "./vistas.ts";
@@ -34,6 +35,8 @@ export interface Datos {
   pagos(chatId: string): Promise<Fila[]>;
   documentos(chatId: string): Promise<Fila[]>;
   documento(chatId: string, id: string): Promise<Fila | null>;
+  /** Guarda el PDF, lo deja por analizar y avisa al analizador. */
+  crearDocumento(chatId: string, nombre: string, pdf: Uint8Array): Promise<string>;
   /** false si alguien guardó otro avance desde `previo` (avance_en): no se pisa. */
   guardarAvance(chatId: string, id: string, avance: Fila, previo: string | null): Promise<boolean>;
   /** Todos los de la cuenta: hacen falta para el límite de espacio. */
@@ -56,6 +59,8 @@ export type Dependencias = {
   hoy: () => string;
   /** Durante la prueba, únicas cuentas que entran. null: entra cualquier usuario activo. */
   soloCuentas: string[] | null;
+  /** Cuentas sin tope de POES por día, igual que en el bot. */
+  administradores: string[];
   verificarGoogle?: typeof idDeGoogle;
 };
 
@@ -118,8 +123,9 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     const marca = request.method === "POST" && ruta.length === 3 && ruta[0] === "documentos" && ruta[2] === "avance";
     const enSustentos = ruta[0] === "documentos" && ruta[2] === "sustentos";
     const sube = request.method === "POST" && enSustentos && ruta.length === 3;
+    const nuevo = request.method === "POST" && ruta.length === 1 && ruta[0] === "documentos";
     const quita = request.method === "DELETE" && enSustentos && ruta.length === 4;
-    if (request.method !== "GET" && !quitaGoogle && !marca && !sube && !quita) return error(405, "Método no permitido");
+    if (request.method !== "GET" && !quitaGoogle && !marca && !sube && !quita && !nuevo) return error(405, "Método no permitido");
 
     const chatId = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
     if (!chatId) return error(401, "Tu sesión terminó. Vuelve a entrar.");
@@ -161,6 +167,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     }
 
     if (recurso === "documentos") {
+      if (nuevo) return await subirDocumento(request, url, dep, chatId, responder, error);
       if (ruta.length === 1) {
         return responder(200, { documentos: (await dep.datos.documentos(chatId)).map(vistaDocumento) });
       }
@@ -258,6 +265,30 @@ async function leerCuerpo(request: Request): Promise<Fila | null> {
   }
 }
 
+/** null si pasa del máximo. El tamaño declarado evita leer entero lo que se va a rechazar. */
+async function leerArchivo(request: Request, maximo: number): Promise<Uint8Array | null> {
+  if (Number(request.headers.get("Content-Length") ?? 0) > maximo) return null;
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  return bytes.length > maximo ? null : bytes;
+}
+
+async function subirDocumento(
+  request: Request, url: URL, dep: Dependencias, chatId: string, responder: Responder, error: Rechazar,
+): Promise<Response> {
+  if (!dep.administradores.includes(chatId)) {
+    const ayer = Date.now() - 24 * 60 * 60 * 1000;
+    const recientes = (await dep.datos.documentos(chatId)).filter((d) => Date.parse(d.created_at) >= ayer);
+    if (recientes.length >= POES_MAX_POR_DIA) {
+      return error(409, `Llegaste al máximo de ${POES_MAX_POR_DIA} POES por día. Vuelve a intentarlo mañana.`);
+    }
+  }
+  const pdf = await leerArchivo(request, POES_MAX_BYTES);
+  if (!pdf) return error(413, `El PDF pesa más de ${POES_MAX_BYTES / (1024 * 1024)} MB. Sube uno más liviano.`);
+  const tipo = tipoDeArchivo(pdf);
+  if (tipo?.extension !== "pdf") return error(415, "Tu manual debe estar en PDF.");
+  return responder(200, { id: await dep.datos.crearDocumento(chatId, limpiarNombre(url.searchParams.get("nombre"), tipo), pdf) });
+}
+
 async function subirSustento(
   request: Request, url: URL, dep: Dependencias, chatId: string, fila: Fila, responder: Responder, error: Rechazar,
 ): Promise<Response> {
@@ -266,11 +297,8 @@ async function subirSustento(
   if (fila.estado !== "revisado" || !fila.reporte_ia?.hallazgos?.[observacion]) return error(404, "No encontramos esa observación");
 
   const grande = "El archivo pesa más de 10 MB. Comprime el PDF o sube solo las páginas necesarias.";
-  // El tamaño declarado evita leer entero un archivo que se va a rechazar.
-  const declarado = Number(request.headers.get("Content-Length") ?? 0);
-  if (declarado > MAX_ARCHIVO) return error(413, grande);
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.length > MAX_ARCHIVO) return error(413, grande);
+  const bytes = await leerArchivo(request, MAX_ARCHIVO);
+  if (!bytes) return error(413, grande);
   const tipo = tipoDeArchivo(bytes);
   if (!tipo) return error(415, "Solo se aceptan archivos PDF o fotos.");
 

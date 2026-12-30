@@ -40,13 +40,13 @@ const telefono = (contenido, id = "") =>
   `<div class="telefono"><div><header>${LOGO_INICIO}<small>Ejemplo de conversación</small></header><div ${id ? `id="${id}" aria-live="polite"` : ""}>${contenido}</div></div></div>`;
 
 const PASOS = [
-  ["Envía tu manual al bot", "Escribe /poes y adjunta el PDF desde tu celular. El análisis inicial es gratis."],
+  ["Sube tu manual", "Súbelo en la web o envía el PDF al bot desde tu celular. El análisis inicial es gratis."],
   ["Decide si quieres la revisión", "Ves el precio antes de aceptar. Pagas con Yape solo si te conviene."],
   ["Corrige con la norma al lado", "Abres la web y avanzas observación por observación, con la página de tu manual a la vista."],
 ];
 
 const CANALES = [
-  ["Enviar un manual para revisar", 1, 0],
+  ["Subir un manual para revisar", 1, 1],
   ["Recibir avisos y alertas nuevas", 1, 0],
   ["Preguntar a la IA y pagar con Yape", 1, 0],
   ["Leer las observaciones junto a tu página", 0, 1],
@@ -84,7 +84,7 @@ export function portada(mensaje, lista) {
   <section class="franja clara" id="ver"><h2>Mira cómo se trabaja por dentro</h2><div class="herramientas" role="group" aria-label="Partes de la web">${
     RECORRIDO.map(({ nombre }, i) => `<button class="filtro" data-hacer="recorrido" data-i="${i}" aria-pressed="${i === 0}">${nombre}</button>`).join("")
   }</div><div class="recorrido" id="recorrido" aria-live="polite">${RECORRIDO[0].vista}</div><div class="centro">${probar("principal")}</div></section>
-  <section class="franja oscura par"><div><h2>El bot te avisa. La web te da el espacio para trabajar.</h2><p>Los dos usan los mismos datos. Lo que envías al bot aparece en la web.</p>${enBot("Abrir el bot", "claro")}</div>
+  <section class="franja oscura par"><div><h2>El bot te avisa. La web te da el espacio para trabajar.</h2><p>Los dos usan los mismos datos. Empiezas en uno y sigues en el otro.</p>${enBot("Abrir el bot", "claro")}</div>
   <table class="canales"><thead><tr><th scope="col"><span class="oculto">Tarea</span></th><th scope="col">Telegram</th><th scope="col">Web</th></tr></thead><tbody>${
     CANALES.map(([tarea, telegram, web]) => `<tr><th scope="row">${tarea}</th><td>${si(telegram)}</td><td>${si(web)}</td></tr>`).join("")
   }</tbody></table></section>

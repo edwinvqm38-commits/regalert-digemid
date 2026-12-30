@@ -2,6 +2,7 @@
  * para que un fallo de la web no afecte a Telegram. */
 import { createClient } from "@supabase/supabase-js";
 import { CLIENTE_GOOGLE, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
+import { dispararWorkflowPoes } from "../_shared/poes_entrada.ts";
 import { derivarSecretoSesion } from "./auth.ts";
 import { atender, type Datos } from "./handler.ts";
 
@@ -85,6 +86,20 @@ const datos: Datos = {
         .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, procedimientos_meta, reporte_mecanico, reporte_ia, avance, avance_en`)
         .eq("chat_id", chatId).eq("id", id).maybeSingle(),
     );
+  },
+  async crearDocumento(chatId, nombre, pdf) {
+    const archivos = supabase.storage.from(BUCKET);
+    const ruta = `${chatId}/${Date.now()}_${crypto.randomUUID()}.pdf`;
+    exigir(await archivos.upload(ruta, pdf, { contentType: "application/pdf" }));
+    const { data, error } = await supabase.from("digemid_poes")
+      .insert({ chat_id: chatId, file_name: nombre, storage_path: ruta, estado: "pendiente_analisis" }).select("id").single();
+    if (error) {
+      await archivos.remove([ruta]);
+      throw new Error(error.message);
+    }
+    // Si el aviso falla, el analizador igual lo recoge en su siguiente vuelta.
+    await dispararWorkflowPoes("digemid-poes-analizar-pendientes.yml");
+    return data.id;
   },
   async guardarAvance(chatId, id, avance, previo) {
     const cambio = supabase.from("digemid_poes").update({ avance, avance_en: new Date().toISOString() })
@@ -177,6 +192,7 @@ const dependencias = {
   clienteGoogle: CLIENTE_GOOGLE,
   origenes: ORIGENES,
   soloCuentas: EN_PRUEBA ? administradores : null,
+  administradores,
   datos,
   hoy: () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date()),
 };

@@ -12,8 +12,9 @@ import functools
 import logging
 import re
 import sys
+import time
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -22,8 +23,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from agents.poes_analisis import ProcedimientoPoes  # noqa: E402
 from agents.poes_informe_html import construir_informe_html  # noqa: E402
-from agents.poes_revision_ia import formatear_reporte_ia, revisar_poes  # noqa: E402
+from agents.poes_revision_ia import IaSinServicio, formatear_reporte_ia, revisar_poes  # noqa: E402
 from scripts.poes_integracion import (  # noqa: E402
+    avisar_admin,
+    boton_web,
     buscar_normas_reales,
     call_deepseek_poes,
     cargar_normas_detalle,
@@ -33,6 +36,7 @@ from scripts.poes_integracion import (  # noqa: E402
     enviar_mensaje_telegram_chat,
     escapar_html,
     get_supabase,
+    guardar_informe_pdf,
     load_env,
     nombre_archivo_informe,
     verificar_enlaces,
@@ -43,6 +47,28 @@ logger = logging.getLogger(__name__)
 
 TABLE = "digemid_poes"
 MAX_TELEGRAM_CHARS = 3800
+
+# Un POES ya pagado solo se entrega si la IA respondio todo. Si falla, sigue en
+# 'confirmado_ia' y se reintenta; el motivo y el conteo van en error_mensaje.
+INTENTOS_SEGUIDOS = 3
+MAX_INTENTOS = 8
+ESPERA_REINTENTO = timedelta(hours=6)
+MARCA_EN_ESPERA = "EN ESPERA"
+# Una revision tarda unos 7 minutos. No se empieza otra cerca del limite del job:
+# cortarla a medias obligaria a pagar la IA dos veces.
+MINUTOS_POR_CORRIDA = 90
+
+
+def intentos_previos(error_mensaje: str | None) -> int:
+    m = re.match(r"REINTENTO (\d+)", error_mensaje or "")
+    return int(m.group(1)) if m else 0
+
+
+def toca_revisar(fila: dict, ahora: datetime) -> bool:
+    """Tras varios intentos seguidos se espera, para no gastar en un fallo que persiste."""
+    if intentos_previos(fila.get("error_mensaje")) < INTENTOS_SEGUIDOS:
+        return True
+    return ahora - datetime.fromisoformat(fila["updated_at"].replace("Z", "+00:00")) >= ESPERA_REINTENTO
 
 
 def _procedimientos_desde_meta(meta: list[dict]) -> list[ProcedimientoPoes]:
@@ -150,6 +176,7 @@ def _entregar_informe(supabase, fila: dict, reporte_ia_texto: str) -> None:
         pdf = generar_pdf_informe(documento, titulo)
         html_bytes = documento.encode("utf-8")
         if pdf:
+            guardar_informe_pdf(supabase, fila, pdf)
             # El PDF es el principal (listo para imprimir en A4); el HTML va aparte, con casillas interactivas.
             enviado = enviar_documento_telegram_chat(
                 chat_id, nombre_archivo_informe(titulo, "pdf"), pdf, _resumen_chat(ia), "application/pdf"
@@ -183,12 +210,53 @@ def cargar_requisitos_validados(supabase) -> list[dict]:
         return []
 
 
-def procesar_confirmado(supabase, fila: dict) -> None:
+def _guardar(supabase, poes_id: str, **cambios) -> None:
+    supabase.table(TABLE).update({**cambios, "updated_at": datetime.now(timezone.utc).isoformat()}).eq("id", poes_id).execute()
+
+
+def _dejar_en_espera(supabase, fila: dict, motivo: str) -> None:
+    """La cuenta de IA no responde: el POES sigue en cola y se avisa una sola vez."""
+    if (fila.get("error_mensaje") or "").startswith(MARCA_EN_ESPERA):
+        return
+    _guardar(supabase, fila["id"], error_mensaje=f"{MARCA_EN_ESPERA}: {motivo}"[:500])
+    avisar_admin(
+        f"🚨 <b>Revisiones de POES detenidas</b>\n\n{escapar_html(motivo)}. Hay revisiones confirmadas en cola; "
+        "se completan solas cuando se resuelva. Saldo: https://platform.deepseek.com/"
+    )
+    enviar_mensaje_telegram_chat(
+        fila["chat_id"],
+        "⏳ Tu revisión con IA está confirmada, pero va a tardar más de lo normal por un problema del servicio. "
+        "No tienes que hacer nada: te la mando aquí apenas esté lista.",
+    )
+
+
+def _reintentar_despues(supabase, fila: dict, errores: list[str]) -> None:
+    """La IA fallo en parte de la revision: no se entrega un informe incompleto."""
+    intento = intentos_previos(fila.get("error_mensaje")) + 1
+    detalle = "; ".join(errores)
+    if intento >= MAX_INTENTOS:
+        raise RuntimeError(f"La IA fallo en {intento} intentos: {detalle}")
+    _guardar(supabase, fila["id"], error_mensaje=f"REINTENTO {intento}: {detalle}"[:500])
+    if intento == INTENTOS_SEGUIDOS:
+        avisar_admin(
+            f"⚠️ La revisión del POES <code>{fila['id']}</code> falló {intento} veces y se seguirá intentando cada "
+            f"6 horas.\n\n{escapar_html(detalle[:600])}"
+        )
+        enviar_mensaje_telegram_chat(
+            fila["chat_id"],
+            "⏳ Tu revisión con IA está tardando más de lo normal. No tienes que hacer nada: te la mando aquí apenas esté completa.",
+        )
+
+
+def procesar_confirmado(supabase, fila: dict) -> bool:
+    """False si la IA no tiene servicio: no vale la pena seguir con los demas."""
     poes_id = fila["id"]
     chat_id = fila["chat_id"]
     try:
         paginas_texto = fila.get("paginas_texto") or []
         procedimientos = _procedimientos_desde_meta(fila.get("procedimientos_meta") or [])
+        if not procedimientos:
+            raise ValueError("no se reconocio ningun procedimiento; no hay nada que revisar")
 
         reporte_ia = revisar_poes(
             paginas_texto,
@@ -197,6 +265,10 @@ def procesar_confirmado(supabase, fila: dict) -> None:
             llm=call_deepseek_poes,
             requisitos=cargar_requisitos_validados(supabase),
         )
+        if reporte_ia.fallos_ia:
+            logger.warning("POES %s: fallo la IA en %s consulta(s); no se entrega", poes_id, reporte_ia.fallos_ia)
+            _reintentar_despues(supabase, fila, reporte_ia.errores)
+            return True
         reporte_ia_texto = formatear_reporte_ia(reporte_ia)
         fila["_reporte_ia"] = reporte_ia
 
@@ -204,14 +276,24 @@ def procesar_confirmado(supabase, fila: dict) -> None:
             "estado": "revisado",
             "reporte_ia": asdict(reporte_ia),
             "reporte_ia_texto": reporte_ia_texto,
+            "error_mensaje": None,
             "ultima_revision_ia_en": datetime.now(timezone.utc).isoformat(),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }).eq("id", poes_id).execute()
 
         _entregar_informe(supabase, fila, reporte_ia_texto)
+        teclado = boton_web(chat_id, poes_id)
+        if teclado:
+            enviar_mensaje_telegram_chat(
+                chat_id, "🌐 Tus observaciones ya están en la web, listas para levantarlas una por una.", teclado
+            )
         logger.info(
             "POES %s (%s) revisado con IA: %s hallazgo(s)", poes_id, chat_id, len(reporte_ia.hallazgos)
         )
+    except IaSinServicio as exc:
+        logger.error("POES %s en espera: %s", poes_id, exc)
+        _dejar_en_espera(supabase, fila, str(exc))
+        return False
     except Exception as exc:
         logger.exception("Fallo revisando con IA el POES %s", poes_id)
         supabase.table(TABLE).update({
@@ -222,8 +304,14 @@ def procesar_confirmado(supabase, fila: dict) -> None:
         enviar_mensaje_telegram_chat(
             chat_id,
             "No pudimos completar la revisión con IA de tu POES por un error técnico. "
-            "Tu pago/confirmación no se perdió: escribe a soporte para que lo reintentemos.",
+            "Tu pago/confirmación no se perdió: ya avisamos a soporte para resolverlo.",
         )
+        avisar_admin(
+            f"🚨 No se pudo completar la revisión confirmada del POES <code>{poes_id}</code> "
+            f"({escapar_html(fila.get('file_name') or 'sin nombre')}). Hay que atender al cliente.\n\n"
+            f"{escapar_html(f'{type(exc).__name__}: {exc}'[:600])}"
+        )
+    return True
 
 
 def main() -> None:
@@ -236,20 +324,27 @@ def main() -> None:
 
     confirmados = (
         supabase.table(TABLE)
-        .select("id, chat_id, file_name, paginas_texto, procedimientos_meta, procedimiento_titulos, reporte_mecanico")
+        .select("id, chat_id, file_name, anterior_id, paginas_texto, procedimientos_meta, procedimiento_titulos, reporte_mecanico, error_mensaje, updated_at")
         .eq("estado", "confirmado_ia")
         .order("updated_at")
-        .limit(args.limite)
+        .limit(100)
         .execute()
         .data
         or []
     )
+    ahora = datetime.now(timezone.utc)
+    confirmados = [f for f in confirmados if toca_revisar(f, ahora)][: args.limite]
     if not confirmados:
         logger.info("No hay POES confirmados pendientes de revision con IA.")
         return
 
+    limite = time.monotonic() + MINUTOS_POR_CORRIDA * 60
     for fila in confirmados:
-        procesar_confirmado(supabase, fila)
+        if time.monotonic() > limite:
+            logger.warning("Se acabo el tiempo de esta corrida; el resto sigue en cola.")
+            break
+        if not procesar_confirmado(supabase, fila):
+            break
 
 
 if __name__ == "__main__":

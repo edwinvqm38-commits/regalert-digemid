@@ -28,6 +28,7 @@ jobs:
       - name: Verificar tipos con Deno
         run: |
           deno check --import-map=supabase/functions/import_map.json supabase/functions/telegram-bot/index.ts
+          deno check --import-map=supabase/functions/import_map.json supabase/functions/web-api/index.ts
           deno check supabase/functions/telegram-bot/consulta_safety.ts
           deno check supabase/functions/telegram-bot/revision_safety.ts
           deno check supabase/functions/telegram-bot/consulta_runtime.ts
@@ -51,6 +52,8 @@ jobs:
           deno test supabase/functions/_shared/vigencia_test.ts
           deno test supabase/functions/telegram-bot/requisitos_chatgpt.test.ts
           deno test supabase/functions/telegram-bot/zip_simple.test.ts
+          deno test --allow-read supabase/functions/web-api/web_api.test.ts
+          deno test supabase/functions/telegram-bot/respuesta_formato.test.ts
 
   python-tests:
     name: Tests Python

@@ -1,0 +1,374 @@
+/** Rutas de la web de RegAlert. De un documento solo se puede cambiar el estado de
+ * sus observaciones y los archivos que las sustentan.
+ *
+ * Cada consulta de documentos y pagos lleva el chat de la sesión, que sale del
+ * token firmado y nunca de lo que envía el navegador. */
+import {
+  crearSesion,
+  crearVinculo,
+  idDeGoogle,
+  LARGO_MINIMO_SECRETO,
+  leerSesion,
+  leerVinculo,
+} from "./auth.ts";
+import { huellaArchivo, POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes_entrada.ts";
+import { limpiarNombre, MAX_ARCHIVO, MAX_POR_CUENTA, MAX_POR_OBSERVACION, tipoDeArchivo } from "./sustentos.ts";
+import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
+import { ESTADOS_OBSERVACION, limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma, vistaSustento } from "./vistas.ts";
+import { conceptoPoes, suscripcionVigente } from "../telegram-bot/suscripcion.ts";
+
+// deno-lint-ignore no-explicit-any
+type Fila = Record<string, any>;
+export type Pagina = { filas: Fila[]; total: number };
+
+export const POR_PAGINA = 20;
+
+export interface Datos {
+  /** Chat dueño del código. Lo borra en la misma operación: sirve una sola vez. */
+  usarCodigo(huella: string): Promise<string | null>;
+  chatDeGoogle(googleId: string): Promise<string | null>;
+  vincularGoogle(googleId: string, chatId: string): Promise<void>;
+  quitarGoogle(chatId: string): Promise<void>;
+  tieneGoogle(chatId: string): Promise<boolean>;
+  usuario(chatId: string): Promise<Fila | null>;
+  suscripcion(chatId: string): Promise<Fila | null>;
+  pagos(chatId: string): Promise<Fila[]>;
+  documentos(chatId: string): Promise<Fila[]>;
+  documento(chatId: string, id: string): Promise<Fila | null>;
+  /** Guarda el PDF, lo deja por analizar y avisa al analizador. */
+  crearDocumento(chatId: string, nombre: string, pdf: Uint8Array, huella: string, anterior: string | null): Promise<string>;
+  /** Un POES de esta cuenta con el mismo archivo y un análisis que sirve. */
+  repetido(chatId: string, huella: string): Promise<Fila | null>;
+  /** false si alguien guardó otro avance desde `previo` (avance_en): no se pisa. */
+  guardarAvance(chatId: string, id: string, avance: Fila, previo: string | null): Promise<boolean>;
+  /** Todos los de la cuenta: hacen falta para el límite de espacio. */
+  sustentos(chatId: string): Promise<Fila[]>;
+  guardarSustento(fila: Fila, bytes: Uint8Array, mime: string): Promise<void>;
+  quitarSustento(chatId: string, fila: Fila): Promise<void>;
+  textoPagina(chatId: string, id: string, numero: number): Promise<string | null>;
+  enlaceArchivo(ruta: string, bucket?: "sustentos"): Promise<string | null>;
+  alertas(busqueda: string, desde: number, hasta: number): Promise<Pagina>;
+  alerta(clave: string): Promise<{ fila: Fila; texto: string } | null>;
+  normas(busqueda: string, estado: string, desde: number, hasta: number): Promise<Pagina>;
+}
+
+export type Dependencias = {
+  secretoSesion: string;
+  /** Client ID de Google. Vacío: esa entrada queda apagada. */
+  clienteGoogle: string;
+  origenes: string[];
+  datos: Datos;
+  hoy: () => string;
+  /** Durante la prueba, únicas cuentas que entran. null: entra cualquier usuario activo. */
+  soloCuentas: string[] | null;
+  /** Cuentas sin tope de POES por día, igual que en el bot. */
+  administradores: string[];
+  verificarGoogle?: typeof idDeGoogle;
+};
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const ESTADOS_NORMA = ["vigente", "modificada", "derogada", "derogada_parcialmente", "suspendida", "proyecto", "sin_verificar"];
+const NOMBRES_PLAN: Record<string, string> = {
+  basico: "Básico",
+  consultoria: "Consultoría",
+  empresarial: "Empresarial",
+};
+/** El pago guarda un plan, "poes:<id>" o "recarga:<consultas>". */
+function conceptoPago(nivel: string): string {
+  if (nivel.startsWith("poes:")) return "Revisión de POES";
+  if (nivel.startsWith("recarga:")) return `Recarga de ${nivel.slice("recarga:".length)} consultas`;
+  return `Plan ${NOMBRES_PLAN[nivel] ?? nivel}`;
+}
+
+const MAX_CUERPO = 4096;
+const AVISO_PRUEBA = "La web está en prueba y todavía no está abierta para esta cuenta. El bot sigue funcionando igual.";
+
+const cuentaPermitida = (dep: Dependencias, chatId: string) => dep.soloCuentas === null || dep.soloCuentas.includes(chatId);
+
+export async function atender(request: Request, dep: Dependencias): Promise<Response> {
+  const origen = request.headers.get("Origin");
+  const permitido = origen !== null && dep.origenes.includes(origen);
+  const responder = (estado: number, cuerpo: unknown) =>
+    new Response(cuerpo === null ? null : JSON.stringify(cuerpo), {
+      status: estado,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Vary": "Origin",
+        ...(permitido
+          ? {
+            "Access-Control-Allow-Origin": origen,
+            "Access-Control-Allow-Headers": "authorization, content-type",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+            "Access-Control-Max-Age": "3600",
+          }
+          : {}),
+      },
+    });
+  const error = (estado: number, mensaje: string) => responder(estado, { error: mensaje });
+
+  if (request.method === "OPTIONS") return responder(permitido ? 204 : 403, null);
+  if (!permitido) return error(403, "Origen no permitido");
+  if (dep.secretoSesion.length < LARGO_MINIMO_SECRETO) return error(503, "La web aún no está configurada");
+
+  const url = new URL(request.url);
+  const ruta = url.pathname.replace(/^.*?\/web-api(?=\/|$)/, "").split("/").filter(Boolean);
+
+  try {
+    if (request.method === "POST" && ruta.length === 1 && (ruta[0] === "sesion" || ruta[0] === "google")) {
+      const cuerpo = await leerCuerpo(request);
+      if (!cuerpo) return error(400, "Pedido incompleto");
+      return await (ruta[0] === "sesion" ? entrarConCodigo : entrarConGoogle)(cuerpo, dep, responder, error);
+    }
+    const quitaGoogle = request.method === "DELETE" && ruta.length === 1 && ruta[0] === "google";
+    const marca = request.method === "POST" && ruta.length === 3 && ruta[0] === "documentos" && ruta[2] === "avance";
+    const enSustentos = ruta[0] === "documentos" && ruta[2] === "sustentos";
+    const sube = request.method === "POST" && enSustentos && ruta.length === 3;
+    const nuevo = request.method === "POST" && ruta.length === 1 && ruta[0] === "documentos";
+    const quita = request.method === "DELETE" && enSustentos && ruta.length === 4;
+    if (request.method !== "GET" && !quitaGoogle && !marca && !sube && !quita && !nuevo) return error(405, "Método no permitido");
+
+    const chatId = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
+    if (!chatId) return error(401, "Tu sesión terminó. Vuelve a entrar.");
+    if (!cuentaPermitida(dep, chatId)) return error(401, AVISO_PRUEBA);
+    // Se comprueba en cada pedido: una cuenta dada de baja pierde el acceso al momento.
+    const usuario = await dep.datos.usuario(chatId);
+    if (!usuario) return error(401, "Tu cuenta ya no está activa en el bot.");
+    if (quitaGoogle) {
+      await dep.datos.quitarGoogle(chatId);
+      return responder(200, { google: false });
+    }
+
+    const [recurso, id, sub, extra] = ruta;
+    const pagina = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("pagina"))) || 1, 1), 500);
+    const desde = (pagina - 1) * POR_PAGINA;
+    const q = limpiarBusqueda(url.searchParams.get("q"));
+
+    if (recurso === "cuenta" && ruta.length === 1) {
+      const [suscripcion, pagos, google] = await Promise.all([
+        dep.datos.suscripcion(chatId),
+        dep.datos.pagos(chatId),
+        dep.datos.tieneGoogle(chatId),
+      ]);
+      const vigente = suscripcionVigente(suscripcion as never, dep.hoy());
+      return responder(200, {
+        nombre: usuario.nombre ?? null,
+        google,
+        plan: vigente ? NOMBRES_PLAN[suscripcion!.nivel] ?? suscripcion!.nivel : null,
+        plan_vence: vigente ? suscripcion!.fecha_fin : null,
+        prueba: usuario.prueba_estado ?? null,
+        pagos: pagos.map((p) => ({
+          concepto: conceptoPago(String(p.nivel ?? "")),
+          monto: Number(p.monto_esperado),
+          operacion: p.codigo_operacion,
+          estado: p.estado,
+          fecha: p.creado_at,
+        })),
+      });
+    }
+
+    if (recurso === "documentos") {
+      if (nuevo) return await subirDocumento(request, url, dep, chatId, responder, error);
+      if (ruta.length === 1) {
+        return responder(200, { documentos: (await dep.datos.documentos(chatId)).map(vistaDocumento) });
+      }
+      if (!UUID.test(id)) return error(404, "No encontramos ese documento");
+      if (sub === "paginas" && ruta.length === 4) {
+        const numero = Number(extra);
+        if (!Number.isInteger(numero) || numero < 1 || numero > 5000) return error(404, "No encontramos esa página");
+        const texto = await dep.datos.textoPagina(chatId, id, numero);
+        return texto === null ? error(404, "No encontramos esa página") : responder(200, { numero, texto });
+      }
+      const fila = await dep.datos.documento(chatId, id);
+      if (!fila) return error(404, "No encontramos ese documento");
+      if (marca) {
+        const cuerpo = await leerCuerpo(request);
+        const i = cuerpo?.observacion;
+        const estado = cuerpo?.estado;
+        if (!Number.isInteger(i) || !ESTADOS_OBSERVACION.includes(estado)) return error(400, "Pedido incompleto");
+        if (fila.estado !== "revisado" || !fila.reporte_ia?.hallazgos?.[i]) return error(404, "No encontramos esa observación");
+        // Con dos equipos a la vez se vuelve a leer, para no borrar lo que marcó el otro.
+        let actual: Fila | null = fila;
+        for (let intento = 0; actual && intento < 4; intento++) {
+          const { [i]: _anterior, ...resto } = actual.avance?.web ?? {};
+          const avance = { ...actual.avance, web: estado === "pendiente" ? resto : { ...resto, [i]: estado } };
+          if (await dep.datos.guardarAvance(chatId, id, avance, actual.avance_en ?? null)) {
+            return responder(200, { observacion: i, estado });
+          }
+          actual = await dep.datos.documento(chatId, id);
+        }
+        return error(409, "Tu avance cambió en otro equipo. Recarga la página e intenta de nuevo.");
+      }
+      if (sube) return await subirSustento(request, url, dep, chatId, fila, responder, error);
+      if (sub === "sustentos" && ruta.length === 4) {
+        const sustento = (await dep.datos.sustentos(chatId)).find((s) => s.id === extra && s.poes_id === fila.id);
+        if (!sustento) return error(404, "No encontramos ese archivo");
+        if (quita) {
+          await dep.datos.quitarSustento(chatId, sustento);
+          return responder(200, { id: extra });
+        }
+        const enlace = await dep.datos.enlaceArchivo(sustento.ruta, "sustentos");
+        return enlace ? responder(200, { enlace }) : error(404, "Ese archivo no está disponible");
+      }
+      if (ruta.length === 2) {
+        const sustentos = fila.estado === "revisado" ? await dep.datos.sustentos(chatId) : [];
+        const reportado = fila.estado === "cotizado" &&
+          (await dep.datos.pagos(chatId)).some((p) => p.nivel === conceptoPoes(id.toLowerCase()) && p.estado === "pendiente");
+        const previa = fila.igual_a ?? fila.anterior_id;
+        const anterior = previa ? await dep.datos.documento(chatId, previa) : null;
+        return responder(200, {
+          ...vistaDetalle(fila, anterior),
+          pago_en_verificacion: reportado,
+          sustentos: sustentos.filter((s) => s.poes_id === fila.id).map(vistaSustento),
+        });
+      }
+      if (ruta.length === 3 && (sub === "archivo" || sub === "informe")) {
+        const camino = sub === "archivo" ? fila.storage_path : fila.informe_path;
+        const enlace = camino ? await dep.datos.enlaceArchivo(camino) : null;
+        return enlace ? responder(200, { enlace }) : error(404, "Ese archivo no está disponible");
+      }
+    }
+
+    if (recurso === "alertas") {
+      if (ruta.length === 1) {
+        const { filas, total } = await dep.datos.alertas(q, desde, desde + POR_PAGINA - 1);
+        return responder(200, { alertas: filas.map(vistaAlerta), total, pagina, por_pagina: POR_PAGINA });
+      }
+      if (ruta.length === 2 && /^[\w-]{1,40}$/.test(id)) {
+        const alerta = await dep.datos.alerta(id);
+        return alerta
+          ? responder(200, { ...vistaAlerta(alerta.fila), texto: alerta.texto })
+          : error(404, "No encontramos esa alerta");
+      }
+    }
+
+    if (recurso === "normas" && ruta.length === 1) {
+      const pedido = url.searchParams.get("estado") ?? "";
+      const estado = ESTADOS_NORMA.includes(pedido) ? pedido : "";
+      const { filas, total } = await dep.datos.normas(q, estado, desde, desde + POR_PAGINA - 1);
+      return responder(200, { normas: filas.map(vistaNorma), total, pagina, por_pagina: POR_PAGINA });
+    }
+
+    return error(404, "No existe");
+  } catch (fallo) {
+    // El detalle queda en los registros del servidor, sin datos del pedido.
+    console.error("WEB_API_ERROR:", fallo instanceof Error ? fallo.message : "desconocido");
+    return error(500, "Algo falló de nuestro lado. Intenta de nuevo en unos minutos.");
+  }
+}
+
+async function leerCuerpo(request: Request): Promise<Fila | null> {
+  const crudo = await request.text();
+  if (crudo.length > MAX_CUERPO) return null;
+  try {
+    const cuerpo = JSON.parse(crudo);
+    return cuerpo && typeof cuerpo === "object" ? cuerpo : null;
+  } catch {
+    return null;
+  }
+}
+
+/** null si pasa del máximo. El tamaño declarado evita leer entero lo que se va a rechazar. */
+async function leerArchivo(request: Request, maximo: number): Promise<Uint8Array | null> {
+  if (Number(request.headers.get("Content-Length") ?? 0) > maximo) return null;
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  return bytes.length > maximo ? null : bytes;
+}
+
+async function subirDocumento(
+  request: Request, url: URL, dep: Dependencias, chatId: string, responder: Responder, error: Rechazar,
+): Promise<Response> {
+  const pdf = await leerArchivo(request, POES_MAX_BYTES);
+  if (!pdf) return error(413, `El PDF pesa más de ${POES_MAX_BYTES / (1024 * 1024)} MB. Sube uno más liviano.`);
+  const tipo = tipoDeArchivo(pdf);
+  if (tipo?.extension !== "pdf") return error(415, "Tu manual debe estar en PDF.");
+
+  // Antes que el tope diario: mostrar lo que ya existe no gasta nada.
+  const huella = await huellaArchivo(pdf);
+  const repetido = await dep.datos.repetido(chatId, huella);
+  if (repetido) return responder(200, { id: repetido.id, repetido: true });
+
+  if (!dep.administradores.includes(chatId)) {
+    const ayer = Date.now() - 24 * 60 * 60 * 1000;
+    const recientes = (await dep.datos.documentos(chatId)).filter((d) => Date.parse(d.created_at) >= ayer);
+    if (recientes.length >= POES_MAX_POR_DIA) {
+      return error(409, `Llegaste al máximo de ${POES_MAX_POR_DIA} POES por día. Vuelve a intentarlo mañana.`);
+    }
+  }
+  const nombre = limpiarNombre(url.searchParams.get("nombre"), tipo);
+  // Versión corregida de un manual ya revisado: se compara con ese, aunque cambie el nombre.
+  const pedida = url.searchParams.get("corrige") ?? "";
+  const previa = UUID.test(pedida) ? await dep.datos.documento(chatId, pedida) : null;
+  const anterior = previa?.estado === "revisado" ? previa.id : null;
+  return responder(200, { id: await dep.datos.crearDocumento(chatId, nombre, pdf, huella, anterior), repetido: false });
+}
+
+async function subirSustento(
+  request: Request, url: URL, dep: Dependencias, chatId: string, fila: Fila, responder: Responder, error: Rechazar,
+): Promise<Response> {
+  const pedida = url.searchParams.get("observacion") ?? "";
+  const observacion = /^\d{1,5}$/.test(pedida) ? Number(pedida) : -1;
+  if (fila.estado !== "revisado" || !fila.reporte_ia?.hallazgos?.[observacion]) return error(404, "No encontramos esa observación");
+
+  const grande = "El archivo pesa más de 10 MB. Comprime el PDF o sube solo las páginas necesarias.";
+  const bytes = await leerArchivo(request, MAX_ARCHIVO);
+  if (!bytes) return error(413, grande);
+  const tipo = tipoDeArchivo(bytes);
+  if (!tipo) return error(415, "Solo se aceptan archivos PDF o fotos.");
+
+  const previos = await dep.datos.sustentos(chatId);
+  if (previos.filter((s) => s.poes_id === fila.id && s.observacion === observacion).length >= MAX_POR_OBSERVACION) {
+    return error(409, `Esta observación ya tiene ${MAX_POR_OBSERVACION} archivos. Quita uno para subir otro.`);
+  }
+  if (previos.reduce((suma, s) => suma + s.bytes, bytes.length) > MAX_POR_CUENTA) {
+    return error(409, "Llegaste al espacio máximo de tu cuenta (50 MB). Quita archivos que ya no necesites.");
+  }
+
+  const id = crypto.randomUUID();
+  const sustento = {
+    id,
+    poes_id: fila.id,
+    chat_id: chatId,
+    observacion,
+    nombre: limpiarNombre(url.searchParams.get("nombre"), tipo),
+    ruta: `${chatId}/${fila.id}/${id}.${tipo.extension}`,
+    bytes: bytes.length,
+    creado_en: new Date().toISOString(),
+  };
+  await dep.datos.guardarSustento(sustento, bytes, tipo.mime);
+  return responder(200, vistaSustento(sustento));
+}
+
+type Responder = (estado: number, cuerpo: unknown) => Response;
+type Rechazar = (estado: number, mensaje: string) => Response;
+
+async function entrarConCodigo(cuerpo: Fila, dep: Dependencias, responder: Responder, error: Rechazar): Promise<Response> {
+  // El vínculo se revisa antes: si venció, el código no se gasta.
+  const googleId = cuerpo.vinculo ? await leerVinculo(String(cuerpo.vinculo), dep.secretoSesion) : null;
+  if (cuerpo.vinculo && !googleId) return error(400, "La entrada con Google venció. Toca otra vez Continuar con Google.");
+
+  const codigo = normalizarCodigoWeb(cuerpo.codigo);
+  const chatId = codigo ? await dep.datos.usarCodigo(await huellaCodigoWeb(codigo)) : null;
+  if (!chatId) return error(403, "Ese código no es válido o ya venció. Pide otro en el bot.");
+  if (!cuentaPermitida(dep, chatId)) return error(403, AVISO_PRUEBA);
+  if (!(await dep.datos.usuario(chatId))) return error(403, "Tu cuenta ya no está activa en el bot.");
+
+  if (googleId) await dep.datos.vincularGoogle(googleId, chatId);
+  return responder(200, { token: await crearSesion(chatId, dep.secretoSesion) });
+}
+
+async function entrarConGoogle(cuerpo: Fila, dep: Dependencias, responder: Responder, error: Rechazar): Promise<Response> {
+  if (!dep.clienteGoogle) return error(404, "La entrada con Google no está activa");
+  const googleId = await (dep.verificarGoogle ?? idDeGoogle)(
+    String(cuerpo.id_token ?? ""), dep.clienteGoogle, String(cuerpo.nonce ?? ""),
+  );
+  if (!googleId) return error(403, "No pudimos confirmar tu cuenta de Google. Intenta de nuevo.");
+
+  const chatId = await dep.datos.chatDeGoogle(googleId);
+  // Primera vez: falta demostrar con un código del bot de quién son los documentos.
+  if (!chatId) return responder(200, { vinculo: await crearVinculo(googleId, dep.secretoSesion) });
+  if (!cuentaPermitida(dep, chatId)) return error(403, AVISO_PRUEBA);
+  if (!(await dep.datos.usuario(chatId))) return error(403, "Tu cuenta ya no está activa en el bot.");
+  return responder(200, { token: await crearSesion(chatId, dep.secretoSesion) });
+}

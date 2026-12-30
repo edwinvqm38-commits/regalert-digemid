@@ -87,6 +87,10 @@ def revisar_impacto_uno(supabase, fila: dict, ventana_por_defecto: datetime) -> 
             normas_recientes=functools.partial(normas_recientes_reales, supabase, desde),
             titulos_existentes=titulos,
         )
+        if reporte.fallos_ia:
+            # No se avanza la marca: esas normas se revisan en la proxima corrida.
+            logger.warning("POES %s: fallo la IA (%s); se reintenta en la proxima corrida", poes_id, reporte.errores)
+            return
         if reporte.hallazgos:
             if not enviar_mensaje_telegram_chat(chat_id, _mensaje_impacto(formatear_reporte_ia(reporte))):
                 # No se pudo avisar: NO se avanza la marca, para reintentar manana.

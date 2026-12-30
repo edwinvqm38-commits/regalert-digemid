@@ -50,6 +50,7 @@ COMANDOS_USUARIO = [
     {"command": "detalle", "description": "Detalle de una alerta por número o código"},
     {"command": "consulta", "description": "Pregunta en lenguaje natural, cito la fuente"},
     {"command": "suscribirme", "description": "Pide un plan pagado (básico, consultoría, empresarial)"},
+    {"command": "recargar", "description": "Compra consultas extra para tu plan"},
     {"command": "pague", "description": "Reporta tu código de operación de Yape"},
     {"command": "registrarme", "description": "Registra tu nombre para identificarte"},
     {"command": "miperfil", "description": "Tu nombre y el estado de tu prueba o plan"},

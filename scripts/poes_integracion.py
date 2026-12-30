@@ -9,6 +9,7 @@ reales, para no repetirlas en cada script que usa POES.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -26,14 +27,17 @@ from storage3.types import CreateOrUpdateBucketOptions
 from supabase import create_client
 
 from agents.poes_costo import Tarifa
+from agents.poes_revision_ia import IaSinServicio
+from scripts.deepseek_modelo import PARAMETROS_MODELO
 
 logger = logging.getLogger(__name__)
 
 BUCKET_NAME = "poes-usuarios"
-DEEPSEEK_MODEL = "deepseek-chat"
 _CODIGOS_REINTENTABLES = {429, 500, 502, 503, 504}
+# Fallos de la cuenta: ninguna llamada va a funcionar hasta que alguien la arregle.
+_CODIGOS_SIN_SERVICIO = {401: "la clave de DeepSeek no es valida", 402: "DeepSeek no tiene saldo", 403: "DeepSeek nego el acceso"}
 
-# Tarifa de referencia para deepseek-chat (alias legado de deepseek-flash).
+# Tarifa de referencia para deepseek-flash.
 # Verificado el 2026-12-16 contra https://api-docs.deepseek.com/quick_start/pricing:
 # tarifa PICO de deepseek-flash, US$0.30 entrada (sin cache) / US$1.20 salida por
 # millon de tokens (fuera de pico es la mitad). Se usa la tarifa pico para no
@@ -260,19 +264,23 @@ def call_deepseek_poes(system: str, user: str) -> str:
         "https://api.deepseek.com/chat/completions",
         headers={"Authorization": f"Bearer {api_key}"},
         json={
-            "model": DEEPSEEK_MODEL,
+            **PARAMETROS_MODELO,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "max_tokens": 2048,
+            "max_tokens": 4096,
             "temperature": 0,
         },
         timeout=90,
     )
+    if response.status_code in _CODIGOS_SIN_SERVICIO:
+        raise IaSinServicio(_CODIGOS_SIN_SERVICIO[response.status_code])
     response.raise_for_status()
-    cuerpo = response.json()
-    contenido = cuerpo["choices"][0]["message"]["content"].strip()
+    eleccion = response.json()["choices"][0]
+    if eleccion.get("finish_reason") == "length":
+        raise ValueError("DeepSeek corto la respuesta por limite de tokens")
+    contenido = (eleccion["message"]["content"] or "").strip()
     return re.sub(r"^```(?:json)?|```$", "", contenido, flags=re.MULTILINE).strip()
 
 
@@ -281,6 +289,15 @@ def escapar_html(texto: str) -> str:
     mensaje con parse_mode HTML; sin esto un '<' o '&' hace que Telegram
     rechace el mensaje completo (400)."""
     return html.escape(texto or "", quote=False)
+
+
+def avisar_admin(texto: str) -> bool:
+    """Aviso al administrador (mismo chat que el vigia de saldo)."""
+    chat_id = os.getenv("TELEGRAM_ADMIN_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID")
+    if not chat_id:
+        logger.warning("Sin chat de administrador; no se envio: %s", texto)
+        return False
+    return enviar_mensaje_telegram_chat(chat_id, texto)
 
 
 def enviar_mensaje_telegram_chat(chat_id: str, texto: str, teclado: list[list[dict]] | None = None) -> bool:
@@ -315,13 +332,55 @@ def base_nombre_poes(file_name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", base)
 
 
+def huella_de_texto(paginas: list[str]) -> str | None:
+    """SHA-256 del texto sin espacios. Mismo calculo que 2026_12_30_poes_repetidos.sql.
+    None si no hay texto: dos escaneos ilegibles no son el mismo manual."""
+    junto = "".join(p or "" for p in paginas).translate(str.maketrans("", "", " \t\n\r\f\v"))
+    return hashlib.sha256(junto.encode("utf-8")).hexdigest() if junto else None
+
+
+def buscar_mismo_contenido(supabase, fila: dict, huella: str | None) -> dict | None:
+    """Otro POES de este chat con el mismo texto y un analisis que sirve. Uno sin
+    procedimientos reconocidos no cuenta: volver a analizarlo si puede ayudar."""
+    if not huella:
+        return None
+    filas = (
+        supabase.table("digemid_poes")
+        .select("id, file_name, estado, procedimientos_meta")
+        .eq("chat_id", fila["chat_id"])
+        .eq("huella_texto", huella)
+        .in_("estado", ["cotizado", "confirmado_ia", "revisado"])
+        .neq("id", fila["id"])
+        .execute()
+        .data
+        or []
+    )
+    orden = ["revisado", "confirmado_ia", "cotizado"]
+    utiles = sorted((f for f in filas if f.get("procedimientos_meta")), key=lambda f: orden.index(f["estado"]))
+    return utiles[0] if utiles else None
+
+
+def boton_web(chat_id: str, poes_id: str) -> list[list[dict]]:
+    """Fila con el boton que abre el documento en la web. Durante la prueba
+    (EN_PRUEBA en web-api/ajustes.ts) solo la ve el administrador."""
+    try:
+        ajustes = (Path(__file__).resolve().parents[1] / "supabase/functions/web-api/ajustes.ts").read_text(encoding="utf-8")
+    except OSError:  # un boton que falta nunca debe tumbar una revision pagada
+        return []
+    admin = os.getenv("TELEGRAM_ADMIN_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID")
+    if "EN_PRUEBA = false" not in ajustes and str(chat_id) != admin:
+        return []
+    return [[{"text": "🌐 Ver en la web", "callback_data": f"web:{poes_id}"}]]
+
+
 def buscar_revision_anterior(supabase, fila: dict) -> dict | None:
     """Ultima revision ya terminada del MISMO documento de este chat (mismo
     nombre de fondo), para comparar y no volver a avisar lo ya resuelto."""
     base = base_nombre_poes(fila.get("file_name") or "")
-    if not base:
+    indicada = fila.get("anterior_id")  # la persona la eligio al subir el corregido en la web
+    if not base and not indicada:
         return None
-    columnas = "id, file_name, reporte_mecanico, reporte_ia, ultima_revision_ia_en"
+    columnas = "id, file_name, reporte_mecanico, reporte_ia, ultima_revision_ia_en, procedimientos_meta"
     for sel in (columnas + ", avance", columnas):  # 'avance' puede no existir aun en la base
         try:
             filas = (
@@ -341,9 +400,12 @@ def buscar_revision_anterior(supabase, fila: dict) -> dict | None:
             logger.warning("No se pudo leer la revision anterior con columnas %r", sel)
     else:
         return None
-    for f in filas:
-        if base_nombre_poes(f.get("file_name") or "") == base:
+    for f in sorted(filas, key=lambda f: f.get("id") != indicada):
+        if f.get("procedimientos_meta") == []:
+            continue  # aquella revision no leyo ningun procedimiento: no hay con que comparar
+        if (indicada and f.get("id") == indicada) or (base and base_nombre_poes(f.get("file_name") or "") == base):
             return {
+                "id": f.get("id"),
                 "fecha": f.get("ultima_revision_ia_en"),
                 "reporte_mecanico": f.get("reporte_mecanico"),
                 "reporte_ia": f.get("reporte_ia"),
@@ -398,6 +460,21 @@ def nombre_archivo_informe(file_name: str, extension: str = "html") -> str:
     base = re.sub(r"\.pdf$", "", file_name or "", flags=re.I)
     base = re.sub(r"[^A-Za-z0-9._-]+", "-", base).strip("-")[:60] or "poes"
     return f"Informe-POES-{base}.{extension}"
+
+
+def guardar_informe_pdf(supabase, fila: dict, pdf: bytes) -> bool:
+    """Guarda el informe en el bucket privado para la web. Nunca impide la
+    entrega por Telegram: si falla (p. ej. migracion pendiente) solo se registra."""
+    ruta = f"{fila['chat_id']}/informes/{fila['id']}.pdf"
+    try:
+        supabase.storage.from_(BUCKET_NAME).upload(
+            ruta, pdf, {"content-type": "application/pdf", "upsert": "true"}
+        )
+        supabase.table("digemid_poes").update({"informe_path": ruta}).eq("id", fila["id"]).execute()
+        return True
+    except Exception:
+        logger.warning("POES %s: no se pudo guardar el informe PDF para la web", fila["id"], exc_info=True)
+        return False
 
 
 def enviar_documento_telegram_chat(

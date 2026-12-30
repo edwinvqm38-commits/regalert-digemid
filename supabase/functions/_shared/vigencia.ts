@@ -33,6 +33,8 @@ export function advertenciaVigencia(
       "Tampoco afirmes que el resto sigue vigente sin cambios.",
     proyecto:
       "Es solo un proyecto publicado para recibir comentarios: no obliga. No lo uses como sustento de una obligación.",
+    modificada:
+      "No afirmes que el texto citado es el vigente. El aviso de modificación se muestra aparte.",
     sin_verificar:
       "No hay una norma oficial registrada que pruebe su estado. No digas que está vigente ni que está derogada: " +
       "di que su vigencia no fue verificada.",

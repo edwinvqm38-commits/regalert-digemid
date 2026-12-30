@@ -1,3 +1,5 @@
+import { MODELO_DEEPSEEK } from "../_shared/deepseek.ts";
+
 export const CONSULTA_INTENTS = [
   "document_summary",
   "article_lookup",
@@ -224,7 +226,7 @@ async function callDeepSeekIntent(
       },
       signal: AbortSignal.timeout(timeoutMs),
       body: JSON.stringify({
-        model: "deepseek-chat",
+        ...MODELO_DEEPSEEK,
         messages: [
           { role: "system", content: INTENT_PROMPT },
           { role: "user", content: question },

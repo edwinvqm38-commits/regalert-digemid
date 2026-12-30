@@ -2,10 +2,38 @@ import { frasePorRuta, routeConsultaConIA } from "./consulta_router_ia.ts";
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
 import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
-import { textoConfianza } from "../_shared/confianza.ts";
+import { MODELO_DEEPSEEK } from "../_shared/deepseek.ts";
+import { escapeHtml, formatConsultaAnswer } from "./negrita_html.ts";
+import { formatearFecha, nombreNorma, nombrarNormas } from "./nombre_norma.ts";
+import {
+  avisosParaPersona,
+  lineasRelaciones,
+  mensajeConsulta,
+  relacionesParaMensaje,
+  separarCuerpo,
+  textoParaAudio,
+} from "./respuesta_formato.ts";
+import { esOcrSinRevisar, parrafosLegibles, textoDePagina } from "./texto_legible.ts";
+import { evaluarConfianza } from "../_shared/confianza.ts";
 import { advertenciaVigencia, debeCambiarEstado, etiquetaVigencia } from "../_shared/vigencia.ts";
+import {
+  generarCodigoWeb,
+  huellaCodigoWeb,
+  MINUTOS_CODIGO_WEB,
+  mostrarCodigoWeb,
+} from "../_shared/codigo_web.ts";
+import { EN_PRUEBA as WEB_EN_PRUEBA, ORIGENES as ORIGENES_WEB } from "../web-api/ajustes.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
+import {
+  COLUMNAS_REPETIDO,
+  dispararWorkflowPoes,
+  elegirRepetido,
+  huellaArchivo,
+  POES_MAX_BYTES,
+  POES_MAX_POR_DIA,
+} from "../_shared/poes_entrada.ts";
+import { resumenAvance } from "../web-api/vistas.ts";
 import {
   construirArchivoUnico,
   construirPromptNorma,
@@ -53,10 +81,18 @@ import { createTelegramWebhookHandler } from "./webhook_handler.ts";
 import {
   calcularFechaFinPago,
   conceptoPoes,
+  conceptoRecarga,
+  consultasDeRecarga,
+  describirCupo,
+  estadoVentana,
   normalizarCodigoOperacion,
   poesIdDeConcepto,
   limiteDiarioPlan,
   NIVEL_LIMITES_DIARIOS,
+  RECARGA_CONSULTAS,
+  RECARGA_PRECIO,
+  saldoRecarga,
+  SEMANA_MS,
   suscripcionVigente,
 } from "./suscripcion.ts";
 
@@ -85,7 +121,9 @@ const SOPORTE_CONTACTO = Deno.env.get("SOPORTE_CONTACTO") ?? "";
 const PRUEBA_IA_DIAS = 5;
 const PRUEBA_IA_CONSULTAS_DIA = 2;
 
-const LIMITE_DIARIO_GLOBAL = 300;
+// Tope diario que comparten la prueba y el plan gratis. Los planes pagados no
+// lo gastan ni dependen de el: solo rige el cupo de cada plan.
+const LIMITE_DIARIO_COMPARTIDO = 300;
 
 // Dias que da cada pago mensual.
 const DIAS_PLAN = 30;
@@ -134,12 +172,14 @@ PAGINA donde esta el sustento. Cada bloque del contexto indica su document_key y
 su numero de pagina.
 - No reemplazas al Director Tecnico ni a la autoridad sanitaria; tu respuesta \
 es informativa, no una decision regulatoria.
-- Si el bloque que usaste para responder trae una linea "ADVERTENCIA DE \
-CONFIABILIDAD", tu respuesta se apoya en una transcripcion no verificada por \
-un humano (posible error de OCR, tabla aplanada a texto, o formula/notacion \
-tecnica). En ese caso agrega una linea final: "⚠️ Verificar con el PDF \
-original: [motivo breve]". No uses ese aviso si el bloque no trae la \
-advertencia — no le bajes confianza a contenido ya verificado.
+- La vigencia de la norma y la lectura por OCR se avisan aparte, de forma \
+automatica: no agregues avisos generales sobre OCR, encabezados deformados o \
+que la norma fue modificada. Si la pregunta trata de eso, o si el contexto dice \
+que otra norma cambio o derogo justo el articulo consultado, explicalo en la \
+respuesta. Nunca afirmes que una norma sigue vigente si el contexto no lo dice.
+- Solo si el bloque usado advierte de una TABLA o FORMULA y tu respuesta se \
+apoya en ella, agrega una linea final: "⚠️ Verificar con el PDF original: \
+[motivo breve]".
 - Para resaltar nombres de productos, numeros de alerta/norma y terminos clave, \
 usa negrita en formato HTML de Telegram: <b>texto</b>. No uses markdown (**texto**).
 
@@ -148,13 +188,14 @@ rapido en un celular:
 
 <b>[resumen de la respuesta en una sola linea, en negrita]</b>
 
-[2 a 4 lineas de detalle de apoyo, con terminos clave en <b>negrita</b>]
+[2 a 4 puntos de apoyo, uno por linea, cada uno empieza con "• " y tiene como \
+maximo 30 palabras; en cada punto pon en <b>negrita</b> solo lo mas importante: \
+quien debe cumplir, que debe hacer, plazos, montos o productos]
 
-📌 Fuente: <b>[numero de alerta o codigo de norma]</b> — [fecha], pag. [numero de pagina]
+📌 Fuente: <b>[numero de alerta o codigo de norma]</b>, art. [numero, si aplica], \
+pag. [numero de pagina] ([fecha])
 
-[SOLO si el bloque usado trae "ADVERTENCIA DE CONFIABILIDAD": una linea final \
-"⚠️ Verificar con el PDF original: [motivo breve]". Omite esta linea por completo \
-si no aplica.]
+[Una linea "📌 Fuente:" por cada documento usado.]
 
 No agregues secciones adicionales ni encabezados fuera de esta estructura. El link \
 oficial del documento se muestra aparte en un boton, no lo incluyas en el texto.`;
@@ -206,62 +247,6 @@ type TelegramUpdate = {
   };
 };
 
-function escapeHtml(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
-
-/** Formatea la negrita que el modelo puede haber usado, en cualquiera de
- * los dos formatos (HTML real <b>texto</b> o markdown **texto**), y escapa
- * todo lo demas por seguridad.
- *
- * El modelo a veces envuelve TODO el resumen en <b> y ADEMAS envuelve un
- * termino clave adentro en su propio <b> anidado (HTML invalido: un <b>
- * dentro de otro <b> no tiene sentido, pero el modelo lo escribe igual
- * porque el prompt solo pide "usa <b> para el resumen" Y "usa <b> para
- * terminos clave" sin aclarar que no se combinen). Confirmado en produccion
- * con "<b>La <b>RM-727-2025/MINSA</b> no contiene ninguna tabla...</b>":
- * un simple regex de a-o-b <b>...<\/b> empareja el <b> exterior con el
- * primer <\/b> que encuentra (el del <b> interior), dejando el <\/b>
- * exterior suelto como texto literal. Por eso esto colapsa cualquier nivel
- * de anidamiento a un solo par <b>...</b> en vez de emparejar por regex. */
-function formatConsultaAnswer(rawAnswer: string): string {
-  // Fase 1: markdown **texto** -> <b>texto</b> reales (sin escapar todavia;
-  // puede introducir mas anidamiento, la fase 2 lo colapsa igual).
-  const conNegritaHtml = rawAnswer.replace(/\*\*([\s\S]+?)\*\*/g, "<b>$1</b>");
-
-  // Fase 2: recorre el texto token por token (<b>, </b>, o cualquier otra
-  // cosa) llevando la profundidad de anidamiento; solo emite el PRIMER <b>
-  // que abre y el <\/b> que lo cierra a profundidad 0, todo lo demas
-  // (aperturas/cierres anidados) se descarta sin emitir nada.
-  const tokens = conNegritaHtml.split(/(<b>|<\/b>)/);
-  let profundidad = 0;
-  let resultado = "";
-
-  for (const token of tokens) {
-    if (token === "<b>") {
-      if (profundidad === 0) resultado += "<b>";
-      profundidad++;
-      continue;
-    }
-    if (token === "</b>") {
-      if (profundidad > 0) {
-        profundidad--;
-        if (profundidad === 0) resultado += "</b>";
-      }
-      continue;
-    }
-    resultado += escapeHtml(token);
-  }
-
-  // Si el modelo se olvido de cerrar la negrita, se cierra aqui en vez de
-  // dejar el tag abierto y romper el resto del mensaje.
-  if (profundidad > 0) resultado += "</b>";
-  return resultado;
-}
-
 function isAllowed(chatId: string): boolean {
   if (!BOT_ALLOWED_CHAT_IDS.trim()) {
     return true;
@@ -312,6 +297,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
   ] },
   { titulo: "Cuenta", admin: false, items: [
     ["/suscribirme", "Solicita activar un plan pagado.", "Para contratar."],
+    ["/recargar", "Compra consultas extra para tu plan.", "Cuando se te acaba el cupo."],
     ["/pague", "Reporta tu código de operación Yape.", "Después de pagar."],
     ["/registrarme", "Registra el nombre de tu cuenta.", "Primera vez."],
     ["/miperfil", "Tu nombre y estado de plan.", "Para ver si tu plan sigue activo."],
@@ -323,6 +309,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
     ["/comandos [grupo]", "Esta wiki: para qué sirve cada comando.", "Cuando no recuerdas un comando."],
   ] },
   { titulo: "Admin · usuarios y cobros", admin: true, items: [
+    ["/web", "Código para entrar a la página web (en prueba, solo administradores).", "Para ver tus documentos desde la computadora."],
     ["/activar chat_id [nivel dias pago]", "Activa un plan pagado (sin datos, muestra botones).", "Tras confirmar un pago."],
     ["/desactivar chat_id", "Cancela la suscripción.", ""],
     ["/usuarios", "Resumen de usuarios por estado y nivel.", ""],
@@ -408,6 +395,7 @@ const COMANDOS_USUARIO: { command: string; description: string }[] = [
 
 const COMANDOS_ADMIN: { command: string; description: string }[] = [
   ...COMANDOS_USUARIO,
+  { command: "web", description: "Código para entrar a la página web" },
   { command: "activar", description: "Activar un plan pagado a un usuario" },
   { command: "desactivar", description: "Cancelar la suscripción de un usuario" },
   { command: "usuarios", description: "Resumen de usuarios por estado/nivel" },
@@ -576,7 +564,19 @@ const ACCESO_REQUERIDO_TEXTO =
   "Tus alertas de DIGEMID siguen llegando gratis. Elige una opción:";
 
 const PLANES_TEXTO_CORTO =
-  "• <b>Básico</b> S/29 — 30 consultas/día\n• <b>Consultoría</b> S/79 — 100/día\n• <b>Empresarial</b> S/199 — sin límite";
+  ["basico", "consultoria", "empresarial"]
+    .map((nivel) => `• <b>${NOMBRES_PLAN[nivel]}</b> S/${NIVEL_PRECIOS[nivel]} — ${describirCupo(nivel)}`)
+    .join("\n") +
+  `\n\n➕ Con un plan activo puedes recargar ${RECARGA_CONSULTAS} consultas por S/${RECARGA_PRECIO}.`;
+
+function recargaKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: `➕ Recargar ${RECARGA_CONSULTAS} consultas — S/${RECARGA_PRECIO}`, callback_data: "recarga:comprar" }],
+      [{ text: "💳 Ver planes", callback_data: "menu:planes" }],
+    ],
+  };
+}
 
 async function telegram(method: string, payload: Record<string, unknown>) {
   const response = await fetch(`${TELEGRAM_API}/${method}`, {
@@ -1567,7 +1567,10 @@ function bloqueTablaAHtml(filas: string[][], indiceSeparador: number): string {
 /** Recorre el texto de una pagina y, cada vez que encuentra un bloque
  * Markdown "| ... |" que parece tabla real, lo reemplaza por un <table>
  * HTML; el resto del texto queda como <pre> normal. */
-function renderTextoConTablasHtml(texto: string): string {
+function renderTextoConTablasHtml(
+  texto: string,
+  renderTexto: (t: string) => string = (t) => `<pre>${escapeHtml(t)}</pre>`,
+): string {
   const lineas = texto.split("\n");
   const partes: string[] = [];
   let bufferTexto: string[] = [];
@@ -1575,7 +1578,7 @@ function renderTextoConTablasHtml(texto: string): string {
 
   const flushTexto = () => {
     if (bufferTexto.length) {
-      partes.push(`<pre>${escapeHtml(bufferTexto.join("\n"))}</pre>`);
+      partes.push(renderTexto(bufferTexto.join("\n")));
       bufferTexto = [];
     }
   };
@@ -2092,48 +2095,6 @@ async function enviarInstruccionNormaPdf(chatId: string, documentKey: string): P
 
 const POES_STORAGE_BUCKET = "poes-usuarios";
 const POES_PENDIENTE_MINUTOS = 30;
-// Limites de uso: cada revision con IA la paga el dueno del bot, asi que se
-// acota cuantos POES puede subir un mismo chat por dia y el tamano del PDF.
-// Los administradores no tienen tope.
-const POES_MAX_POR_DIA = 3;
-const POES_MAX_BYTES = 15 * 1024 * 1024;
-
-/** Dispara un workflow de GitHub Actions de POES sin esperar al cron (que en
- * GitHub corre con horas de retraso). Necesita el secreto GH_DISPATCH_TOKEN
- * (token fine-grained con permiso Actions: write sobre este repo). Si falta o
- * falla, no pasa nada: el cron lo procesa igual mas tarde. */
-async function dispararWorkflowPoes(archivo: string, inputs?: Record<string, string>): Promise<boolean> {
-  const token = Deno.env.get("GH_DISPATCH_TOKEN");
-  if (!token) {
-    console.error("POES_DISPATCH_SIN_TOKEN: falta el secreto GH_DISPATCH_TOKEN; el workflow esperara al cron");
-    return false;
-  }
-  const repo = Deno.env.get("GH_DISPATCH_REPO") ?? "edwinvqm38-commits/regalert-digemid";
-  try {
-    const respuesta = await fetch(
-      `https://api.github.com/repos/${repo}/actions/workflows/${archivo}/dispatches`,
-      {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${token}`,
-          "Accept": "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-        body: JSON.stringify(inputs ? { ref: "main", inputs } : { ref: "main" }),
-        signal: AbortSignal.timeout(5000),
-      },
-    );
-    if (!respuesta.ok) {
-      console.error("POES_DISPATCH_ERROR:", respuesta.status);
-      return false;
-    }
-    return true;
-  } catch (error) {
-    console.error("POES_DISPATCH_ERROR:", error);
-    return false;
-  }
-}
-
 /**
  * Diagnostico del disparo inmediato, sin efectos: comprueba que el secreto exista
  * y que GitHub lo acepte leyendo el workflow (GET), sin lanzar ninguna corrida.
@@ -2216,6 +2177,65 @@ async function enviarInstruccionPoes(chatId: string): Promise<Response> {
   );
 }
 
+/** Si este chat ya subio ese mismo PDF, le muestra en que quedo en vez de analizarlo
+ * y cobrarlo de nuevo. null: no es repetido y sigue el camino normal. */
+async function avisarPoesRepetido(chatId: string, huella: string): Promise<Response | null> {
+  const { data, error } = await supabase
+    .from("digemid_poes")
+    .select(COLUMNAS_REPETIDO)
+    .eq("chat_id", chatId)
+    .eq("huella_archivo", huella);
+  if (error) {
+    // Sin poder comprobarlo se analiza igual: el analisis inicial es gratis.
+    console.error("POES_REPETIDO_ERROR:", error.message);
+    return null;
+  }
+  const previo = elegirRepetido(data ?? []);
+  if (!previo) return null;
+
+  const nombre = escapeHtml(previo.file_name);
+  const verEnWeb = webDisponible(chatId) ? [[{ text: "🌐 Ver en la web", callback_data: `web:${previo.id}` }]] : [];
+  if (previo.estado === "pendiente_analisis") {
+    return await sendMessage(chatId, `⏳ Ya recibí este mismo PDF (<b>${nombre}</b>) y lo estoy analizando. Te aviso apenas termine.`);
+  }
+  if (previo.estado === "confirmado_ia") {
+    return await sendMessage(
+      chatId,
+      `⏳ Este mismo PDF (<b>${nombre}</b>) ya está en revisión con IA. No tienes que pagar otra vez.`,
+      { inline_keyboard: verEnWeb },
+    );
+  }
+  if (previo.estado === "cotizado") {
+    return await sendMessage(
+      chatId,
+      `📄 Este mismo PDF (<b>${nombre}</b>) ya está analizado, así que no lo repetí. Falta decidir la revisión con IA.`,
+      {
+        inline_keyboard: [
+          [
+            { text: "✅ Pagar y revisar con IA", callback_data: `poes:confirmar:${previo.id}` },
+            { text: "❌ Cancelar", callback_data: `poes:cancelar:${previo.id}` },
+          ],
+          ...verEnWeb,
+        ],
+      },
+    );
+  }
+
+  const { data: revision } = await supabase.from("digemid_poes").select("reporte_ia, avance").eq("id", previo.id).maybeSingle();
+  const { total, levantadas, pendientes } = resumenAvance(revision?.reporte_ia, revision?.avance);
+  return await sendMessage(
+    chatId,
+    `📄 Es el mismo PDF que ya revisé (<b>${nombre}</b>). No lo analicé ni te cobré otra vez.\n\n` +
+      (pendientes
+        ? `Llevas <b>${levantadas} de ${total}</b> observaciones levantadas; faltan <b>${pendientes}</b>.\n\n` +
+          "Cuando corrijas el manual, sube el PDF corregido y te muestro qué se resolvió."
+        : total
+        ? "Ya levantaste todas sus observaciones. Cuando tengas el PDF corregido, súbelo para comprobarlo."
+        : "Esa revisión no dejó observaciones."),
+    { inline_keyboard: verEnWeb },
+  );
+}
+
 /** Sube el PDF de un POES de usuario a Storage y deja la fila en digemid_poes
  * en estado 'pendiente_analisis', lista para que scripts/poes_analizar_pendientes.py
  * (corre cada 15 min) la analice. No se analiza aqui mismo: evita que el
@@ -2225,10 +2245,6 @@ async function registrarPoesSubido(
   fileId: string,
   fileName: string,
 ): Promise<Response> {
-  if (!(await poesCupoDisponible(chatId))) {
-    return await sendMessage(chatId, POES_MENSAJE_SIN_CUPO);
-  }
-
   let bytes: Uint8Array;
   try {
     bytes = await descargarArchivoTelegram(fileId);
@@ -2244,6 +2260,13 @@ async function registrarPoesSubido(
       chatId,
       `⚠️ Ese PDF pesa más de ${POES_MAX_BYTES / (1024 * 1024)} MB. Mándame uno más liviano.`,
     );
+  }
+  // Antes que el tope diario: mostrar lo que ya existe no gasta nada.
+  const huella = await huellaArchivo(bytes);
+  const repetido = await avisarPoesRepetido(chatId, huella);
+  if (repetido) return repetido;
+  if (!(await poesCupoDisponible(chatId))) {
+    return await sendMessage(chatId, POES_MENSAJE_SIN_CUPO);
   }
   // La clave de Storage NO usa el nombre que manda el usuario (tildes, espacios
   // o "/" la harian invalida); el nombre original queda solo en file_name.
@@ -2265,6 +2288,7 @@ async function registrarPoesSubido(
     chat_id: chatId,
     file_name: fileName || "poes.pdf",
     storage_path: storagePath,
+    huella_archivo: huella,
     estado: "pendiente_analisis",
   });
 
@@ -2710,7 +2734,7 @@ async function guardarAvancePoes(chatId: string, texto: string): Promise<Respons
 
   const { data: poes } = await supabase
     .from("digemid_poes")
-    .select("id")
+    .select("id, avance")
     .eq("chat_id", chatId)
     .eq("estado", "revisado")
     .order("ultima_revision_ia_en", { ascending: false })
@@ -2723,7 +2747,8 @@ async function guardarAvancePoes(chatId: string, texto: string): Promise<Respons
 
   const { error } = await supabase
     .from("digemid_poes")
-    .update({ avance, avance_en: new Date().toISOString() })
+    // Lo marcado en la web se guarda aparte y no se pierde.
+    .update({ avance: { ...poes.avance, ...avance }, avance_en: new Date().toISOString() })
     .eq("id", poes.id)
     .eq("chat_id", chatId);
 
@@ -4164,6 +4189,9 @@ function helpText(esAdmin = false) {
     "<b>/suscribirme nivel</b>",
     "Pide activar un plan pagado (basico, consultoria o empresarial). Ejemplo: /suscribirme basico",
     "",
+    "<b>/recargar</b>",
+    `Compra ${RECARGA_CONSULTAS} consultas extra por S/${RECARGA_PRECIO}. Se usan solo cuando se te acaba el cupo de tu plan.`,
+    "",
     "<b>/pague codigo_de_operacion</b>",
     "Reporta el código de operación de tu Yape luego de pagar un plan. Ejemplo: /pague 000123456",
     "",
@@ -4907,6 +4935,7 @@ function buildConsultaContext(chunks: any[]) {
         headerParts.push(chunk.published_date ?? "sin fecha");
       }
       headerParts.push(`pagina ${chunk.page_number}`);
+      if (chunk.articulo_solicitado) headerParts.push(`texto del articulo ${chunk.articulo_solicitado}`);
       const bloque = [`[${headerParts.join(" - ")}]`];
       if (thematicMetadata) bloque.push(thematicMetadata);
 
@@ -4930,7 +4959,7 @@ async function callDeepseek(userContent: string): Promise<string> {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: "deepseek-chat",
+      ...MODELO_DEEPSEEK,
       messages: [
         { role: "system", content: CONSULTA_SYSTEM_PROMPT },
         { role: "user", content: userContent },
@@ -5095,16 +5124,23 @@ function getLimaStartOfDayIso(): string {
   return `${isoDate}T05:00:00.000Z`;
 }
 
+// Las consultas pagadas con recarga no gastan el cupo del plan.
+const SIN_RECARGA = "raw->>recarga.is.null,raw->>recarga.neq.true";
+
+/** Consultas respondidas con IA hoy. Con chatId, las de esa persona; sin el,
+ * las de todos los que no pagan. No cuentan los rechazos por limite, los
+ * errores ni las preguntas resueltas sin IA. */
 async function contarConsultasHoy(chatId?: string): Promise<number> {
   let query = supabase
     .from("digemid_bot_consultas")
     .select("id", { count: "exact", head: true })
     .eq("command", "/consulta")
+    .eq("status", "ok")
     .gte("created_at", getLimaStartOfDayIso());
 
-  if (chatId) {
-    query = query.eq("telegram_chat_id", chatId);
-  }
+  query = chatId
+    ? query.eq("telegram_chat_id", chatId).or(SIN_RECARGA)
+    : query.or("raw->>nivel.is.null,raw->>nivel.in.(gratis,prueba)");
 
   const { count, error } = await query;
 
@@ -5176,6 +5212,99 @@ function limiteDiarioUsuario(chatId: string, estado: EstadoAcceso): number | nul
   return PRUEBA_IA_CONSULTAS_DIA;
 }
 
+type Cupo = {
+  restantes: number; // del plan o la prueba, sin contar la recarga
+  tope: number;
+  motivo: "dia" | "ventana" | "semana";
+  liberaEn: Date | null;
+  recarga: number; // consultas extra; solo se consulta con el cupo agotado
+};
+
+async function getCupo(chatId: string, estado: EstadoAcceso): Promise<Cupo> {
+  const limite = limiteDiarioUsuario(chatId, estado);
+  let cupo: Omit<Cupo, "recarga">;
+
+  if (limite === null) {
+    const { data, error } = await supabase
+      .from("digemid_bot_consultas")
+      .select("created_at")
+      .eq("telegram_chat_id", chatId)
+      .eq("command", "/consulta")
+      .eq("status", "ok")
+      .or(SIN_RECARGA)
+      .gte("created_at", new Date(Date.now() - SEMANA_MS).toISOString())
+      .order("created_at", { ascending: false })
+      .limit(1000);
+
+    if (error) throw error;
+    cupo = estadoVentana((data ?? []).map((fila) => new Date(fila.created_at)), new Date());
+  } else {
+    const usadas = await contarConsultasHoy(chatId);
+    cupo = { restantes: Math.max(0, limite - usadas), tope: limite, motivo: "dia", liberaEn: null };
+  }
+
+  const recarga = cupo.restantes === 0 && estado.nivelPagado ? await getSaldoRecarga(chatId) : 0;
+  return { ...cupo, recarga };
+}
+
+async function getSaldoRecarga(chatId: string): Promise<number> {
+  const [pagos, gastadas] = await Promise.all([
+    supabase
+      .from("digemid_pagos_yape")
+      .select("nivel")
+      .eq("chat_id", chatId)
+      .eq("estado", "confirmado")
+      .like("nivel", "recarga:%"),
+    supabase
+      .from("digemid_bot_consultas")
+      .select("id", { count: "exact", head: true })
+      .eq("telegram_chat_id", chatId)
+      .eq("command", "/consulta")
+      .eq("status", "ok")
+      .eq("raw->>recarga", "true"),
+  ]);
+
+  if (pagos.error) throw pagos.error;
+  if (gastadas.error) throw gastadas.error;
+
+  return saldoRecarga((pagos.data ?? []).map((pago) => pago.nivel), gastadas.count ?? 0);
+}
+
+function formatMomentoLima(fecha: Date): string {
+  return fecha.toLocaleString("es-PE", {
+    timeZone: "America/Lima",
+    weekday: "long",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+}
+
+function textoCupoAgotado(cupo: Cupo): string {
+  if (cupo.motivo === "dia") {
+    return `⚠️ Usaste tus <b>${cupo.tope}</b> consultas de hoy. Vuelven mañana.`;
+  }
+  const periodo = cupo.motivo === "semana" ? "de los últimos 7 días" : "de este bloque de 5 horas";
+  const cuando = cupo.liberaEn ? ` Puedes volver a consultar el <b>${formatMomentoLima(cupo.liberaEn)}</b>.` : "";
+  return `⚠️ Usaste tus <b>${cupo.tope}</b> consultas ${periodo}.${cuando}`;
+}
+
+function pieCupo(cupo: Cupo, nivelPagado: string | null): string {
+  if (cupo.restantes === 0) {
+    return `\n\n<i>Usaste una consulta de tu recarga. Te quedan ${Math.max(0, cupo.recarga - 1)}.</i>`;
+  }
+
+  const restantes = cupo.restantes - 1;
+  const periodo = cupo.motivo === "dia" ? "hoy" : cupo.motivo === "semana" ? "esta semana" : "en este bloque de 5 horas";
+  let pie = `\n\n<i>Te quedan ${restantes} de ${cupo.tope} consultas ${periodo}.</i>`;
+  if (restantes === 0) {
+    pie += nivelPagado
+      ? `\n💡 ¿Necesitas más? Escribe /recargar para sumar ${RECARGA_CONSULTAS} consultas por S/${RECARGA_PRECIO}.`
+      : "\n💡 ¿Necesitas más? Escribe <code>/suscribirme basico</code>";
+  }
+  return pie;
+}
+
 async function consultaIaLabel(chatId: string): Promise<string> {
   const estado = await getEstadoAcceso(chatId);
 
@@ -5183,16 +5312,9 @@ async function consultaIaLabel(chatId: string): Promise<string> {
     return "🤖 Consulta IA (activar prueba)";
   }
 
-  const limite = limiteDiarioUsuario(chatId, estado);
+  const cupo = await getCupo(chatId, estado);
 
-  if (limite === null) {
-    return "🤖 Consulta IA (sin límite)";
-  }
-
-  const usadas = await contarConsultasHoy(chatId);
-  const restantes = Math.max(0, limite - usadas);
-
-  return `🤖 Consulta IA (quedan ${restantes})`;
+  return `🤖 Consulta IA (quedan ${cupo.restantes || cupo.recarga})`;
 }
 
 function formatResumenUsuarios(totalUsuarios: number, suscripciones: any[]): string {
@@ -5680,7 +5802,7 @@ async function reformularConsultaParaBusqueda(question: string): Promise<string>
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: "deepseek-chat",
+          ...MODELO_DEEPSEEK,
           messages: [
             { role: "system", content: PROMPT_REFORMULACION_CONSULTA },
             { role: "user", content: question },
@@ -5794,7 +5916,7 @@ async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent
           (data?.length ?? 0) === windowLimit,
         );
         if (selection.status === "found") {
-          paginas = selection.pages;
+          paginas = selection.pages.map((p) => ({ ...p, articulo_solicitado: article }));
           break;
         }
         // Si una coincidencia estructural válida supera el máximo, no probar
@@ -5819,7 +5941,7 @@ async function getNormaConContenido(documentKey: string, intent?: ConsultaIntent
     const { data, error } = await supabase
       .from("digemid_norma_relaciones")
       .select(
-        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
+        "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, articulos_afectados, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
       )
       .or(`norma_origen_id.eq.${norma.id},norma_afectada_id.eq.${norma.id}`);
 
@@ -5836,7 +5958,7 @@ function paginaComoChunk(pagina: any, norma: any) {
     title: norma.titulo,
     published_date: norma.fecha_publicacion,
     page_number: pagina.page_number,
-    text_content: pagina.text_normalized ?? pagina.text_raw ?? "",
+    text_content: textoDePagina(pagina),
     detail_url: norma.pdf_url ?? norma.source_url ?? "",
     quality_score: pagina.quality_score,
     revisado_manual: pagina.revisado_manual,
@@ -5844,6 +5966,7 @@ function paginaComoChunk(pagina: any, norma: any) {
     ocr_used: pagina.ocr_used,
     source_asset_id: pagina.source_asset_id,
     article_match_method: pagina.article_match_method,
+    articulo_solicitado: pagina.articulo_solicitado,
     has_tables: pagina.has_tables,
     tabla_verificada: pagina.tabla_verificada,
     metadata: pagina.metadata,
@@ -5874,7 +5997,9 @@ function sufijoConfianzaRelacion(r: any): string {
  * `estado`. Incluye confidence_score/ai_reasoning (FASE 1) para que el
  * modelo pueda ponderar una relacion pendiente en vez de tratarla igual que
  * una ya confirmada por un humano. */
-function formatRelacionesComoContexto(relaciones: any[], norma: any): string {
+function formatRelacionesComoContexto(todas: any[], norma: any): string {
+  // Una relacion rechazada por una persona es un dato falso: no va al modelo.
+  const relaciones = todas.filter((r) => r.estado !== "rechazada");
   if (!relaciones.length) return "";
 
   const lineas = [
@@ -5893,39 +6018,6 @@ function formatRelacionesComoContexto(relaciones: any[], norma: any): string {
       lineas.push(
         `- ${norma.document_key} fue afectada (${r.tipo_relacion}) por ${r.norma_origen_document_key ?? "otra norma"}. ` +
           `Estado: ${r.estado}.` + sufijoConfianzaRelacion(r),
-      );
-    }
-  }
-
-  return lineas.join("\n");
-}
-
-/** Version legible para el USUARIO (no para el modelo) de las relaciones
- * normativas de una norma: mismo contenido que formatRelacionesComoContexto,
- * pero en <b> reales (sin escapar aqui — formatConsultaAnswer se encarga de
- * escapar y convertir negrita en una sola pasada al armar el mensaje final,
- * asi que escapar aqui tambien dejaria el texto escapado dos veces). */
-function formatRelacionesParaUsuario(relaciones: any[], norma: any): string {
-  if (!relaciones.length) return "";
-
-  const lineas = [
-    "",
-    "📚 <b>Otras normas a tener en cuenta</b> (relación detectada automáticamente, verifica antes de asumirla como definitiva):",
-  ];
-
-  for (const r of relaciones) {
-    const etiquetaEstado = r.estado === "verificada" ? "verificada" : "sin verificar por un humano";
-    if (r.norma_origen_id === norma.id) {
-      lineas.push(
-        `• <b>${norma.document_key}</b> ${r.tipo_relacion} a ${r.tipo_norma_afectada ?? "norma"} ` +
-          `${r.numero_afectada ?? "?"}-${r.anio_afectada ?? "?"}` +
-          (r.descripcion_afectada ? ` (${r.descripcion_afectada})` : "") +
-          ` — ${etiquetaEstado}.`,
-      );
-    } else {
-      lineas.push(
-        `• <b>${norma.document_key}</b> fue afectada (${r.tipo_relacion}) por ` +
-          `<b>${r.norma_origen_document_key ?? "otra norma"}</b> — ${etiquetaEstado}.`,
       );
     }
   }
@@ -5958,43 +6050,76 @@ function construirReporteEspecialNorma(
   relaciones: any[],
   interpretacion: string,
 ): string {
+  const articulo: string | null = paginas[0]?.articulo_solicitado ?? null;
+  const nombre = nombreNorma(norma.document_key);
+  const titulo = articulo ? `${nombre} · Artículo ${articulo}` : nombre;
+  const { texto: respuesta, avisos: avisosModelo } = separarCuerpo(interpretacion);
+  const avisos = avisosParaPersona(
+    evaluarConfianza(paginas.map((p: any) => paginaComoChunk(p, norma))),
+    avisosModelo,
+    respuesta.startsWith("⛔"),
+  );
+
   const filasPaginas = paginas
     .map((p: any) => {
-      const advertencias = advertenciasDelBloque(paginaComoChunk(p, norma));
-      const aviso = advertencias.length
-        ? `<div class="aviso">⚠️ ${escapeHtml(advertencias.join("; "))}.</div>`
-        : "";
-      const texto = renderTextoConTablasHtml(p.text_normalized ?? p.text_raw ?? "");
+      const original = textoDePagina(p);
+      const ocr = esOcrSinRevisar(p);
+      // Unir lineas arruinaria una tabla aplanada o una formula: ahi se deja
+      // la transcripcion tal como esta.
+      const sinTocar = p.has_tables === true || p.posible_formula === true;
+      const texto = renderTextoConTablasHtml(
+        original,
+        sinTocar ? undefined : (t) =>
+          parrafosLegibles(t, {
+            ocr,
+            articulo,
+            numeroRecuperado: p.article_match_method === "ocr_contextual_recovery",
+          }).map((parrafo) => {
+            if (parrafo.tipo === "titulo") return `<h4>${escapeHtml(parrafo.texto)}</h4>`;
+            const html = escapeHtml(parrafo.texto)
+              .replace(/^(Art[íi]culo\s+\d+[°º]?(?:-[A-Z])?\s*\.?\s*-?)/, "<b>$1</b>");
+            return `<p>${html}</p>`;
+          }).join("\n"),
+      );
+      const notas = [
+        p.has_tables === true ? "contiene una tabla y sus columnas pueden verse desordenadas" : "",
+        p.posible_formula === true ? "puede contener una fórmula que no se lee completa" : "",
+      ].filter(Boolean);
       return `
         <section class="pagina">
           <h3>Página ${p.page_number}</h3>
-          ${aviso}
-          ${texto}
+          ${notas.length ? `<div class="aviso">Esta página ${notas.join(" y ")}.</div>` : ""}
+          <div class="norma">${texto}</div>
+          ${ocr && !sinTocar ? `<details><summary>Ver la transcripción original</summary><pre>${escapeHtml(original)}</pre></details>` : ""}
         </section>`;
     })
     .join("\n");
 
-  const filasRelaciones = relaciones.length
-    ? relaciones
-      .map((r: any) => {
-        const propia = r.norma_origen_id === norma.id;
-        const texto = propia
-          ? `${escapeHtml(norma.document_key)} <b>${escapeHtml(r.tipo_relacion)}</b> a ` +
-            `${escapeHtml(r.tipo_norma_afectada ?? "norma")} ${escapeHtml(String(r.numero_afectada ?? "?"))}-` +
-            `${escapeHtml(String(r.anio_afectada ?? "?"))}` +
-            (r.descripcion_afectada ? ` (${escapeHtml(r.descripcion_afectada)})` : "")
-          : `${escapeHtml(norma.document_key)} fue afectada (<b>${escapeHtml(r.tipo_relacion)}</b>) por ` +
-            `${escapeHtml(r.norma_origen_document_key ?? "otra norma")}`;
-        return `<li>${texto} — estado: ${escapeHtml(r.estado ?? "sin verificar")}.</li>`;
-      })
-      .join("\n")
-    : "<li>No se detectaron relaciones automáticas con otras normas.</li>";
+  const itemsRelaciones = lineasRelaciones(relaciones, norma).map((l) =>
+    `<li>${escapeHtml(l).replace(/&lt;(\/?[bi])&gt;/g, "<$1>")}.</li>`
+  );
+  const seccionRelaciones = itemsRelaciones.length
+    ? `
+  <section class="bloque">
+    <h2>📚 Normas relacionadas</h2>
+    <ul class="relaciones">${itemsRelaciones.join("\n")}</ul>
+  </section>`
+    : "";
+  const seccionAvisos = avisos.length
+    ? `
+  <section class="bloque avisos">
+    <h2>⚠️ Ten en cuenta</h2>
+    <ul>${avisos.map((a) => `<li>${formatConsultaAnswer(a)}</li>`).join("\n")}</ul>
+  </section>`
+    : "";
+  const pdf = /^https?:\/\//.test(norma.pdf_url ?? norma.source_url ?? "") ? norma.pdf_url ?? norma.source_url : "";
 
   return `<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<title>Reporte — ${escapeHtml(norma.document_key)}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(titulo)}</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 0; color: #1a1a1a; background: #f7f8fa; }
   .marca { display: flex; align-items: center; gap: 0.6rem; padding: 1rem 2rem; background: #0f172a; color: #fff; font-weight: 600; }
@@ -6018,35 +6143,41 @@ function construirReporteEspecialNorma(
   table.tabla-extraida { border-collapse: collapse; width: auto; margin: 0.5rem 0; }
   table.tabla-extraida th, table.tabla-extraida td { border: 1px solid #999; padding: 0.35rem 0.6rem; font-size: 0.8rem; max-width: 420px; word-break: break-word; }
   table.tabla-extraida th { background: #eef2ff; }
-  footer { text-align: center; color: #888; font-size: 0.8rem; padding: 1rem; }
+  .avisos { border-left: 4px solid #f59e0b; }
+  .avisos ul { margin: 0; padding-left: 1.2rem; line-height: 1.6; font-size: 0.92rem; }
+  .norma p { line-height: 1.65; margin: 0 0 0.8rem; }
+  .norma h4 { font-size: 0.9rem; margin: 1.2rem 0 0.6rem; text-align: center; }
+  details { margin-top: 0.75rem; font-size: 0.85rem; color: #555; }
+  summary { cursor: pointer; }
+  a.pdf { display: inline-block; margin: 0.6rem 0 0 0.6rem; font-size: 0.85rem; color: #1d4ed8; }
+  @media (max-width: 600px) { main { padding: 1rem 0.75rem 2rem; } .marca { padding: 0.8rem 1rem; } .encabezado, section.bloque { padding: 1rem; } }
+  footer { text-align: center; color: #666; font-size: 0.8rem; padding: 1rem; }
 </style>
 </head>
 <body>
 ${BANNER_MARCA_HTML}
 <main>
   <div class="encabezado">
-    <h1>${escapeHtml(norma.document_key)}</h1>
+    <h1>${escapeHtml(titulo)}</h1>
     <div class="meta">${escapeHtml(norma.titulo ?? "")}</div>
-    <div class="meta">Publicada: ${escapeHtml(norma.fecha_publicacion ?? "sin fecha")}</div>
+    <div class="meta">Publicada: ${escapeHtml(norma.fecha_publicacion ? formatearFecha(norma.fecha_publicacion) : "sin fecha")}</div>
     <span class="estado ${norma.estado_vigencia === "vigente" ? "vigente" : "otro"}">
       ${escapeHtml(etiquetaVigencia(norma.estado_vigencia))}
     </span>
+    ${pdf ? `<a class="pdf" href="${escapeHtml(pdf).replaceAll('"', "&quot;")}">Abrir el PDF oficial</a>` : ""}
   </div>
 
   <section class="bloque">
-    <h2>🤖 Interpretación</h2>
-    <div class="interpretacion">${formatConsultaAnswer(interpretacion)}</div>
+    <h2>🤖 Respuesta</h2>
+    <div class="interpretacion">${formatConsultaAnswer(nombrarNormas(respuesta))}</div>
   </section>
+${seccionAvisos}
 
   <section class="bloque">
-    <h2>📚 Normas relacionadas</h2>
-    <ul class="relaciones">${filasRelaciones}</ul>
-  </section>
-
-  <section class="bloque">
-    <h2>📄 Contenido extraído (página por página)</h2>
+    <h2>📄 ${articulo ? `Texto del artículo ${escapeHtml(articulo)}` : "Texto de la norma"}</h2>
     ${filasPaginas}
   </section>
+${seccionRelaciones}
 </main>
 <footer>
   Generado automáticamente por RegAlert a partir de la extracción documental de DIGEMID.
@@ -6084,7 +6215,7 @@ async function getRelacionesTematicas(
   const { data: relaciones, error: errorRelaciones } = await supabase
     .from("digemid_norma_relaciones")
     .select(
-      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
+      "tipo_relacion, tipo_norma_afectada, numero_afectada, anio_afectada, descripcion_afectada, articulos_afectados, estado, norma_origen_id, norma_afectada_id, norma_origen_document_key, confidence_score, ai_reasoning",
     )
     .or(filtros);
 
@@ -6117,7 +6248,7 @@ async function answerConsulta(question: string) {
     buildContext: buildConsultaContext,
     sources: consultaSources,
     formatRelacionesComoContexto,
-    formatRelacionesParaUsuario,
+    formatRelacionesParaUsuario: relacionesParaMensaje,
     getRelacionesTematicas,
     construirReporte: construirReporteEspecialNorma,
     deepseek: DEEPSEEK_API_KEY ? callDeepseek : undefined,
@@ -6211,13 +6342,52 @@ async function solicitarPlan(
   );
 }
 
+/** Consultas extra para quien ya tiene un plan pagado vigente. */
+async function solicitarRecarga(chatId: string, userId: string | undefined): Promise<void> {
+  const { nivelPagado } = await getEstadoAcceso(chatId);
+
+  if (!nivelPagado) {
+    return await sendMessage(
+      chatId,
+      `Las recargas son para quienes tienen un plan activo. Elige el tuyo:\n\n${PLANES_TEXTO_CORTO}`,
+      planesKeyboard(),
+    );
+  }
+
+  await logConsulta({ chatId, userId, command: "/recargar", status: "ok" });
+
+  const { error } = await supabase
+    .from("digemid_bot_usuarios")
+    .update({ pago_pendiente_nivel: conceptoRecarga(RECARGA_CONSULTAS) })
+    .eq("telegram_chat_id", chatId);
+
+  if (error) {
+    return await sendMessage(chatId, "⚠️ No pude preparar el pago. Intenta de nuevo en unos minutos.");
+  }
+
+  if (!YAPE_NUMERO) {
+    await avisarAdmins(
+      `⚠️ Falta configurar YAPE_NUMERO. <code>${escapeHtml(chatId)}</code> quiere una recarga de S/${RECARGA_PRECIO}.`,
+    );
+    return await sendMessage(chatId, "✅ Solicitud registrada. En breve te contactamos para coordinar el pago.");
+  }
+
+  return await sendMessage(
+    chatId,
+    `➕ <b>Recarga de ${RECARGA_CONSULTAS} consultas — S/${RECARGA_PRECIO}</b>\n\n` +
+      `1️⃣ Yapea <b>S/${RECARGA_PRECIO}</b> a este número: <b>${escapeHtml(YAPE_NUMERO)}</b>${YAPE_TITULAR ? ` (${escapeHtml(YAPE_TITULAR)})` : ""}\n` +
+      "2️⃣ Escribe aquí <code>/pague</code> seguido del número de operación. Ejemplo: <code>/pague 000123456</code>\n\n" +
+      "Se usan solo cuando se te acaba el cupo de tu plan, y no vencen mientras tu plan siga activo.",
+  );
+}
+
 /** El cliente acepto el precio de la revision con IA: se le pide el Yape. La
  * revision NO empieza aqui, sino cuando un administrador confirma el pago
  * (ver confirmarPagoPoes). */
 async function solicitarPagoPoes(chatId: string, poesId: string): Promise<Response> {
   const { data: poes, error } = await supabase
     .from("digemid_poes")
-    .select("cotizacion")
+    .select("cotizacion, procedimientos_meta")
     .eq("id", poesId)
     .eq("chat_id", chatId)
     .eq("estado", "cotizado")
@@ -6230,6 +6400,27 @@ async function solicitarPagoPoes(chatId: string, poesId: string): Promise<Respon
       chatId,
       "⚠️ No pude procesar esa acción (puede que ya se haya resuelto antes). Escribe /poes para subir uno nuevo.",
     );
+  }
+
+  // Análisis antiguos sin procedimientos: la revisión no tendría qué leer, así que no se cobra.
+  if (!poes?.procedimientos_meta?.length) {
+    return await sendMessage(
+      chatId,
+      "⚠️ En ese análisis no reconocimos los procedimientos de tu manual, así que no te cobraremos la revisión.\n\n" +
+        "Envía el PDF otra vez con /poes. El análisis inicial es gratis y ahora lee más formatos.",
+    );
+  }
+
+  const { data: reportados } = await supabase
+    .from("digemid_pagos_yape")
+    .select("id")
+    .eq("chat_id", chatId)
+    .eq("nivel", conceptoPoes(poesId))
+    .eq("estado", "pendiente")
+    .limit(1);
+
+  if (reportados?.length) {
+    return await sendMessage(chatId, "⏳ Ya recibimos tu pago de esta revisión. Empieza en cuanto lo verifiquemos; no pagues de nuevo.");
   }
 
   const { error: pendienteError } = await supabase
@@ -6257,13 +6448,18 @@ async function solicitarPagoPoes(chatId: string, poesId: string): Promise<Respon
   );
 }
 
-/** Que se esta pagando y cuanto: un plan mensual o la revision de un POES.
+/** Que se esta pagando y cuanto: un plan mensual, una recarga o la revision de un POES.
  * null si no hay nada pendiente o ese POES ya no se puede pagar. */
 async function detallePagoPendiente(
   chatId: string,
   concepto: string | null | undefined,
 ): Promise<{ monto: number; descripcion: string } | null> {
   if (!concepto) return null;
+
+  const recarga = consultasDeRecarga(concepto);
+  if (recarga) {
+    return { monto: RECARGA_PRECIO, descripcion: `Recarga: <b>${recarga} consultas</b> (S/${RECARGA_PRECIO}, pago único)` };
+  }
 
   const poesId = poesIdDeConcepto(concepto);
   if (!poesId) {
@@ -6375,12 +6571,56 @@ async function reportarPagoYape(
     chatId,
     poesIdDeConcepto(nivel)
       ? "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, empieza la revisión de tu POES."
+      : consultasDeRecarga(nivel)
+      ? "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, sumamos tu recarga (normalmente en minutos)."
       : "✅ Recibimos tu código de operación. En cuanto lo verifiquemos, activamos tu plan (normalmente en minutos).",
   );
 }
 
 function textoSoporte(): string {
   return SOPORTE_CONTACTO ? `escríbenos a ${escapeHtml(SOPORTE_CONTACTO)}` : "contáctanos";
+}
+
+/** Entrega el código de un solo uso para entrar a la web. Pedir otro anula el anterior. */
+/** Durante la prueba, la web solo se ofrece a los administradores. */
+function webDisponible(chatId: string): boolean {
+  return !WEB_EN_PRUEBA || isAdmin(chatId);
+}
+
+/** poesId: documento que se abre al entrar, si el codigo se pidio desde su mensaje. */
+async function enviarCodigoWeb(chatId: string, userId: string | undefined, chatType: string, poesId = "") {
+  if (chatType !== "private") {
+    return await sendMessage(chatId, "🔐 El código para entrar a la web solo se entrega en el chat privado con el bot.");
+  }
+  if (!webDisponible(chatId)) {
+    return await sendMessage(
+      chatId,
+      "🌐 La página web está en prueba y pronto se abrirá para todos. Mientras tanto, aquí tienes todo lo de siempre.",
+      mainMenu(),
+    );
+  }
+
+  const codigo = generarCodigoWeb();
+  const { error } = await supabase.from("digemid_web_codigos").upsert({
+    telegram_chat_id: chatId,
+    codigo_hash: await huellaCodigoWeb(codigo),
+    expira_en: new Date(Date.now() + MINUTOS_CODIGO_WEB * 60_000).toISOString(),
+    creado_en: new Date().toISOString(),
+  });
+  if (error) {
+    console.error("CODIGO_WEB_ERROR:", error.message);
+    return await sendMessage(chatId, "⚠️ No pude crear tu código. Intenta de nuevo en un momento.");
+  }
+
+  await logConsulta({ chatId, userId, command: "/web", status: "ok" });
+  return await sendMessage(
+    chatId,
+    `🔐 <b>Tu código para entrar a la web</b>\n\n<code>${mostrarCodigoWeb(codigo)}</code>\n\n` +
+      `Escríbelo en la página o toca el botón. Vence en ${MINUTOS_CODIGO_WEB} minutos y sirve una sola vez.\n\n` +
+      "⚠️ No lo compartas: quien lo tenga puede ver tus documentos.",
+    // Va después de # para que el código no viaje al servidor de la página.
+    { inline_keyboard: [[{ text: "🌐 Entrar a la web", url: `${ORIGENES_WEB[0]}/#entrar?codigo=${codigo}${poesId && `&poes=${poesId}`}` }]] },
+  );
 }
 
 /** Avisa a los administradores sin interrumpir el flujo del cliente si alguno
@@ -6658,6 +6898,21 @@ async function handleCommand(
     if (!tieneAccesoActivo(estado)) {
       return await sendMessage(chatId, ACCESO_REQUERIDO_TEXTO, trialKeyboard());
     }
+  }
+
+  // "/start web" llega desde el botón de la página.
+  if (trimmed === "/web" || trimmed === "/start web") {
+    return await enviarCodigoWeb(chatId, userId, chatType);
+  }
+
+  // Botones de la página: subir un manual o pagar la revisión de uno ya analizado.
+  // Al administrador también se le pide el pago, para que pruebe lo mismo que un cliente.
+  if (trimmed === "/start poes") {
+    return await handleCommand(chatId, userId, "/poes", chatType, esUsuarioNuevo);
+  }
+  const poesPorPagar = trimmed.match(/^\/start poes_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i)?.[1];
+  if (poesPorPagar) {
+    return await solicitarPagoPoes(chatId, poesPorPagar.toLowerCase());
   }
 
   const esComandoStart = trimmed === "/start" || trimmed.startsWith("/start ");
@@ -7011,11 +7266,15 @@ async function handleCommand(
     if (!nivelSolicitado || !(nivelSolicitado in NIVEL_PRECIOS) || nivelSolicitado === "gratis") {
       return await sendMessage(
         chatId,
-        "Uso:\n<code>/suscribirme basico</code>\n\nPlanes disponibles:\n• <b>basico</b> — S/29/mes (30 consultas/día)\n• <b>consultoria</b> — S/79/mes (100 consultas/día)\n• <b>empresarial</b> — S/199/mes (sin límite)",
+        `Uso:\n<code>/suscribirme basico</code> (o consultoria / empresarial)\n\nPlanes disponibles, por mes:\n${PLANES_TEXTO_CORTO}`,
       );
     }
 
     return await solicitarPlan(chatId, userId, nivelSolicitado);
+  }
+
+  if (trimmed.startsWith("/recargar")) {
+    return await solicitarRecarga(chatId, userId);
   }
 
   if (trimmed.startsWith("/pague")) {
@@ -8056,14 +8315,13 @@ async function handleCommand(
       const estadoAccesoConsulta = await getEstadoAcceso(chatId);
       const nivel = estadoAccesoConsulta.nivelPagado ??
         (estadoAccesoConsulta.legado ? "gratis" : "prueba");
-      const limiteUsuario = limiteDiarioUsuario(chatId, estadoAccesoConsulta);
 
-      const [consultasHoyUsuario, consultasHoyGlobal] = await Promise.all([
-        limiteUsuario === null ? Promise.resolve(0) : contarConsultasHoy(chatId),
-        contarConsultasHoy(),
+      const [cupo, consultasHoyCompartidas] = await Promise.all([
+        getCupo(chatId, estadoAccesoConsulta),
+        estadoAccesoConsulta.nivelPagado ? Promise.resolve(0) : contarConsultasHoy(),
       ]);
 
-      if (consultasHoyGlobal >= LIMITE_DIARIO_GLOBAL) {
+      if (consultasHoyCompartidas >= LIMITE_DIARIO_COMPARTIDO) {
         await logConsulta({
           chatId,
           userId,
@@ -8074,11 +8332,12 @@ async function handleCommand(
 
         return await sendMessage(
           chatId,
-          "⚠️ Se alcanzó el límite diario de consultas del sistema. Intenta de nuevo mañana.",
+          `⚠️ Por hoy se agotaron las consultas gratuitas de RegAlert. Vuelven mañana, y con un plan puedes seguir ahora:\n\n${PLANES_TEXTO_CORTO}`,
+          planesKeyboard(),
         );
       }
 
-      if (limiteUsuario !== null && consultasHoyUsuario >= limiteUsuario) {
+      if (cupo.restantes === 0 && cupo.recarga === 0) {
         await logConsulta({
           chatId,
           userId,
@@ -8089,12 +8348,14 @@ async function handleCommand(
 
         return await sendMessage(
           chatId,
-          `⚠️ Alcanzaste tu límite diario de <b>${limiteUsuario}</b> consultas (${nivel === "prueba" ? "prueba gratuita" : `plan <b>${escapeHtml(nivel)}</b>`}).\n\nTus alertas automáticas siguen llegando igual. Si quieres más consultas con IA:\n\n${PLANES_TEXTO_CORTO}`,
-          planesKeyboard(),
+          estadoAccesoConsulta.nivelPagado
+            ? `${textoCupoAgotado(cupo)}\n\nSi no quieres esperar, recarga ${RECARGA_CONSULTAS} consultas por S/${RECARGA_PRECIO}. Tus alertas siguen llegando igual.`
+            : `${textoCupoAgotado(cupo)}\n\nTus alertas automáticas siguen llegando igual. Si quieres más consultas con IA:\n\n${PLANES_TEXTO_CORTO}`,
+          estadoAccesoConsulta.nivelPagado ? recargaKeyboard() : planesKeyboard(),
         );
       }
 
-      const { answer, sources, reportHtml, reportFileName, confianza } = await answerConsulta(question);
+      const { answer, sources, reportHtml, reportFileName, confianza, partes } = await answerConsulta(question);
 
       const consultaId = await logConsulta({
         chatId,
@@ -8103,13 +8364,18 @@ async function handleCommand(
         queryText: question,
         resultCount: sources.length,
         status: "ok",
-        raw: { answerText: answer },
+        raw: {
+          answerText: answer,
+          audioText: partes && confianza ? textoParaAudio(partes, confianza) : undefined,
+          nivel,
+          recarga: cupo.restantes === 0 ? true : undefined,
+        },
       });
 
       const filasBotones: Array<Array<{ text: string; url?: string; callback_data?: string }>> = sources
         .slice(0, 3)
         .map((source) => [
-          { text: `📄 ${source.documentKey}${source.page ? " (pág. " + source.page + ")" : ""}`, url: source.url },
+          { text: `📄 ${nombreNorma(source.documentKey)}${source.page ? " (pág. " + source.page + ")" : ""}`, url: source.url },
         ]);
 
       const puedeEscucharAudio = isAdmin(chatId) || nivel !== "gratis";
@@ -8124,21 +8390,16 @@ async function handleCommand(
       }
       const sourceButtons = filasBotones.length ? { inline_keyboard: filasBotones } : undefined;
 
-      let pie = "";
-      if (limiteUsuario !== null) {
-        const restantes = Math.max(0, limiteUsuario - (consultasHoyUsuario + 1));
-        pie = `\n\n<i>Te quedan ${restantes} de ${limiteUsuario} consultas hoy (plan ${escapeHtml(nivel)}).</i>`;
-        if (restantes === 0) {
-          pie += `\n💡 ¿Necesitas más? Escribe <code>/suscribirme basico</code>`;
-        }
-      }
+      let pie = pieCupo(cupo, estadoAccesoConsulta.nivelPagado);
 
       if (answer.includes("NO CONFIRMADO AUTOMÁTICAMENTE")) {
         pie += "\n\n💡 Prueba nombrando la norma o el artículo (ej. <code>Resolución Ministerial 123-2026</code>) para una respuesta verificable.";
       }
 
-      const etiquetaConfianza = confianza ? textoConfianza(confianza, "html") : "";
-      await sendMessage(chatId, `🤖 ${encabezadoUltimaNorma}${formatConsultaAnswer(answer)}${etiquetaConfianza}${pie}`, sourceButtons);
+      const mensaje = partes && confianza
+        ? mensajeConsulta(partes, confianza, pie)
+        : `🤖 ${formatConsultaAnswer(answer)}${pie}`;
+      await sendMessage(chatId, `${encabezadoUltimaNorma}${mensaje}`, sourceButtons);
 
       // Cuando la pregunta cito una norma puntual (resolverNormaPuntual
       // dentro de answerConsulta) hay un reporte HTML con el detalle completo
@@ -8151,7 +8412,7 @@ async function handleCommand(
             reportHtml,
             reportFileName,
             "text/html",
-            "📊 Reporte detallado (HTML) — contenido completo, página por página, y normas relacionadas.",
+            "📊 Reporte detallado: respuesta, avisos y texto de la norma. Ábrelo en tu navegador.",
           );
         } catch (error) {
           console.error("CONSULTA_REPORTE_ERROR:", error);
@@ -8307,6 +8568,10 @@ async function handleCallback(update: TelegramUpdate) {
     return;
   }
 
+  if (/^web:[0-9a-f-]{36}$/.test(data)) {
+    return await enviarCodigoWeb(chatId, callbackUserId, callback.message?.chat.type ?? "", data.slice("web:".length));
+  }
+
   if (data.startsWith("poes:confirmar:") || data.startsWith("poes:cancelar:")) {
     const accion = data.startsWith("poes:confirmar:") ? "confirmar" : "cancelar";
     const poesId = data.slice(`poes:${accion}:`.length);
@@ -8323,7 +8588,8 @@ async function handleCallback(update: TelegramUpdate) {
         .eq("id", consultaId)
         .maybeSingle();
 
-      const answerText = (row?.raw as Record<string, unknown> | null)?.answerText;
+      const raw = row?.raw as Record<string, unknown> | null;
+      const answerText = raw?.audioText ?? raw?.answerText;
 
       if (!answerText || typeof answerText !== "string") {
         return await sendMessage(chatId, "⚠️ Ya no tengo guardado el texto de esa respuesta. Vuelve a hacer la consulta.");
@@ -8347,19 +8613,23 @@ async function handleCallback(update: TelegramUpdate) {
     );
 
     try {
-      const { answer, sources } = await answerConsulta(preguntaEjemplo);
+      const { answer, sources, partes, confianza } = await answerConsulta(preguntaEjemplo);
 
       const sourceButtons = sources.length
         ? {
           inline_keyboard: sources
             .slice(0, 3)
             .map((source) => [
-              { text: `📄 ${source.documentKey}${source.page ? " (pág. " + source.page + ")" : ""}`, url: source.url },
+              { text: `📄 ${nombreNorma(source.documentKey)}${source.page ? " (pág. " + source.page + ")" : ""}`, url: source.url },
             ]),
         }
         : undefined;
 
-      await sendMessage(chatId, `🤖 ${formatConsultaAnswer(answer)}`, sourceButtons);
+      await sendMessage(
+        chatId,
+        partes && confianza ? mensajeConsulta(partes, confianza) : `🤖 ${formatConsultaAnswer(answer)}`,
+        sourceButtons,
+      );
       return await sendMessage(
         chatId,
         "✅ Así de fácil. Ahora prueba tú: escribe <code>/consulta</code> seguido de tu pregunta.",
@@ -8414,6 +8684,10 @@ async function handleCallback(update: TelegramUpdate) {
     }
 
     return;
+  }
+
+  if (data === "recarga:comprar") {
+    return await solicitarRecarga(chatId, callbackUserId);
   }
 
   if (data.startsWith("recordatorio:")) {
@@ -8508,7 +8782,11 @@ async function handleCallback(update: TelegramUpdate) {
     }
 
     const poesId = poesIdDeConcepto(pago.nivel);
-    const { fechaFin, error } = poesId
+    // Una recarga no activa nada: su saldo sale de los pagos confirmados.
+    const recarga = consultasDeRecarga(pago.nivel);
+    const { fechaFin, error } = recarga
+      ? { fechaFin: "", error: null }
+      : poesId
       ? { fechaFin: "", error: await confirmarPagoPoes(pago.chat_id, poesId) }
       : await activarPlanPagado(pago.chat_id, pago.nivel);
 
@@ -8535,6 +8813,13 @@ async function handleCallback(update: TelegramUpdate) {
       .update({ pago_pendiente_nivel: null })
       .eq("telegram_chat_id", pago.chat_id)
       .eq("pago_pendiente_nivel", pago.nivel);
+
+    if (recarga) {
+      const nota = await avisarCliente(
+        `✅ Pago verificado. Sumamos <b>${recarga} consultas</b> a tu cuenta; se usan solo cuando se te acaba el cupo de tu plan.`,
+      );
+      return await sendMessage(chatId, `✅ Recarga de ${recarga} consultas confirmada para <code>${escapeHtml(pago.chat_id)}</code>.${nota}`);
+    }
 
     if (poesId) {
       const nota = await avisarCliente("✅ Pago verificado. Estoy preparando la revisión de tu POES; te la mando en cuanto esté lista.");

@@ -71,6 +71,11 @@ def verificar_articulo(articulo: str, extracto: str, cita: str = "") -> bool:
     return all(re.search(rf"(?<!\d){re.escape(n.replace('.', ' '))}(?!\d)", fuente) for n in numeros)
 
 
+class IaSinServicio(Exception):
+    """La cuenta de IA no puede responder (sin saldo o clave invalida): seguir con los
+    demas procedimientos solo produciria un informe vacio."""
+
+
 @dataclass
 class Hallazgo:
     procedimiento: str
@@ -110,6 +115,8 @@ class ReporteIA:
     hallazgos: list[Hallazgo] = field(default_factory=list)
     descartados: int = 0
     errores: list[str] = field(default_factory=list)
+    # Consultas a la IA que fallaron: con alguna, el informe no esta completo.
+    fallos_ia: int = 0
 
 
 NormasFn = Callable[[str], list[dict]]  # texto -> [{"document_key","titulo","extracto","estado_vigencia"}]
@@ -229,6 +236,20 @@ def parsear_hallazgos(
         else:
             descartados += 1
     return ok, descartados
+
+
+def _consultar(llm: LlmFn, system: str, usuario: str, clave: str) -> str:
+    """Respuesta de la IA que si trae la lista `clave`. Una respuesta ilegible se pide otra
+    vez y despues es un error: tratarla como "sin observaciones" ocultaria el fallo."""
+    for _ in range(2):
+        respuesta = llm(system, usuario)
+        try:
+            data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", respuesta.strip()))
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get(clave), list):
+            return respuesta
+    raise ValueError(f"la IA no devolvio la lista {clave}")
 
 
 # --- Cobertura de requisitos VALIDADOS (matriz) -----------------------------
@@ -380,8 +401,11 @@ def revisar_poes(
         marcado = texto_con_paginas(paginas, proc)
         usuario = f"{encabezado_fecha}NORMAS DEL CONTEXTO:\n{_contexto(normas)}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}"
         try:
-            respuesta = llm(SYSTEM, usuario)
+            respuesta = _consultar(llm, SYSTEM, usuario, "hallazgos")
+        except IaSinServicio:
+            raise
         except Exception as exc:  # un procedimiento fallido no tumba la revision
+            rep.fallos_ia += 1
             rep.errores.append(f"{titulo}: falló la IA ({type(exc).__name__})")
             continue
         h, d = parsear_hallazgos(
@@ -405,7 +429,11 @@ def revisar_poes(
         if seleccion:
             lista = "\n".join(f"- id={r['id']} | {r['tema']}: {r['requisito']}" for r in seleccion)
             try:
-                rc = llm(SYSTEM_COBERTURA, f"{encabezado_fecha}REQUISITOS VALIDADOS:\n{lista}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}")
+                rc = _consultar(
+                    llm, SYSTEM_COBERTURA,
+                    f"{encabezado_fecha}REQUISITOS VALIDADOS:\n{lista}\n\nPROCEDIMIENTO ({titulo}):\n{marcado[:12000]}",
+                    "cobertura",
+                )
                 ids_hc: list[str] = []
                 hc, dc = parsear_cobertura(
                     rc, seleccion, titulo,
@@ -419,7 +447,10 @@ def revisar_poes(
                     hallazgo.inferido = getattr(proc, "inferido", False)
                 cobertura_hallazgos += list(zip(ids_hc, hc))
                 rep.descartados += dc
+            except IaSinServicio:
+                raise
             except Exception as exc:
+                rep.fallos_ia += 1
                 rep.errores.append(f"{titulo}: falló la cobertura de requisitos ({type(exc).__name__})")
 
     vistos: set[str] = set()
@@ -440,12 +471,15 @@ def revisar_poes(
             )
             try:
                 h, d = parsear_hallazgos(
-                    llm(SYSTEM, usuario), {n["document_key"] for n in recientes[:12]}, "Manual completo",
+                    _consultar(llm, SYSTEM, usuario, "hallazgos"), {n["document_key"] for n in recientes[:12]}, "Manual completo",
                     {n["document_key"]: n.get("extracto") or "" for n in recientes[:12]},
                 )
                 rep.hallazgos += h
                 rep.descartados += d
+            except IaSinServicio:
+                raise
             except Exception as exc:
+                rep.fallos_ia += 1
                 rep.errores.append(f"Revisión de faltantes: falló la IA ({type(exc).__name__})")
     return rep
 

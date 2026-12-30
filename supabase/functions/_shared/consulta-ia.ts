@@ -514,7 +514,7 @@ async function callDeepseek(
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: "deepseek-chat",
+      ...MODELO_DEEPSEEK,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userContent },

@@ -1,0 +1,512 @@
+import { strict as assert } from "node:assert";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
+import { crearSesion, crearVinculo, derivarSecretoSesion, idDeGoogle, leerSesion } from "./auth.ts";
+import { generarCodigoWeb, huellaCodigoWeb, mostrarCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
+import { elegirRepetido, huellaArchivo } from "../_shared/poes_entrada.ts";
+import { atender, type Datos, type Dependencias } from "./handler.ts";
+import {
+  NIVEL_LIMITES_DIARIOS,
+  RECARGA_CONSULTAS,
+  RECARGA_PRECIO,
+  SEMANA_CONSULTAS,
+  VENTANA_CONSULTAS,
+  VENTANA_HORAS,
+} from "../telegram-bot/suscripcion.ts";
+import { PLANES, RECARGA } from "../../../web/planes.js";
+import { asuntoAlerta, limpiarBusqueda, urlSegura, vistaAlerta, vistaDetalle } from "./vistas.ts";
+
+const ORIGEN = "https://web.example";
+const BASE = "https://x.supabase.co/functions/v1/web-api";
+const SECRETO = "s".repeat(40);
+const DOC = "11111111-1111-4111-8111-111111111111";
+const FILA = {
+  id: DOC, file_name: "manual.pdf", estado: "revisado", storage_path: "100/a.pdf", informe_path: "100/informe.pdf",
+  cotizacion: { precio_pen: 18, costo_usd: 0.4 }, error_mensaje: "detalle interno", total_paginas: 3,
+  reporte_mecanico: { lectura_pct: 98, procedimientos: [{}, {}] },
+  reporte_ia: {
+    errores: ["POE 3"],
+    hallazgos: [
+      { severidad: "alta", descripcion: "sugerencia", origen: "ia" },
+      { severidad: "media", descripcion: "con cita", cita: "texto literal", pagina: 2 },
+    ],
+  },
+};
+
+/** Base falsa con dos personas: 100 tiene el documento, 200 no. */
+function datos(cambios: Partial<Datos> = {}): Datos {
+  const propio = (chat: string, id: string) => chat === "100" && id === DOC;
+  return {
+    usarCodigo: () => Promise.resolve(null),
+    chatDeGoogle: () => Promise.resolve(null),
+    vincularGoogle: () => Promise.resolve(),
+    quitarGoogle: () => Promise.resolve(),
+    tieneGoogle: () => Promise.resolve(false),
+    usuario: (c) => Promise.resolve(["100", "200"].includes(c) ? { nombre: "Ana" } : null),
+    suscripcion: () => Promise.resolve({ nivel: "basico", estado: "activo", fecha_fin: "2026-01-10" }),
+    pagos: () =>
+      Promise.resolve([
+        { nivel: "poes:abc", monto_esperado: "18.00", estado: "confirmado" },
+        { nivel: "recarga:50", monto_esperado: "10.00", estado: "pendiente" },
+        { nivel: "basico", monto_esperado: "29.00", estado: "confirmado" },
+      ]),
+    documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
+    documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
+    crearDocumento: () => Promise.resolve(DOC),
+    repetido: () => Promise.resolve(null),
+    guardarAvance: () => Promise.resolve(true),
+    sustentos: () => Promise.resolve([]),
+    guardarSustento: () => Promise.resolve(),
+    quitarSustento: () => Promise.resolve(),
+    textoPagina: (c, id, n) => Promise.resolve(propio(c, id) && n === 2 ? "texto de la página" : null),
+    enlaceArchivo: (ruta) => Promise.resolve(`https://firmado.example/${ruta}`),
+    alertas: () => Promise.resolve({ filas: [], total: 0 }),
+    alerta: () => Promise.resolve(null),
+    normas: () => Promise.resolve({ filas: [], total: 0 }),
+    ...cambios,
+  };
+}
+
+const dep = (cambios: Partial<Dependencias> = {}): Dependencias => ({
+  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, administradores: [], ...cambios,
+});
+
+async function pedir(ruta: string, chat: string | null, d = dep(), init: RequestInit = {}) {
+  const headers = new Headers({ Origin: ORIGEN });
+  if (chat) headers.set("Authorization", `Bearer ${await crearSesion(chat, SECRETO)}`);
+  const r = await atender(new Request(BASE + ruta, { headers, ...init }), d);
+  return { estado: r.status, cuerpo: await r.json().catch(() => null), r };
+}
+
+Deno.test("sin sesión, con sesión alterada o de otra clave no se entrega nada", async () => {
+  assert.equal((await pedir("/documentos", null)).estado, 401);
+  const buena = await crearSesion("100", SECRETO);
+  assert.equal(await leerSesion(`Bearer ${buena}`, SECRETO), "100");
+  assert.equal(await leerSesion(`Bearer ${buena.slice(0, -4)}AAAA`, SECRETO), null);
+  assert.equal(await leerSesion(`Bearer ${await crearSesion("100", "z".repeat(40))}`, SECRETO), null);
+});
+
+Deno.test("una sesión vencida no sirve", async () => {
+  const vencida = await new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setSubject("100").setIssuer("regalert-web")
+    .setExpirationTime(Math.floor(Date.now() / 1000) - 5).sign(new TextEncoder().encode(SECRETO));
+  assert.equal(await leerSesion(`Bearer ${vencida}`, SECRETO), null);
+});
+
+Deno.test("nadie ve el documento, la página ni el archivo de otra persona", async () => {
+  for (const sub of ["", "/paginas/2", "/archivo", "/informe"]) {
+    assert.equal((await pedir(`/documentos/${DOC}${sub}`, "100")).estado, 200, sub);
+    assert.equal((await pedir(`/documentos/${DOC}${sub}`, "200")).estado, 404, sub);
+  }
+  assert.deepEqual((await pedir("/documentos", "200")).cuerpo, { documentos: [] });
+});
+
+Deno.test("una cuenta dada de baja pierde el acceso aunque su sesión siga vigente", async () => {
+  assert.equal((await pedir("/documentos", "300")).estado, 401);
+});
+
+Deno.test("el detalle no filtra rutas, costos ni errores internos", async () => {
+  const { cuerpo } = await pedir(`/documentos/${DOC}`, "100");
+  const texto = JSON.stringify(cuerpo);
+  for (const interno of ["100/a.pdf", "100/informe.pdf", "costo_usd", "detalle interno", "storage_path"]) {
+    assert.ok(!texto.includes(interno), interno);
+  }
+  assert.equal(cuerpo.observaciones[0].descripcion, "con cita", "primero las respaldadas por la norma");
+  assert.equal(cuerpo.sin_revisar, 1);
+  assert.equal(cuerpo.informe, true);
+});
+
+Deno.test("las observaciones solo se muestran cuando la revisión terminó", () => {
+  assert.deepEqual(vistaDetalle({ ...FILA, estado: "confirmado_ia" }).observaciones, []);
+});
+
+Deno.test("otros sitios no pueden usar la API", async () => {
+  const r = await atender(new Request(`${BASE}/documentos`, { headers: { Origin: "https://otro.example" } }), dep());
+  assert.equal(r.status, 403);
+  assert.equal(r.headers.get("Access-Control-Allow-Origin"), null);
+  const previo = await atender(new Request(BASE, { method: "OPTIONS", headers: { Origin: ORIGEN } }), dep());
+  assert.equal(previo.status, 204);
+  assert.equal(previo.headers.get("Access-Control-Allow-Origin"), ORIGEN);
+});
+
+Deno.test("el estado de una observación se guarda por su posición y solo en el documento propio", async () => {
+  const guardados: unknown[] = [];
+  const marcar = (chat: string, observacion: unknown, estado: unknown, fila = {}) =>
+    pedir(`/documentos/${DOC}/avance`, chat, dep({
+      datos: datos({
+        documento: (c, id) =>
+          Promise.resolve(c === "100" && id === DOC ? { ...FILA, avance: { lev: ["A-01"], web: { 0: "no_aplica" } }, ...fila } : null),
+        guardarAvance: (c, id, avance) => (guardados.push([c, id, avance]), Promise.resolve(true)),
+      }),
+    }), { method: "POST", body: JSON.stringify({ observacion, estado }) });
+
+  assert.equal((await marcar("100", 1, "levantada")).estado, 200);
+  assert.deepEqual(guardados.pop(), ["100", DOC, { lev: ["A-01"], web: { 0: "no_aplica", 1: "levantada" } }]);
+  assert.equal((await marcar("100", 0, "pendiente")).estado, 200);
+  assert.deepEqual(guardados.pop(), ["100", DOC, { lev: ["A-01"], web: {} }]);
+
+  assert.equal((await marcar("200", 1, "levantada")).estado, 404);
+  assert.equal((await marcar("100", 1, "levantada", { estado: "confirmado_ia" })).estado, 404);
+  for (const [i, estado] of [[2, "levantada"], [-1, "levantada"], ["1", "levantada"], ["__proto__", "levantada"], [1, "otro"]]) {
+    assert.ok([400, 404].includes((await marcar("100", i, estado)).estado), `${i} ${estado}`);
+  }
+  assert.deepEqual(guardados, []);
+
+  const vista = vistaDetalle({ ...FILA, avance: { web: { 1: "levantada" } } }).observaciones;
+  assert.deepEqual(vista.map((o) => [o.i, o.estado]), [[1, "levantada"], [0, "pendiente"]]);
+});
+
+Deno.test("un POES se sube desde la web con los mismos límites que en el bot", async () => {
+  const creados: unknown[] = [];
+  const subir = (body: BodyInit, documentos: string[] = [], administradores: string[] = []) =>
+    pedir("/documentos?nombre=manual%20bot%C3%ADca.pdf", "100", dep({
+      administradores,
+      datos: datos({
+        documentos: () => Promise.resolve(documentos.map((created_at) => ({ created_at }))),
+        crearDocumento: (c, nombre, pdf) => (creados.push([c, nombre, pdf.length]), Promise.resolve(DOC)),
+      }),
+    }), { method: "POST", body });
+  const pdf = new TextEncoder().encode("%PDF-1.7");
+  assert.deepEqual((await subir(pdf)).cuerpo, { id: DOC, repetido: false });
+  assert.deepEqual(creados.pop(), ["100", "manual botíca.pdf", 8]);
+
+  assert.equal((await subir(new Uint8Array([0xff, 0xd8, 0xff]))).estado, 415);
+  assert.equal((await subir(new Uint8Array(15 * 1024 * 1024 + 1))).estado, 413);
+  const hoy = new Date().toISOString();
+  assert.equal((await subir(pdf, [hoy, hoy, hoy])).estado, 409);
+  assert.deepEqual(creados, []);
+  assert.equal((await subir(pdf, [hoy, hoy, "2020-01-01T00:00:00Z"])).estado, 200);
+  assert.equal((await subir(pdf, [hoy, hoy, hoy], ["100"])).estado, 200, "el administrador no tiene tope");
+});
+
+Deno.test("un PDF repetido abre el que ya existe, sin crear ni gastar cupo", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7");
+  const buscadas: unknown[] = [];
+  const hoy = new Date().toISOString();
+  const { cuerpo } = await pedir("/documentos?nombre=otro.pdf", "100", dep({
+    datos: datos({
+      documentos: () => Promise.resolve([hoy, hoy, hoy].map((created_at) => ({ created_at }))),
+      repetido: (c, h) => (buscadas.push([c, h]), Promise.resolve({ id: DOC })),
+      crearDocumento: () => Promise.reject(new Error("no debe crear")),
+    }),
+  }), { method: "POST", body: pdf });
+  assert.deepEqual(cuerpo, { id: DOC, repetido: true });
+  assert.deepEqual(buscadas, [["100", await huellaArchivo(pdf)]]);
+  assert.equal(await huellaArchivo(new TextEncoder().encode("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+});
+
+Deno.test("el manual corregido se enlaza solo con una revisión propia", async () => {
+  const enlazado = async (chat: string, corrige: string, fila = {}) => {
+    let anterior: unknown;
+    await pedir(`/documentos?corrige=${corrige}`, chat, dep({
+      datos: datos({
+        documento: (c, id) => Promise.resolve(c === "100" && id === DOC ? { ...FILA, ...fila } : null),
+        crearDocumento: (...x) => (anterior = x[4], Promise.resolve(DOC)),
+      }),
+    }), { method: "POST", body: "%PDF-1.7" });
+    return anterior;
+  };
+  assert.equal(await enlazado("100", DOC), DOC);
+  assert.equal(await enlazado("200", DOC), null);
+  assert.equal(await enlazado("100", "x"), null);
+  assert.equal(await enlazado("100", DOC, { estado: "cotizado" }), null);
+});
+
+Deno.test("solo evita repetir un análisis que sirve, y prefiere el más avanzado", () => {
+  const leido = [{}];
+  assert.equal(elegirRepetido([]), null);
+  for (const estado of ["error", "cancelado"]) assert.equal(elegirRepetido([{ estado, procedimientos_meta: leido }]), null);
+  for (const estado of ["cotizado", "revisado"]) assert.equal(elegirRepetido([{ estado, procedimientos_meta: [] }]), null);
+  assert.equal(elegirRepetido([{ estado: "pendiente_analisis", procedimientos_meta: null }])?.estado, "pendiente_analisis");
+  const filas = ["cotizado", "revisado", "confirmado_ia"].map((estado) => ({ estado, procedimientos_meta: leido }));
+  assert.equal(elegirRepetido(filas)?.estado, "revisado");
+});
+
+Deno.test("una versión nueva dice qué se resolvió, qué sigue y qué es nuevo", async () => {
+  const h = (numero: number, descripcion: string) => ({ numero, norma_ref: "N", tipo: "falta", severidad: "alta", descripcion, cita: "c" });
+  const anterior = {
+    ...FILA, id: "22222222-2222-4222-8222-222222222222", file_name: "v1.pdf",
+    reporte_ia: { hallazgos: [h(1, "uno"), h(2, "dos"), h(3, "tres")] }, avance: { web: { 1: "levantada" } },
+  };
+  const nueva = { ...FILA, anterior_id: anterior.id, reporte_ia: { hallazgos: [h(4, "cuatro"), h(2, "dos"), h(3, "tres")] } };
+  const ver = async (fila: Record<string, unknown>) =>
+    (await pedir(`/documentos/${DOC}`, "100", dep({
+      datos: datos({ documento: (c, id) => Promise.resolve(c !== "100" ? null : id === DOC ? fila : anterior) }),
+    }))).cuerpo;
+  const v = await ver(nueva);
+  assert.deepEqual(v.resueltas, ["uno"]);
+  assert.deepEqual(v.observaciones.map((o: Record<string, unknown>) => [o.i, o.comparacion]), [[0, "nueva"], [1, "reaparece"], [2, "sigue"]]);
+  assert.deepEqual([v.anterior.nombre, v.anterior.total, v.anterior.pendientes], ["v1.pdf", 3, 2]);
+
+  const igual = await ver({ ...FILA, estado: "cancelado", igual_a: anterior.id });
+  assert.deepEqual([igual.estado_texto, igual.anterior.pendientes, igual.resueltas], ["Repetido", 2, null]);
+});
+
+Deno.test("dos equipos a la vez no se borran el avance", async () => {
+  let avance: Record<string, unknown> = {};
+  let version = 0;
+  let cruce = true;
+  const d = dep({
+    datos: datos({
+      documento: () => Promise.resolve({ ...FILA, avance, avance_en: version ? String(version) : null }),
+      guardarAvance: (_c, _id, nuevo, previo) => {
+        if (cruce) { // otro equipo guarda entre la lectura y la escritura
+          cruce = false;
+          avance = { web: { 0: "no_aplica" } };
+          version++;
+        }
+        if (previo !== (version ? String(version) : null)) return Promise.resolve(false);
+        avance = nuevo;
+        version++;
+        return Promise.resolve(true);
+      },
+    }),
+  });
+  const cambio = { method: "POST", body: JSON.stringify({ observacion: 1, estado: "levantada" }) };
+  assert.equal((await pedir(`/documentos/${DOC}/avance`, "100", d, cambio)).estado, 200);
+  assert.deepEqual(avance, { web: { 0: "no_aplica", 1: "levantada" } });
+  const siempre = dep({ datos: datos({ guardarAvance: () => Promise.resolve(false) }) });
+  assert.equal((await pedir(`/documentos/${DOC}/avance`, "100", siempre, cambio)).estado, 409);
+});
+
+Deno.test("el sustento se guarda solo en una observación propia y según su contenido real", async () => {
+  // Base en memoria: 100 es dueña de DOC y 200 no tiene documentos.
+  let filas: Record<string, unknown>[] = [];
+  const d = dep({
+    datos: datos({
+      sustentos: (c) => Promise.resolve(filas.filter((f) => f.chat_id === c)),
+      guardarSustento: (f) => (filas.push(f), Promise.resolve()),
+      quitarSustento: (c, f) => (filas = filas.filter((x) => !(x.chat_id === c && x.id === f.id)), Promise.resolve()),
+    }),
+  });
+  const pdf = new TextEncoder().encode("%PDF-1.7 prueba");
+  const foto = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1]);
+  const base = `/documentos/${DOC}/sustentos`;
+  const subir = (chat: string, consulta: string, body: BodyInit) => pedir(`${base}?${consulta}`, chat, d, { method: "POST", body });
+
+  const { estado, cuerpo } = await subir("100", "observacion=1&nombre=../../acta%20firmada.pdf", pdf);
+  assert.equal(estado, 200);
+  assert.deepEqual([cuerpo.observacion, cuerpo.nombre, cuerpo.foto], [1, ".. .. acta firmada.pdf", false]);
+  assert.equal(filas[0].ruta, `100/${DOC}/${cuerpo.id}.pdf`);
+  assert.ok(!JSON.stringify(cuerpo).includes("ruta"));
+  assert.equal((await subir("100", "observacion=1", foto)).cuerpo.foto, true);
+
+  assert.equal((await subir("200", "observacion=1", pdf)).estado, 404);
+  for (const o of ["", "9", "-1", "1e0", "__proto__"]) assert.equal((await subir("100", `observacion=${o}`, pdf)).estado, 404, o);
+  assert.equal((await subir("100", "observacion=1&nombre=a.pdf", "<script>alert(1)</script>")).estado, 415);
+  assert.equal((await subir("100", "observacion=1", new Uint8Array(10 * 1024 * 1024 + 1))).estado, 413);
+
+  assert.equal((await pedir(`/documentos/${DOC}`, "100", d)).cuerpo.sustentos.length, 2);
+  assert.match((await pedir(`${base}/${cuerpo.id}`, "100", d)).cuerpo.enlace, /^https:/);
+  for (const method of ["GET", "DELETE"]) assert.equal((await pedir(`${base}/${cuerpo.id}`, "200", d, { method })).estado, 404, method);
+
+  for (let n = 0; n < 3; n++) assert.equal((await subir("100", "observacion=1", pdf)).estado, 200);
+  assert.equal((await subir("100", "observacion=1", pdf)).estado, 409, "cinco por observación");
+  assert.equal((await pedir(`${base}/${cuerpo.id}`, "100", d, { method: "DELETE" })).estado, 200);
+  assert.equal((await subir("100", "observacion=1", pdf)).estado, 200);
+  filas[0].bytes = 50 * 1024 * 1024;
+  assert.equal((await subir("100", "observacion=0", pdf)).estado, 409, "espacio de la cuenta");
+});
+
+Deno.test("solo se ofrece pagar una revisión posible y que no esté pagada", async () => {
+  const ver = async (fila: Record<string, unknown>, pagos: Record<string, unknown>[] = []) =>
+    (await pedir(`/documentos/${DOC}`, "100", dep({
+      datos: datos({
+        documento: () => Promise.resolve({ ...FILA, estado: "cotizado", ...fila }),
+        pagos: () => Promise.resolve(pagos),
+      }),
+    }))).cuerpo;
+  const listo = await ver({ procedimientos_meta: [{}] });
+  assert.deepEqual([listo.revisable, listo.pago_en_verificacion, listo.precio], [true, false, 18]);
+  assert.equal((await ver({ procedimientos_meta: [] })).revisable, false);
+  assert.equal((await ver({}, [{ nivel: `poes:${DOC}`, estado: "pendiente" }])).pago_en_verificacion, true);
+  assert.equal((await ver({}, [{ nivel: `poes:${DOC}`, estado: "rechazado" }])).pago_en_verificacion, false);
+});
+
+Deno.test("fuera del avance no acepta cambios", async () => {
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    assert.equal((await pedir("/cuenta", "100", dep(), { method, headers: { Origin: ORIGEN } })).estado, 405);
+  }
+});
+
+Deno.test("sin configurar o con un secreto corto, no atiende", async () => {
+  assert.equal((await pedir("/cuenta", "100", dep({ secretoSesion: "corto" }))).estado, 503);
+  assert.equal((await pedir("/cuenta", "100", dep({ secretoSesion: "" }))).estado, 503);
+});
+
+Deno.test("la cuenta muestra el plan solo mientras está vigente", async () => {
+  assert.equal((await pedir("/cuenta", "100")).cuerpo.plan, "Básico");
+  assert.equal((await pedir("/cuenta", "100", dep({ hoy: () => "2026-02-01" }))).cuerpo.plan, null);
+});
+
+Deno.test("cada pago dice qué se compró", async () => {
+  const { cuerpo } = await pedir("/cuenta", "100");
+  assert.deepEqual(
+    cuerpo.pagos.map((p: { concepto: string }) => p.concepto),
+    ["Revisión de POES", "Recarga de 50 consultas", "Plan Básico"],
+  );
+});
+
+Deno.test("un fallo de la base no expone el detalle", async () => {
+  const roto = dep({ datos: datos({ documentos: () => Promise.reject(new Error("clave secreta")) }) });
+  const { estado, cuerpo } = await pedir("/documentos", "100", roto);
+  assert.equal(estado, 500);
+  assert.ok(!JSON.stringify(cuerpo).includes("clave secreta"));
+});
+
+const ENTRAR = (cuerpo: unknown): RequestInit => ({
+  method: "POST", headers: { Origin: ORIGEN }, body: JSON.stringify(cuerpo),
+});
+const CODIGO = "ABCD2345";
+
+/** Base con códigos y vínculos de verdad en memoria; cada código sirve una vez. */
+async function conCodigos(duenos: Record<string, string>, cambios: Partial<Dependencias> = {}) {
+  const codigos = new Map<string, string>();
+  for (const [codigo, chat] of Object.entries(duenos)) codigos.set(await huellaCodigoWeb(codigo), chat);
+  const google = new Map<string, string>();
+  const d = dep({
+    verificarGoogle: (token) => Promise.resolve(token === "malo" ? null : token),
+    datos: datos({
+      usarCodigo: (huella) => {
+        const chat = codigos.get(huella) ?? null;
+        codigos.delete(huella);
+        return Promise.resolve(chat);
+      },
+      chatDeGoogle: (id) => Promise.resolve(google.get(id) ?? null),
+      vincularGoogle: (id, chat) => (google.set(id, chat), Promise.resolve()),
+      quitarGoogle: (chat) => {
+        for (const [id, c] of google) if (c === chat) google.delete(id);
+        return Promise.resolve();
+      },
+    }),
+    ...cambios,
+  });
+  return { d, google };
+}
+
+Deno.test("el código del bot abre una sesión y sirve una sola vez", async () => {
+  const { d } = await conCodigos({ [CODIGO]: "100" });
+  const { estado, cuerpo } = await pedir("/sesion", null, d, ENTRAR({ codigo: "abcd-2345 " }));
+  assert.equal(estado, 200);
+  assert.equal(await leerSesion(`Bearer ${cuerpo.token}`, SECRETO), "100");
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO }))).estado, 403);
+});
+
+Deno.test("un código falso, incompleto o de una cuenta de baja no entra", async () => {
+  const { d } = await conCodigos({ [CODIGO]: "999" });
+  for (const codigo of ["ZZZZ9999", "ABCD", "", null, 12345678, CODIGO]) {
+    assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo }))).estado, 403, String(codigo));
+  }
+  assert.equal((await pedir("/sesion", null, d, { ...ENTRAR({}), body: "no es json" })).estado, 400);
+});
+
+Deno.test("los códigos son impredecibles, legibles y se aceptan como los escriba la persona", () => {
+  const varios = Array.from({ length: 500 }, generarCodigoWeb);
+  assert.equal(new Set(varios).size, 500);
+  for (const codigo of varios) {
+    assert.match(codigo, /^[A-HJKMNP-Z2-9]{8}$/);
+    assert.equal(normalizarCodigoWeb(` ${mostrarCodigoWeb(codigo).toLowerCase()} `), codigo);
+  }
+  assert.equal(normalizarCodigoWeb("ABCD-234O"), null);
+});
+
+Deno.test("Google entra solo después de vincularse con un código del bot", async () => {
+  const { d, google } = await conCodigos({ [CODIGO]: "100" });
+  const conGoogle = () => pedir("/google", null, d, ENTRAR({ id_token: "g-1", nonce: "n" }));
+  const primera = await conGoogle();
+  assert.deepEqual(Object.keys(primera.cuerpo), ["vinculo"]);
+  assert.equal(await leerSesion(`Bearer ${primera.cuerpo.vinculo}`, SECRETO), null, "el vínculo no es una sesión");
+
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO, vinculo: primera.cuerpo.vinculo }))).estado, 200);
+  assert.equal(google.get("g-1"), "100");
+  assert.equal(await leerSesion(`Bearer ${(await conGoogle()).cuerpo.token}`, SECRETO), "100");
+
+  assert.equal((await pedir("/google", null, d, { method: "DELETE", headers: { Origin: ORIGEN } })).estado, 401);
+  const headers = { Origin: ORIGEN, Authorization: `Bearer ${await crearSesion("100", SECRETO)}` };
+  assert.equal((await pedir("/google", null, d, { method: "DELETE", headers })).estado, 200);
+  assert.equal(google.size, 0);
+});
+
+Deno.test("un vínculo alterado no gasta el código, y Google apagado o rechazado no entra", async () => {
+  const { d } = await conCodigos({ [CODIGO]: "100" });
+  const ajeno = await crearVinculo("g-1", "z".repeat(40));
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO, vinculo: ajeno }))).estado, 400);
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO }))).estado, 200);
+  assert.equal((await pedir("/google", null, d, ENTRAR({ id_token: "malo", nonce: "n" }))).estado, 403);
+  assert.equal((await pedir("/google", null, { ...d, clienteGoogle: "" }, ENTRAR({ id_token: "g-1" }))).estado, 404);
+});
+
+Deno.test("durante la prueba solo entran las cuentas indicadas, y sin lista no entra nadie", async () => {
+  const { d, google } = await conCodigos({ [CODIGO]: "200" }, { soloCuentas: ["100"] });
+  google.set("g-2", "200");
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO }))).estado, 403);
+  assert.equal((await pedir("/google", null, d, ENTRAR({ id_token: "g-2", nonce: "n" }))).estado, 403);
+  assert.equal((await pedir("/documentos", "200", d)).estado, 401);
+  assert.equal((await pedir("/documentos", "100", d)).estado, 200);
+  assert.equal((await pedir("/documentos", "100", dep({ soloCuentas: [] }))).estado, 401);
+});
+
+Deno.test("la clave de sesión depende de la clave de servicio y no la revela", async () => {
+  const clave = await derivarSecretoSesion("secreto-a");
+  assert.equal(clave.length, 64);
+  assert.notEqual(clave, await derivarSecretoSesion("secreto-b"));
+  assert.ok(!clave.includes("secreto-a"));
+  assert.equal(await derivarSecretoSesion(""), "");
+});
+
+Deno.test("la firma de Google se comprueba de verdad", async () => {
+  const [buena, ajena] = await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]);
+  const claves = createLocalJWKSet({ keys: [{ ...(await exportJWK(buena.publicKey)), kid: "k", alg: "RS256" }] });
+  const firmar = (c: { aud?: string; iss?: string; nonce?: string; ajena?: boolean; iat?: number } = {}) => {
+    const iat = c.iat ?? Math.floor(Date.now() / 1000);
+    return new SignJWT({ nonce: "nonce" in c ? c.nonce : "n" }).setProtectedHeader({ alg: "RS256", kid: "k" })
+      .setSubject("g-1").setIssuer(c.iss ?? "https://accounts.google.com").setAudience(c.aud ?? "777")
+      .setIssuedAt(iat).setExpirationTime(iat + 3600).sign(c.ajena ? ajena.privateKey : buena.privateKey);
+  };
+  assert.equal(await idDeGoogle(await firmar(), "777", "n", claves), "g-1");
+  const malos = [
+    { ajena: true }, { aud: "888" }, { iss: "https://otro.example" }, { nonce: "otro" }, { nonce: undefined },
+    { iat: Math.floor(Date.now() / 1000) - 1800 },
+  ];
+  for (const malo of malos) {
+    assert.equal(await idDeGoogle(await firmar(malo), "777", "n", claves), null, JSON.stringify(malo));
+  }
+  assert.equal(await idDeGoogle(await firmar({ nonce: "" }), "777", "", claves), null, "nonce vacío");
+});
+
+Deno.test("la búsqueda no puede alterar el filtro y los enlaces raros se descartan", () => {
+  assert.equal(limpiarBusqueda('a",id.in.(1)%*\\ b'), "a id.in. 1 b");
+  assert.equal(limpiarBusqueda("DS 014-2011/SA N°"), "DS 014-2011/SA N°");
+  assert.equal(urlSegura("javascript:alert(1)"), null);
+  assert.equal(urlSegura("https://www.digemid.minsa.gob.pe/a.pdf"), "https://www.digemid.minsa.gob.pe/a.pdf");
+});
+
+Deno.test("el asunto de la alerta sale del texto oficial y define su tipo", () => {
+  const pagina = (asunto: string) =>
+    `1En base al Artículo 2...\nMINISTERIO DE SALUD\nALERTA DIGEMID N° 143 - 2026 \n \n${asunto} \n \nLa Dirección General de Medicamentos`;
+  const tipo = (asunto: string) =>
+    vistaAlerta({ title: "ALERTA N°1", digemid_documento_paginas: [{ text_content: pagina(asunto) }] }).tipo;
+  assert.equal(asuntoAlerta(pagina("RETIRO DEL MERCADO DE UN \nLOTE")), "Retiro del mercado de un lote");
+  assert.equal(asuntoAlerta(pagina("FALSIFICACIÓN DE CHAO NF 500mg")), "FALSIFICACIÓN DE CHAO NF 500mg");
+  assert.equal(asuntoAlerta(pagina("MEDICAMENTOS COMUNICADOS A LA OMS")), "Medicamentos comunicados a la OMS");
+  assert.equal(tipo("RETIRO DEL MERCADO DE UN LOTE"), "retiro");
+  assert.equal(tipo("RIESGOS DEL USO DE PRODUCTOS FALSIFICADOS"), "seguridad");
+  assert.equal(tipo("COMERCIALIZACIÓN ILEGAL DE PRODUCTO SIN REGISTRO SANITARIO"), "sin_registro");
+  assert.equal(vistaAlerta({ title: "ALERTA N°1", digemid_documento_paginas: [] }).titulo, "ALERTA N°1");
+});
+
+Deno.test("la web ofrece los mismos planes, precios y límites que el bot", async () => {
+  const bot = await Deno.readTextFile(new URL("../telegram-bot/index.ts", import.meta.url));
+  const pagados = Object.keys(NIVEL_LIMITES_DIARIOS).filter((nivel) => nivel !== "gratis");
+  assert.deepEqual(PLANES.map((plan) => plan.clave).sort(), pagados.sort());
+  for (const plan of PLANES) {
+    const limite = NIVEL_LIMITES_DIARIOS[plan.clave];
+    assert.equal(plan.porDia, limite, plan.clave);
+    assert.equal(
+      plan.incluye[0],
+      limite === null
+        ? `Hasta ${VENTANA_CONSULTAS} consultas con IA cada ${VENTANA_HORAS} horas y ${SEMANA_CONSULTAS} por semana`
+        : `${limite} consultas con IA al día`,
+    );
+    assert.ok(bot.includes(`${plan.nombre} (S/${plan.precio})`), `El precio de ${plan.nombre} no coincide con el bot`);
+  }
+  assert.deepEqual(RECARGA, { consultas: RECARGA_CONSULTAS, precio: RECARGA_PRECIO });
+});

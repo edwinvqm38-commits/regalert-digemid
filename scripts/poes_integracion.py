@@ -1,5 +1,5 @@
 """Conecta el analizador de POES (agents/poes_*.py, ya probado desde el PR
-#136) con datos reales: Supabase, Storage, DeepSeek y la base de normas.
+#136) con datos reales: Supabase, Storage, la IA y la base de normas.
 
 Los modulos de agents/ deliberadamente no llaman a nada real (reciben `llm`
 y `buscar_normas` inyectados, para que sus pruebas no dependan de red ni
@@ -28,26 +28,20 @@ from supabase import create_client
 
 from agents.poes_costo import Tarifa
 from agents.poes_revision_ia import IaSinServicio
-from scripts.deepseek_modelo import PARAMETROS_MODELO
+from scripts import ia_poes
 
 logger = logging.getLogger(__name__)
 
 BUCKET_NAME = "poes-usuarios"
-_CODIGOS_REINTENTABLES = {429, 500, 502, 503, 504}
-# Fallos de la cuenta: ninguna llamada va a funcionar hasta que alguien la arregle.
-_CODIGOS_SIN_SERVICIO = {401: "la clave de DeepSeek no es valida", 402: "DeepSeek no tiene saldo", 403: "DeepSeek nego el acceso"}
+_CODIGOS_REINTENTABLES = {429, 500, 502, 503, 504, 529}
 
-# Tarifa de referencia para deepseek-flash.
-# Verificado el 2026-12-16 contra https://api-docs.deepseek.com/quick_start/pricing:
-# tarifa PICO de deepseek-flash, US$0.30 entrada (sin cache) / US$1.20 salida por
-# millon de tokens (fuera de pico es la mitad). Se usa la tarifa pico para no
-# cotizar por debajo del costo. Estos precios cambian del lado del proveedor sin
-# aviso aqui: re-verificar de vez en cuando. Todo es configurable por variable de entorno para no requerir
-# un deploy de codigo si el precio real difiere.
+# El precio por token sale de la IA elegida (scripts/ia_poes.py). Todo es configurable
+# por variable de entorno para no requerir un cambio de codigo si el precio real difiere.
 def tarifa_poes_desde_env() -> Tarifa:
+    entrada, salida = ia_poes.precios()
     return Tarifa(
-        usd_por_millon_entrada=float(os.getenv("POES_USD_POR_MILLON_ENTRADA", "0.30")),
-        usd_por_millon_salida=float(os.getenv("POES_USD_POR_MILLON_SALIDA", "1.20")),
+        usd_por_millon_entrada=float(os.getenv("POES_USD_POR_MILLON_ENTRADA") or entrada),
+        usd_por_millon_salida=float(os.getenv("POES_USD_POR_MILLON_SALIDA") or salida),
         usd_a_pen=float(os.getenv("POES_USD_A_PEN", "3.8")),
         multiplicador_margen=float(os.getenv("POES_MULTIPLICADOR_MARGEN", "3.0")),
         minimo_pen=float(os.getenv("POES_MINIMO_PEN", "15.0")),
@@ -244,7 +238,8 @@ def _post_con_reintentos(url: str, intentos: int = 3, espera_base: float = 5.0, 
         except requests.RequestException as error:
             ultimo_error = error
         else:
-            if response.status_code not in _CODIGOS_REINTENTABLES:
+            sin_servicio = response.status_code == 429 and ia_poes.motivo_sin_servicio(429, response.text)
+            if sin_servicio or response.status_code not in _CODIGOS_REINTENTABLES:
                 return response
             ultimo_error = requests.HTTPError(f"{response.status_code} para {url}")
         if intento < intentos:
@@ -253,34 +248,22 @@ def _post_con_reintentos(url: str, intentos: int = 3, espera_base: float = 5.0, 
     raise ultimo_error  # type: ignore[misc]
 
 
-def call_deepseek_poes(system: str, user: str) -> str:
-    """Implementacion real de LlmFn (agents/poes_revision_ia.py). Sin API key
-    configurada, falla explicito -nunca simula una respuesta."""
-    api_key = os.getenv("DEEPSEEK_API_KEY")
+def call_ia_poes(system: str, user: str) -> str:
+    """Implementacion real de LlmFn (agents/poes_revision_ia.py) con la IA elegida
+    en POES_IA. Sin API key configurada, falla explicito -nunca simula una respuesta."""
+    ia = ia_poes.proveedor()
+    api_key = os.getenv(ia.variable_clave)
     if not api_key:
-        raise RuntimeError("Falta DEEPSEEK_API_KEY")
+        raise RuntimeError(f"Falta {ia.variable_clave}")
 
-    response = _post_con_reintentos(
-        "https://api.deepseek.com/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}"},
-        json={
-            **PARAMETROS_MODELO,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "max_tokens": 4096,
-            "temperature": 0,
-        },
-        timeout=90,
-    )
-    if response.status_code in _CODIGOS_SIN_SERVICIO:
-        raise IaSinServicio(_CODIGOS_SIN_SERVICIO[response.status_code])
+    response = _post_con_reintentos(ia.url, **ia_poes.armar_peticion(api_key, system, user))
+    if response.status_code != 200:
+        motivo = ia_poes.motivo_sin_servicio(response.status_code, response.text)
+        if motivo:
+            raise IaSinServicio(motivo)
+        logger.warning("%s respondio %s: %s", ia.nombre, response.status_code, response.text[:300])
     response.raise_for_status()
-    eleccion = response.json()["choices"][0]
-    if eleccion.get("finish_reason") == "length":
-        raise ValueError("DeepSeek corto la respuesta por limite de tokens")
-    contenido = (eleccion["message"]["content"] or "").strip()
+    contenido = ia_poes.leer_respuesta(response.json())
     return re.sub(r"^```(?:json)?|```$", "", contenido, flags=re.MULTILINE).strip()
 
 

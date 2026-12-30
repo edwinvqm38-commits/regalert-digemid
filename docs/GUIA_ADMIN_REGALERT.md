@@ -182,13 +182,32 @@ mecanismo de `file_id` cacheado.
 
 - **Supabase → Edge Functions → Secrets**: `TELEGRAM_BOT_TOKEN`,
   `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_CHAT_IDS`,
-  `YAPE_NUMERO`, `YAPE_TITULAR`, `DEEPSEEK_API_KEY`/`ANTHROPIC_API_KEY`.
+  `YAPE_NUMERO`, `YAPE_TITULAR`, `DEEPSEEK_API_KEY` y, si se usa otra IA en
+  `/consulta`, `CONSULTA_IA` y `ANTHROPIC_API_KEY` u `OPENAI_API_KEY`.
 - **GitHub → Settings → Secrets and variables → Actions**:
   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (grupo), `TELEGRAM_ADMIN_CHAT_ID`
   (tu chat personal), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`.
 
 Nunca se piden ni se pegan estos valores en el chat de Claude — siempre se
 configuran directo en Supabase/GitHub.
+
+### Elegir la IA que analiza
+
+| Trabajo | Dónde va la clave | Cómo se activa | Modelo por defecto |
+|---|---|---|---|
+| Revisión de POES y matriz de requisitos | Secret `ANTHROPIC_API_KEY` en GitHub Actions | Sola, al existir el secret | `claude-sonnet-5-6` |
+| Respuesta de `/consulta` en Telegram | Secret `ANTHROPIC_API_KEY` en Supabase | Secret `CONSULTA_IA` = `claude` | `claude-haiku-5-5` |
+
+- Para usar OpenAI: clave en `OPENAI_API_KEY` y valor `openai` en la variable de
+  repositorio `POES_IA` (POES) o en el secret `CONSULTA_IA` (consultas).
+  El modelo por defecto es `gpt-6.1-sol`.
+- Para volver a DeepSeek: `POES_IA` = `deepseek`, o borrar `CONSULTA_IA`.
+- Para otro modelo de la misma empresa: `POES_IA_MODELO` o `CONSULTA_IA_MODELO`.
+- Después de pegar la clave en GitHub, correr el workflow **Check Secrets
+  Presence**: dice si la clave funciona y qué IA revisa los POES, sin gastar.
+- Si la IA de los POES se queda sin saldo, las revisiones pagadas quedan en cola
+  y llega un aviso. Si falla la de `/consulta`, responde DeepSeek.
+- La cotización del POES usa el precio de la IA elegida (`scripts/ia_poes.py`).
 
 ---
 

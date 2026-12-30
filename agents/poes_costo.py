@@ -14,7 +14,8 @@ from dataclasses import dataclass
 CHARS_POR_TOKEN = 3.2  # español: conservador (sobreestima un poco)
 TOKENS_CONTEXTO_NORMAS_POR_PROCEDIMIENTO = 3000
 TOKENS_PROMPT_BASE = 600
-TOKENS_SALIDA_POR_PROCEDIMIENTO = 700
+TOKENS_COBERTURA_POR_PROCEDIMIENTO = 1400  # instrucciones y requisitos validados de la 2.a consulta
+TOKENS_SALIDA_POR_PROCEDIMIENTO = 2300  # observaciones + cobertura (estimado con reportes reales)
 TOKENS_SALIDA_FALTANTES = 1500
 
 
@@ -45,8 +46,8 @@ def estimar_tokens(texto: str) -> int:
 def cotizar(paginas: list[str], procedimientos: int, tarifa: Tarifa) -> Cotizacion:
     n = max(procedimientos, 1)
     entrada = (
-        sum(estimar_tokens(p) for p in paginas)
-        + n * (TOKENS_CONTEXTO_NORMAS_POR_PROCEDIMIENTO + TOKENS_PROMPT_BASE)
+        2 * sum(estimar_tokens(p) for p in paginas)  # cada procedimiento se envia en dos consultas
+        + n * (TOKENS_CONTEXTO_NORMAS_POR_PROCEDIMIENTO + TOKENS_PROMPT_BASE + TOKENS_COBERTURA_POR_PROCEDIMIENTO)
         + TOKENS_CONTEXTO_NORMAS_POR_PROCEDIMIENTO  # paso de "que falta" a nivel documento
     )
     salida = n * TOKENS_SALIDA_POR_PROCEDIMIENTO + TOKENS_SALIDA_FALTANTES

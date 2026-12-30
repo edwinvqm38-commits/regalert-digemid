@@ -23,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from agents.poes_revision_ia import formatear_reporte_ia, revisar_poes  # noqa: E402
 from scripts.poes_integracion import (  # noqa: E402
     buscar_normas_reales,
-    call_deepseek_poes,
+    call_ia_poes,
     enviar_mensaje_telegram_chat,
     escapar_html,
     get_supabase,
@@ -83,7 +83,7 @@ def revisar_impacto_uno(supabase, fila: dict, ventana_por_defecto: datetime) -> 
             paginas=[],
             procedimientos=[],
             buscar_normas=functools.partial(buscar_normas_reales, supabase),
-            llm=call_deepseek_poes,
+            llm=call_ia_poes,
             normas_recientes=functools.partial(normas_recientes_reales, supabase, desde),
             titulos_existentes=titulos,
         )

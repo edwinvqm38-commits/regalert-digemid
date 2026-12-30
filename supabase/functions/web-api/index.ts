@@ -1,0 +1,155 @@
+/** Función web-api: une las rutas con Supabase. Separada del bot a propósito,
+ * para que un fallo de la web no afecte a Telegram. */
+import { createClient } from "@supabase/supabase-js";
+import { CLIENTE_GOOGLE, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
+import { derivarSecretoSesion } from "./auth.ts";
+import { atender, type Datos } from "./handler.ts";
+
+const claveServicio = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const supabase = createClient(
+  Deno.env.get("SUPABASE_URL") ?? "",
+  claveServicio,
+  { auth: { persistSession: false } },
+);
+
+const BUCKET = "poes-usuarios";
+const SEGUNDOS_ENLACE = 300;
+const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en";
+const ALERTA = "id, document_key, title, published_date, file_url, detail_url, digemid_documento_paginas(text_content)";
+const NORMA = "document_key, titulo, anio, fecha_publicacion, estado_vigencia, vigencia_norma_fuente, " +
+  "vigencia_observacion, source_url, pdf_url";
+
+// deno-lint-ignore no-explicit-any
+function exigir<T>(respuesta: { data: T; error: any }): T {
+  if (respuesta.error) throw new Error(respuesta.error.message);
+  return respuesta.data;
+}
+
+const datos: Datos = {
+  async usarCodigo(huella) {
+    const fila = exigir(
+      await supabase.from("digemid_web_codigos").delete().eq("codigo_hash", huella)
+        .gt("expira_en", new Date().toISOString()).select("telegram_chat_id").maybeSingle(),
+    );
+    return fila?.telegram_chat_id ?? null;
+  },
+  async chatDeGoogle(googleId) {
+    const fila = exigir(
+      await supabase.from("digemid_web_google").select("telegram_chat_id").eq("google_sub", googleId).maybeSingle(),
+    );
+    return fila?.telegram_chat_id ?? null;
+  },
+  async vincularGoogle(googleId, chatId) {
+    // Una cuenta de Google por cuenta del bot: la nueva reemplaza a la anterior.
+    await datos.quitarGoogle(chatId);
+    exigir(await supabase.from("digemid_web_google").upsert({ google_sub: googleId, telegram_chat_id: chatId }));
+  },
+  async quitarGoogle(chatId) {
+    exigir(await supabase.from("digemid_web_google").delete().eq("telegram_chat_id", chatId));
+  },
+  async tieneGoogle(chatId) {
+    const fila = exigir(
+      await supabase.from("digemid_web_google").select("telegram_chat_id").eq("telegram_chat_id", chatId).maybeSingle(),
+    );
+    return fila !== null;
+  },
+  // telegram_user_id igual al chat: solo cuentas personales, nunca un grupo.
+  async usuario(chatId) {
+    return exigir(
+      await supabase.from("digemid_bot_usuarios").select("nombre, prueba_estado")
+        .eq("telegram_chat_id", chatId).eq("telegram_user_id", chatId).eq("estado", "activo").maybeSingle(),
+    );
+  },
+  async suscripcion(chatId) {
+    return exigir(
+      await supabase.from("digemid_suscripciones").select("nivel, estado, fecha_fin")
+        .eq("telegram_chat_id", chatId).maybeSingle(),
+    );
+  },
+  async pagos(chatId) {
+    return exigir(
+      await supabase.from("digemid_pagos_yape").select("nivel, monto_esperado, codigo_operacion, estado, creado_at")
+        .eq("chat_id", chatId).order("creado_at", { ascending: false }).limit(50),
+    ) ?? [];
+  },
+  async documentos(chatId) {
+    return exigir(
+      await supabase.from("digemid_poes").select(LISTA_POES)
+        .eq("chat_id", chatId).order("created_at", { ascending: false }).limit(200),
+    ) ?? [];
+  },
+  async documento(chatId, id) {
+    return exigir(
+      await supabase.from("digemid_poes")
+        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, reporte_mecanico, reporte_ia, avance`)
+        .eq("chat_id", chatId).eq("id", id).maybeSingle(),
+    );
+  },
+  async textoPagina(chatId, id, numero) {
+    const fila = exigir(
+      await supabase.from("digemid_poes").select(`texto:paginas_texto->>${numero - 1}`)
+        .eq("chat_id", chatId).eq("id", id).maybeSingle(),
+    ) as { texto: string | null } | null;
+    return fila?.texto ?? null;
+  },
+  async enlaceArchivo(ruta) {
+    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(ruta, SEGUNDOS_ENLACE);
+    if (error) console.error("WEB_ENLACE_ERROR:", error.message);
+    return data?.signedUrl ?? null;
+  },
+  async alertas(busqueda, desde, hasta) {
+    let consulta = supabase.from("digemid_documentos").select(ALERTA, { count: "exact" }).eq("source_type", "alerta")
+      .eq("digemid_documento_paginas.page_number", 1);
+    if (busqueda) {
+      // El texto se busca en el PDF oficial, no en la tabla de productos y lotes,
+      // que tiene datos mal leídos.
+      const paginas = exigir(
+        await supabase.from("digemid_documento_paginas").select("document_id")
+          .ilike("text_content", `%${busqueda}%`).limit(300),
+      ) ?? [];
+      const ids = [...new Set(paginas.map((p) => p.document_id))];
+      const porNumero = `document_key.ilike."%${busqueda}%"`;
+      consulta = consulta.or(ids.length ? `${porNumero},id.in.(${ids.join(",")})` : porNumero);
+    }
+    const { data, count, error } = await consulta
+      .order("published_date", { ascending: false, nullsFirst: false }).order("document_key", { ascending: false })
+      .range(desde, hasta);
+    if (error) throw new Error(error.message);
+    return { filas: data ?? [], total: count ?? 0 };
+  },
+  async alerta(clave) {
+    const fila = exigir(
+      await supabase.from("digemid_documentos").select(ALERTA)
+        .eq("source_type", "alerta").eq("document_key", clave)
+        .eq("digemid_documento_paginas.page_number", 1).maybeSingle(),
+    );
+    if (!fila) return null;
+    const paginas = exigir(
+      await supabase.from("digemid_documento_paginas").select("text_content")
+        .eq("document_id", fila.id).order("page_number").limit(20),
+    ) ?? [];
+    return { fila, texto: paginas.map((p) => p.text_content ?? "").join("\n\n").trim() };
+  },
+  async normas(busqueda, estado, desde, hasta) {
+    let consulta = supabase.from("digemid_normas").select(NORMA, { count: "exact" });
+    if (estado) consulta = consulta.eq("estado_vigencia", estado);
+    if (busqueda) consulta = consulta.or(`document_key.ilike."%${busqueda}%",titulo.ilike."%${busqueda}%"`);
+    const { data, count, error } = await consulta
+      .order("anio", { ascending: false, nullsFirst: false }).order("document_key").range(desde, hasta);
+    if (error) throw new Error(error.message);
+    return { filas: data ?? [], total: count ?? 0 };
+  },
+};
+
+const administradores = (Deno.env.get("ADMIN_CHAT_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+
+const dependencias = {
+  secretoSesion: await derivarSecretoSesion(claveServicio),
+  clienteGoogle: CLIENTE_GOOGLE,
+  origenes: ORIGENES,
+  soloCuentas: EN_PRUEBA ? administradores : null,
+  datos,
+  hoy: () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date()),
+};
+
+Deno.serve((request) => atender(request, dependencias));

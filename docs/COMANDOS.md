@@ -53,6 +53,7 @@ Flujo típico de POES: `/poes` (subir PDF) → análisis y cotización → confi
 
 | Comando | Qué hace | Cuándo usarlo |
 |---|---|---|
+| `/web` | Código para entrar a la página web (en prueba, solo administradores). | Para ver tus documentos desde la computadora. |
 | `/activar chat_id [nivel dias pago]` | Activa un plan pagado (sin datos, muestra botones). | Tras confirmar un pago. |
 | `/desactivar chat_id` | Cancela la suscripción. |  |
 | `/usuarios` | Resumen de usuarios por estado y nivel. |  |

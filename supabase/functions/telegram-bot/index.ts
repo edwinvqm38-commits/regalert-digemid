@@ -16,6 +16,13 @@ import {
 import { esOcrSinRevisar, parrafosLegibles, textoDePagina } from "./texto_legible.ts";
 import { evaluarConfianza } from "../_shared/confianza.ts";
 import { advertenciaVigencia, debeCambiarEstado, etiquetaVigencia } from "../_shared/vigencia.ts";
+import {
+  generarCodigoWeb,
+  huellaCodigoWeb,
+  MINUTOS_CODIGO_WEB,
+  mostrarCodigoWeb,
+} from "../_shared/codigo_web.ts";
+import { EN_PRUEBA as WEB_EN_PRUEBA, ORIGENES as ORIGENES_WEB } from "../web-api/ajustes.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
 import {
@@ -293,6 +300,7 @@ const COMANDOS_WIKI: { titulo: string; admin: boolean; items: [string, string, s
     ["/comandos [grupo]", "Esta wiki: para qué sirve cada comando.", "Cuando no recuerdas un comando."],
   ] },
   { titulo: "Admin · usuarios y cobros", admin: true, items: [
+    ["/web", "Código para entrar a la página web (en prueba, solo administradores).", "Para ver tus documentos desde la computadora."],
     ["/activar chat_id [nivel dias pago]", "Activa un plan pagado (sin datos, muestra botones).", "Tras confirmar un pago."],
     ["/desactivar chat_id", "Cancela la suscripción.", ""],
     ["/usuarios", "Resumen de usuarios por estado y nivel.", ""],
@@ -378,6 +386,7 @@ const COMANDOS_USUARIO: { command: string; description: string }[] = [
 
 const COMANDOS_ADMIN: { command: string; description: string }[] = [
   ...COMANDOS_USUARIO,
+  { command: "web", description: "Código para entrar a la página web" },
   { command: "activar", description: "Activar un plan pagado a un usuario" },
   { command: "desactivar", description: "Cancelar la suscripción de un usuario" },
   { command: "usuarios", description: "Resumen de usuarios por estado/nivel" },
@@ -6520,6 +6529,42 @@ function textoSoporte(): string {
   return SOPORTE_CONTACTO ? `escríbenos a ${escapeHtml(SOPORTE_CONTACTO)}` : "contáctanos";
 }
 
+/** Entrega el código de un solo uso para entrar a la web. Pedir otro anula el anterior. */
+async function enviarCodigoWeb(chatId: string, userId: string | undefined, chatType: string) {
+  if (chatType !== "private") {
+    return await sendMessage(chatId, "🔐 El código para entrar a la web solo se entrega en el chat privado con el bot.");
+  }
+  if (WEB_EN_PRUEBA && !isAdmin(chatId)) {
+    return await sendMessage(
+      chatId,
+      "🌐 La página web está en prueba y pronto se abrirá para todos. Mientras tanto, aquí tienes todo lo de siempre.",
+      mainMenu(),
+    );
+  }
+
+  const codigo = generarCodigoWeb();
+  const { error } = await supabase.from("digemid_web_codigos").upsert({
+    telegram_chat_id: chatId,
+    codigo_hash: await huellaCodigoWeb(codigo),
+    expira_en: new Date(Date.now() + MINUTOS_CODIGO_WEB * 60_000).toISOString(),
+    creado_en: new Date().toISOString(),
+  });
+  if (error) {
+    console.error("CODIGO_WEB_ERROR:", error.message);
+    return await sendMessage(chatId, "⚠️ No pude crear tu código. Intenta de nuevo en un momento.");
+  }
+
+  await logConsulta({ chatId, userId, command: "/web", status: "ok" });
+  return await sendMessage(
+    chatId,
+    `🔐 <b>Tu código para entrar a la web</b>\n\n<code>${mostrarCodigoWeb(codigo)}</code>\n\n` +
+      `Escríbelo en la página o toca el botón. Vence en ${MINUTOS_CODIGO_WEB} minutos y sirve una sola vez.\n\n` +
+      "⚠️ No lo compartas: quien lo tenga puede ver tus documentos.",
+    // Va después de # para que el código no viaje al servidor de la página.
+    { inline_keyboard: [[{ text: "🌐 Entrar a la web", url: `${ORIGENES_WEB[0]}/#entrar?codigo=${codigo}` }]] },
+  );
+}
+
 /** Avisa a los administradores sin interrumpir el flujo del cliente si alguno
  * bloqueo el bot o Telegram falla: el pago ya quedo registrado. */
 async function avisarAdmins(texto: string, teclado?: Record<string, unknown>): Promise<void> {
@@ -6795,6 +6840,11 @@ async function handleCommand(
     if (!tieneAccesoActivo(estado)) {
       return await sendMessage(chatId, ACCESO_REQUERIDO_TEXTO, trialKeyboard());
     }
+  }
+
+  // "/start web" llega desde el botón de la página.
+  if (trimmed === "/web" || trimmed === "/start web") {
+    return await enviarCodigoWeb(chatId, userId, chatType);
   }
 
   const esComandoStart = trimmed === "/start" || trimmed.startsWith("/start ");

@@ -1,0 +1,157 @@
+/** Da forma a lo que ve la web. Solo sale lo que se nombra aquí: rutas internas
+ * de archivos, costos de IA y errores técnicos nunca se envían. */
+import { etiquetaVigencia } from "../_shared/vigencia.ts";
+import { nombrarNormas } from "../telegram-bot/nombre_norma.ts";
+
+// deno-lint-ignore no-explicit-any
+type Fila = Record<string, any>;
+
+export const ESTADOS_POES: Record<string, string> = {
+  pendiente_analisis: "Analizando",
+  cotizado: "Falta decidir la revisión",
+  confirmado_ia: "En revisión",
+  revisado: "Revisado",
+  cancelado: "Revisión cancelada",
+  error: "No se pudo procesar",
+};
+
+// El primero que coincide decide: una alerta de riesgos puede mencionar falsificados.
+const TIPOS_ALERTA: [RegExp, string, string][] = [
+  [/RIESGO|ACTUALIZACI[OÓ]N|RECOMENDACI/i, "seguridad", "Seguridad de uso"],
+  [/FALSIFIC/i, "falsificado", "Producto falsificado"],
+  [/RETIRO/i, "retiro", "Retiro del mercado"],
+  [/SIN REGISTRO SANITARIO/i, "sin_registro", "Sin registro sanitario"],
+  [/COMERCIALIZACI[OÓ]N/i, "venta_ilegal", "Venta ilegal"],
+];
+
+const ENCABEZADO_ALERTA =
+  /ALERTA\s+(?:DIGEMID\s+)?N\S{0,2}\s*\d+\s*[-–]\s*\d+\s+([\s\S]+?)\s+La\s+Direcci[oó]n\s+General/i;
+
+/** Asunto que DIGEMID escribe bajo el número de la alerta. El título guardado
+ * solo repite el número, así que no le dice nada a quien lee la lista. */
+export function asuntoAlerta(textoPagina: string | null | undefined): string | null {
+  const asunto = textoPagina?.match(ENCABEZADO_ALERTA)?.[1].replace(/\s+/g, " ").trim();
+  if (!asunto || asunto.length > 300) return null;
+  // Con cifras o iniciales suele haber marcas, dosis o empresas: se deja como en el original.
+  if (/\d|\bS\.\s?A\./.test(asunto)) return asunto;
+  const minusculas = asunto.toLowerCase().replace(/\b(oms|anmat|digemid|amdaa)\b/g, (sigla) => sigla.toUpperCase());
+  return minusculas[0].toUpperCase() + minusculas.slice(1);
+}
+
+const ORDEN_SEVERIDAD: Record<string, number> = { alta: 0, media: 1, baja: 2 };
+const lista = (valor: unknown): unknown[] => Array.isArray(valor) ? valor : [];
+const texto = (valor: unknown): string | null => typeof valor === "string" && valor.trim() ? valor : null;
+
+/** Solo http(s): un enlace guardado con otro esquema no debe llegar al navegador. */
+export function urlSegura(valor: unknown): string | null {
+  const url = texto(valor)?.trim();
+  return url && /^https?:\/\//i.test(url) ? url : null;
+}
+
+/** Una observación tiene respaldo si trae cita verificada o nace de un requisito validado.
+ * Es la misma regla del resumen que envía el bot (_resumen_chat). */
+export function tieneRespaldo(h: Fila): boolean {
+  return h.origen === "requisito_validado" || Boolean(h.cita);
+}
+
+export function vistaObservaciones(reporteIa: Fila | null | undefined) {
+  return lista(reporteIa?.hallazgos)
+    .map((h) => h as Fila)
+    .map((h) => ({
+      procedimiento: texto(h.procedimiento),
+      severidad: h.severidad in ORDEN_SEVERIDAD ? h.severidad as string : "baja",
+      descripcion: texto(h.descripcion) ?? "Observación sin descripción",
+      norma: texto(h.norma_ref),
+      articulo: texto(h.articulo),
+      cita: texto(h.cita),
+      pagina: Number(h.pagina ?? h.pagina_inicio) || null,
+      en_manual: texto(h.en_poes),
+      texto_actual: texto(h.texto_actual),
+      accion: texto(h.accion),
+      texto_propuesto: texto(h.texto_sugerido),
+      evidencia: lista(h.evidencia).filter((e) => texto(e)),
+      respaldada: tieneRespaldo(h),
+    }))
+    .sort((a, b) =>
+      Number(b.respaldada) - Number(a.respaldada) ||
+      ORDEN_SEVERIDAD[a.severidad] - ORDEN_SEVERIDAD[b.severidad] ||
+      (a.pagina ?? 1e6) - (b.pagina ?? 1e6)
+    );
+}
+
+export function vistaDocumento(f: Fila) {
+  return {
+    id: f.id,
+    nombre: f.file_name,
+    estado: f.estado,
+    estado_texto: ESTADOS_POES[f.estado] ?? "En proceso",
+    paginas: f.total_paginas ?? null,
+    subido: f.created_at,
+    revisado: f.ultima_revision_ia_en ?? null,
+  };
+}
+
+export function vistaDetalle(f: Fila) {
+  const m: Fila = f.reporte_mecanico ?? {};
+  const revisado = f.estado === "revisado";
+  const observaciones = revisado ? vistaObservaciones(f.reporte_ia) : [];
+  const avance: Fila | null = f.avance ?? null;
+  return {
+    ...vistaDocumento(f),
+    precio: f.estado === "cotizado" ? Number(f.cotizacion?.precio_pen) || null : null,
+    analisis: f.reporte_mecanico
+      ? {
+        lectura_pct: m.lectura_pct ?? null,
+        procedimientos: lista(m.procedimientos).length,
+        incompletos: lista(m.incompletos),
+        indice: lista(m.indice_inconsistente),
+        vigencia_vencida: lista(m.vigencia_vencida),
+        avisos: lista(m.avisos),
+      }
+      : null,
+    observaciones,
+    sin_revisar: revisado ? lista(f.reporte_ia?.errores).length : 0,
+    avance: avance
+      ? {
+        levantadas: lista(avance.lev).length,
+        por_confirmar: lista(avance.conf).length,
+        no_aplica: lista(avance.na).length,
+      }
+      : null,
+    informe: Boolean(f.informe_path),
+  };
+}
+
+export function vistaAlerta(f: Fila) {
+  const asunto = asuntoAlerta((lista(f.digemid_documento_paginas)[0] as Fila | undefined)?.text_content);
+  const tipo = TIPOS_ALERTA.find(([patron]) => asunto && patron.test(asunto));
+  return {
+    clave: f.document_key,
+    titulo: asunto ?? f.title,
+    fecha: f.published_date,
+    tipo: tipo?.[1] ?? null,
+    tipo_texto: tipo?.[2] ?? null,
+    pdf: urlSegura(f.file_url),
+    ficha: urlSegura(f.detail_url),
+  };
+}
+
+export function vistaNorma(f: Fila) {
+  return {
+    clave: f.document_key,
+    titulo: f.titulo,
+    anio: f.anio ?? null,
+    fecha: f.fecha_publicacion ?? null,
+    estado: f.estado_vigencia ?? "sin_verificar",
+    estado_texto: etiquetaVigencia(f.estado_vigencia),
+    por: texto(nombrarNormas(f.vigencia_norma_fuente ?? "")),
+    nota: texto(f.vigencia_observacion),
+    enlace: urlSegura(f.source_url) ?? urlSegura(f.pdf_url),
+  };
+}
+
+/** Deja la búsqueda en letras, números y separadores simples: así no puede
+ * alterar el filtro que se envía a la base. */
+export function limpiarBusqueda(valor: string | null): string {
+  return (valor ?? "").normalize("NFC").replace(/[^\p{L}\p{N}\s./°-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+}

@@ -1,0 +1,46 @@
+# Web de RegAlert (etapa de consulta)
+
+La persona entra con su cuenta de Telegram y ve sus POES, las observaciones de la
+revisión, las alertas y las normas. Solo lee: para subir, pagar o cambiar algo usa el bot.
+
+| Parte | Dónde | Qué hace |
+|---|---|---|
+| Página | `web/` | Sitio estático, sin compilación ni claves |
+| Función | `supabase/functions/web-api/` | Comprueba la cuenta y entrega solo los datos de esa persona |
+| Informe | `guardar_informe_pdf` en `scripts/poes_integracion.py` | Guarda el PDF de las revisiones nuevas en el bucket privado |
+
+La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manual y pagos inventados; las alertas y normas son públicas. No consulta la base. Los planes están en `web/planes.js` y una prueba falla si los nombres o precios dejan de coincidir con el bot. Las capturas de `web/imagenes/` salen de la demostración.
+
+## Seguridad
+
+- El bot entrega en el chat privado un código de 8 caracteres (`/web`). Vence en 10 minutos, sirve una vez y en la base solo queda su huella. La sesión dura 8 horas y vive solo en la pestaña.
+- Google es un atajo opcional. La primera vez pide también el código del bot, para saber de quién son los documentos. Solo se guarda el identificador que da Google, sin correo ni nombre.
+- El chat sale de la sesión firmada, nunca de lo que envía el navegador, y todas las consultas de POES y pagos se filtran por él.
+- Solo entran cuentas personales activas en `digemid_bot_usuarios`. Se comprueba en cada pedido.
+- Los archivos se abren con enlaces que vencen en 5 minutos.
+- La búsqueda de alertas usa el texto del PDF oficial. No usa los lotes de `digemid_alerta_productos`, que tienen errores de lectura.
+
+## Activación
+
+Fusionar a `main` despliega el bot, que empieza a responder `/web`. La función `web-api` se despliega aparte.
+
+1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql` y `supabase/sql/2026_12_30_entrada_web.sql`.
+2. Fusionar el PR, para que el bot entregue códigos.
+3. Ejecutar el workflow manual "Deploy web-api".
+4. En `web/config.js`, cambiar `entrada` a `true`. Cloudflare Pages publica la carpeta `web` sin compilar.
+5. Entrar y revisar documentos, archivos, alertas y normas.
+
+No hay secretos nuevos: la clave de las sesiones se deriva de la clave de servicio que Supabase ya entrega a la función.
+
+**Google (opcional).** En Google Cloud, crear un Client ID de tipo "Aplicación web" con origen `https://<sitio>` y redirección `https://<sitio>/entrar`, y publicar la pantalla de consentimiento. Poner el Client ID en `CLIENTE_GOOGLE` (`web-api/ajustes.ts`) y en `clienteGoogle` (`web/config.js`). No se usa el Client Secret.
+
+**Prueba.** Con `EN_PRUEBA` en `true` solo entran las cuentas de `ADMIN_CHAT_IDS`, y el bot solo les da código a ellas. Para abrirla a todos, cambiarlo a `false`, pasar `/web` a los comandos de usuario y volver a desplegar el bot y la función.
+
+Para apagar la web, borrar la función `web-api`: el bot sigue igual.
+
+## Pruebas
+
+```bash
+deno test supabase/functions/web-api/web_api.test.ts
+python -m unittest tests.test_poes_informe_guardado
+```

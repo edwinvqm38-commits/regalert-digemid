@@ -34,6 +34,7 @@ from scripts.poes_integracion import (  # noqa: E402
     enviar_mensaje_telegram_chat,
     escapar_html,
     get_supabase,
+    guardar_informe_pdf,
     load_env,
     nombre_archivo_informe,
     verificar_enlaces,
@@ -170,6 +171,7 @@ def _entregar_informe(supabase, fila: dict, reporte_ia_texto: str) -> None:
         pdf = generar_pdf_informe(documento, titulo)
         html_bytes = documento.encode("utf-8")
         if pdf:
+            guardar_informe_pdf(supabase, fila, pdf)
             # El PDF es el principal (listo para imprimir en A4); el HTML va aparte, con casillas interactivas.
             enviado = enviar_documento_telegram_chat(
                 chat_id, nombre_archivo_informe(titulo, "pdf"), pdf, _resumen_chat(ia), "application/pdf"

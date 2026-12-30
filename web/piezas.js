@@ -15,6 +15,7 @@ const TRAZOS = {
   sigue: "M9 6l6 6-6 6",
   ok: "M5 12l5 5 9-10",
   candado: "M6 11h12v9H6zM9 11V8a3 3 0 016 0v3",
+  clip: "M19 11l-7 7a4.5 4.5 0 01-6.4-6.4l7.5-7.5a3 3 0 014.3 4.3l-7.5 7.4a1.5 1.5 0 01-2.1-2.1l6.7-6.7",
   salir: "M10 4H5v16h5M14 8l4 4-4 4M18 12H9",
 };
 export const icono = (nombre) => `<svg class="icono" viewBox="0 0 24 24" aria-hidden="true"><path d="${TRAZOS[nombre]}"/></svg>`;

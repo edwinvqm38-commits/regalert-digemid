@@ -34,7 +34,7 @@ OBSERVACIONES.forEach((o, i) => Object.assign(o, { i, estado: { 2: "por_confirma
 const hace = (dias) => new Date(Date.now() - dias * 864e5).toISOString();
 const documento = (id, nombre, estado, estado_texto, paginas, dias, otros = {}) => ({
   id, nombre, estado, estado_texto, paginas, subido: hace(dias), revisado: null, precio: null, analisis: null,
-  observaciones: [], sin_revisar: 0, revisable: null, pago_en_verificacion: false, informe: false, ...otros,
+  observaciones: [], sin_revisar: 0, revisable: null, pago_en_verificacion: false, sustentos: [], informe: false, ...otros,
 });
 const analisis = (procedimientos, otros = {}) => ({ lectura_pct: 100, procedimientos, incompletos: [], indice: [], vigencia_vencida: [], avisos: [], ...otros });
 
@@ -42,6 +42,7 @@ const DOCUMENTOS = [
   documento("poes-almacen", "poes-almacenamiento.pdf", "cotizado", "Falta decidir la revisión", 16, 1, { precio: 12, revisable: true, analisis: analisis(4) }),
   documento("manual", MANUAL, "revisado", "Revisado", 34, 6, {
     revisado: hace(5), observaciones: OBSERVACIONES,
+    sustentos: [{ id: "base-legal", observacion: 2, nombre: "base-legal-actualizada.pdf", foto: false, subido: hace(1) }],
     analisis: analisis(9, { indice: ["El índice ubica Limpieza en la página 20 y empieza en la 21"] }),
   }),
   documento("poes-dispensacion", "poes-dispensacion.pdf", "confirmado_ia", "En revisión", 12, 0, { analisis: analisis(3) }),

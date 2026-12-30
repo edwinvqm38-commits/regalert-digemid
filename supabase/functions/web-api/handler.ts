@@ -1,5 +1,5 @@
 /** Rutas de la web de RegAlert. De un documento solo se puede cambiar el estado de
- * sus observaciones.
+ * sus observaciones y los archivos que las sustentan.
  *
  * Cada consulta de documentos y pagos lleva el chat de la sesión, que sale del
  * token firmado y nunca de lo que envía el navegador. */
@@ -11,8 +11,9 @@ import {
   leerSesion,
   leerVinculo,
 } from "./auth.ts";
+import { limpiarNombre, MAX_ARCHIVO, MAX_POR_CUENTA, MAX_POR_OBSERVACION, tipoDeArchivo } from "./sustentos.ts";
 import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
-import { ESTADOS_OBSERVACION, limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma } from "./vistas.ts";
+import { ESTADOS_OBSERVACION, limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma, vistaSustento } from "./vistas.ts";
 import { conceptoPoes, suscripcionVigente } from "../telegram-bot/suscripcion.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -34,8 +35,12 @@ export interface Datos {
   documentos(chatId: string): Promise<Fila[]>;
   documento(chatId: string, id: string): Promise<Fila | null>;
   guardarAvance(chatId: string, id: string, avance: Fila): Promise<void>;
+  /** Todos los de la cuenta: hacen falta para el límite de espacio. */
+  sustentos(chatId: string): Promise<Fila[]>;
+  guardarSustento(fila: Fila, bytes: Uint8Array, mime: string): Promise<void>;
+  quitarSustento(chatId: string, fila: Fila): Promise<void>;
   textoPagina(chatId: string, id: string, numero: number): Promise<string | null>;
-  enlaceArchivo(ruta: string): Promise<string | null>;
+  enlaceArchivo(ruta: string, bucket?: "sustentos"): Promise<string | null>;
   alertas(busqueda: string, desde: number, hasta: number): Promise<Pagina>;
   alerta(clave: string): Promise<{ fila: Fila; texto: string } | null>;
   normas(busqueda: string, estado: string, desde: number, hasta: number): Promise<Pagina>;
@@ -110,7 +115,10 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     }
     const quitaGoogle = request.method === "DELETE" && ruta.length === 1 && ruta[0] === "google";
     const marca = request.method === "POST" && ruta.length === 3 && ruta[0] === "documentos" && ruta[2] === "avance";
-    if (request.method !== "GET" && !quitaGoogle && !marca) return error(405, "Método no permitido");
+    const enSustentos = ruta[0] === "documentos" && ruta[2] === "sustentos";
+    const sube = request.method === "POST" && enSustentos && ruta.length === 3;
+    const quita = request.method === "DELETE" && enSustentos && ruta.length === 4;
+    if (request.method !== "GET" && !quitaGoogle && !marca && !sube && !quita) return error(405, "Método no permitido");
 
     const chatId = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
     if (!chatId) return error(401, "Tu sesión terminó. Vuelve a entrar.");
@@ -177,10 +185,26 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         });
         return responder(200, { observacion: i, estado });
       }
+      if (sube) return await subirSustento(request, url, dep, chatId, fila, responder, error);
+      if (sub === "sustentos" && ruta.length === 4) {
+        const sustento = (await dep.datos.sustentos(chatId)).find((s) => s.id === extra && s.poes_id === fila.id);
+        if (!sustento) return error(404, "No encontramos ese archivo");
+        if (quita) {
+          await dep.datos.quitarSustento(chatId, sustento);
+          return responder(200, { id: extra });
+        }
+        const enlace = await dep.datos.enlaceArchivo(sustento.ruta, "sustentos");
+        return enlace ? responder(200, { enlace }) : error(404, "Ese archivo no está disponible");
+      }
       if (ruta.length === 2) {
+        const sustentos = fila.estado === "revisado" ? await dep.datos.sustentos(chatId) : [];
         const reportado = fila.estado === "cotizado" &&
           (await dep.datos.pagos(chatId)).some((p) => p.nivel === conceptoPoes(id.toLowerCase()) && p.estado === "pendiente");
-        return responder(200, { ...vistaDetalle(fila), pago_en_verificacion: reportado });
+        return responder(200, {
+          ...vistaDetalle(fila),
+          pago_en_verificacion: reportado,
+          sustentos: sustentos.filter((s) => s.poes_id === fila.id).map(vistaSustento),
+        });
       }
       if (ruta.length === 3 && (sub === "archivo" || sub === "informe")) {
         const camino = sub === "archivo" ? fila.storage_path : fila.informe_path;
@@ -226,6 +250,45 @@ async function leerCuerpo(request: Request): Promise<Fila | null> {
   } catch {
     return null;
   }
+}
+
+async function subirSustento(
+  request: Request, url: URL, dep: Dependencias, chatId: string, fila: Fila, responder: Responder, error: Rechazar,
+): Promise<Response> {
+  const pedida = url.searchParams.get("observacion") ?? "";
+  const observacion = /^\d{1,5}$/.test(pedida) ? Number(pedida) : -1;
+  if (fila.estado !== "revisado" || !fila.reporte_ia?.hallazgos?.[observacion]) return error(404, "No encontramos esa observación");
+
+  const grande = "El archivo pesa más de 10 MB. Comprime el PDF o sube solo las páginas necesarias.";
+  // El tamaño declarado evita leer entero un archivo que se va a rechazar.
+  const declarado = Number(request.headers.get("Content-Length") ?? 0);
+  if (declarado > MAX_ARCHIVO) return error(413, grande);
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.length > MAX_ARCHIVO) return error(413, grande);
+  const tipo = tipoDeArchivo(bytes);
+  if (!tipo) return error(415, "Solo se aceptan archivos PDF o fotos.");
+
+  const previos = await dep.datos.sustentos(chatId);
+  if (previos.filter((s) => s.poes_id === fila.id && s.observacion === observacion).length >= MAX_POR_OBSERVACION) {
+    return error(409, `Esta observación ya tiene ${MAX_POR_OBSERVACION} archivos. Quita uno para subir otro.`);
+  }
+  if (previos.reduce((suma, s) => suma + s.bytes, bytes.length) > MAX_POR_CUENTA) {
+    return error(409, "Llegaste al espacio máximo de tu cuenta (50 MB). Quita archivos que ya no necesites.");
+  }
+
+  const id = crypto.randomUUID();
+  const sustento = {
+    id,
+    poes_id: fila.id,
+    chat_id: chatId,
+    observacion,
+    nombre: limpiarNombre(url.searchParams.get("nombre"), tipo),
+    ruta: `${chatId}/${fila.id}/${id}.${tipo.extension}`,
+    bytes: bytes.length,
+    creado_en: new Date().toISOString(),
+  };
+  await dep.datos.guardarSustento(sustento, bytes, tipo.mime);
+  return responder(200, vistaSustento(sustento));
 }
 
 type Responder = (estado: number, cuerpo: unknown) => Response;

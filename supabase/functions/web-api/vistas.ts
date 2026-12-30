@@ -122,6 +122,10 @@ export function vistaDetalle(f: Fila) {
   };
 }
 
+export function vistaSustento(f: Fila) {
+  return { id: f.id, observacion: f.observacion, nombre: f.nombre, foto: String(f.ruta).endsWith(".jpg"), subido: f.creado_en };
+}
+
 export function vistaAlerta(f: Fila) {
   const asunto = asuntoAlerta((lista(f.digemid_documento_paginas)[0] as Fila | undefined)?.text_content);
   const tipo = TIPOS_ALERTA.find(([patron]) => asunto && patron.test(asunto));

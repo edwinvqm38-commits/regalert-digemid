@@ -51,6 +51,9 @@ function datos(cambios: Partial<Datos> = {}): Datos {
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
     guardarAvance: () => Promise.resolve(),
+    sustentos: () => Promise.resolve([]),
+    guardarSustento: () => Promise.resolve(),
+    quitarSustento: () => Promise.resolve(),
     textoPagina: (c, id, n) => Promise.resolve(propio(c, id) && n === 2 ? "texto de la página" : null),
     enlaceArchivo: (ruta) => Promise.resolve(`https://firmado.example/${ruta}`),
     alertas: () => Promise.resolve({ filas: [], total: 0 }),
@@ -146,6 +149,45 @@ Deno.test("el estado de una observación se guarda por su posición y solo en el
 
   const vista = vistaDetalle({ ...FILA, avance: { web: { 1: "levantada" } } }).observaciones;
   assert.deepEqual(vista.map((o) => [o.i, o.estado]), [[1, "levantada"], [0, "pendiente"]]);
+});
+
+Deno.test("el sustento se guarda solo en una observación propia y según su contenido real", async () => {
+  // Base en memoria: 100 es dueña de DOC y 200 no tiene documentos.
+  let filas: Record<string, unknown>[] = [];
+  const d = dep({
+    datos: datos({
+      sustentos: (c) => Promise.resolve(filas.filter((f) => f.chat_id === c)),
+      guardarSustento: (f) => (filas.push(f), Promise.resolve()),
+      quitarSustento: (c, f) => (filas = filas.filter((x) => !(x.chat_id === c && x.id === f.id)), Promise.resolve()),
+    }),
+  });
+  const pdf = new TextEncoder().encode("%PDF-1.7 prueba");
+  const foto = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1]);
+  const base = `/documentos/${DOC}/sustentos`;
+  const subir = (chat: string, consulta: string, body: BodyInit) => pedir(`${base}?${consulta}`, chat, d, { method: "POST", body });
+
+  const { estado, cuerpo } = await subir("100", "observacion=1&nombre=../../acta%20firmada.pdf", pdf);
+  assert.equal(estado, 200);
+  assert.deepEqual([cuerpo.observacion, cuerpo.nombre, cuerpo.foto], [1, ".. .. acta firmada.pdf", false]);
+  assert.equal(filas[0].ruta, `100/${DOC}/${cuerpo.id}.pdf`);
+  assert.ok(!JSON.stringify(cuerpo).includes("ruta"));
+  assert.equal((await subir("100", "observacion=1", foto)).cuerpo.foto, true);
+
+  assert.equal((await subir("200", "observacion=1", pdf)).estado, 404);
+  for (const o of ["", "9", "-1", "1e0", "__proto__"]) assert.equal((await subir("100", `observacion=${o}`, pdf)).estado, 404, o);
+  assert.equal((await subir("100", "observacion=1&nombre=a.pdf", "<script>alert(1)</script>")).estado, 415);
+  assert.equal((await subir("100", "observacion=1", new Uint8Array(10 * 1024 * 1024 + 1))).estado, 413);
+
+  assert.equal((await pedir(`/documentos/${DOC}`, "100", d)).cuerpo.sustentos.length, 2);
+  assert.match((await pedir(`${base}/${cuerpo.id}`, "100", d)).cuerpo.enlace, /^https:/);
+  for (const method of ["GET", "DELETE"]) assert.equal((await pedir(`${base}/${cuerpo.id}`, "200", d, { method })).estado, 404, method);
+
+  for (let n = 0; n < 3; n++) assert.equal((await subir("100", "observacion=1", pdf)).estado, 200);
+  assert.equal((await subir("100", "observacion=1", pdf)).estado, 409, "cinco por observación");
+  assert.equal((await pedir(`${base}/${cuerpo.id}`, "100", d, { method: "DELETE" })).estado, 200);
+  assert.equal((await subir("100", "observacion=1", pdf)).estado, 200);
+  filas[0].bytes = 50 * 1024 * 1024;
+  assert.equal((await subir("100", "observacion=0", pdf)).estado, 409, "espacio de la cuenta");
 });
 
 Deno.test("solo se ofrece pagar una revisión posible y que no esté pagada", async () => {

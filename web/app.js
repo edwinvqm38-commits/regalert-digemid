@@ -1,11 +1,13 @@
 // Web de RegAlert: muestra lo que ya hay, deja levantar las observaciones de un
 // manual y envía al bot de Telegram para subir o pagar.
+import { prepararArchivo } from "./archivos.js";
 import { aro, envase, HOJA } from "./dibujos.js";
 import { enBot, esc, externo, icono, LOGO, marca } from "./piezas.js";
 import { PLANES } from "./planes.js";
 import { chatDelPlan, ingreso, portada, RECORRIDO } from "./portada.js";
 import {
   abrirDemo,
+  cambiarArchivo,
   cerrarSesion,
   configurada,
   enDemo,
@@ -237,7 +239,8 @@ function pintarObservaciones() {
 function observacion(o) {
   const [nombre, tono, plazo] = SEVERIDAD[o.severidad];
   const abierta = o.i === doc.abierta;
-  const lugar = [o.procedimiento, o.pagina && `página ${o.pagina}`].filter(Boolean).join(", ");
+  const archivos = sustentosDe(o.i).length;
+  const lugar = [o.procedimiento, o.pagina && `página ${o.pagina}`, archivos && plural(archivos, "archivo de sustento", "archivos de sustento")].filter(Boolean).join(", ");
   const norma = [o.norma, o.articulo].filter(Boolean).join(", ");
   const detalle = !abierta ? "" : `<div class="detalle">${
     ficha([
@@ -249,12 +252,39 @@ function observacion(o) {
       ["Evidencia que debes tener", o.evidencia.length && `<ul>${o.evidencia.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`],
       ["Plazo sugerido", plazo],
     ])
-  }${o.pagina ? mesa() : ""}${
+  }${o.pagina ? mesa() : ""}${sustento(o.i)}${
     o.estado === "levantada" ? "" : `<button class="principal" data-hacer="levantar">Marcar levantada y seguir</button>`
   }</div>`;
   return `<div class="obs ${abierta ? "abierta" : ""}">${marca(nombre, tono)}<button data-hacer="observacion" data-i="${o.i}" aria-expanded="${abierta}">${esc(o.descripcion)}<small>${esc(lugar)}</small></button><select class="${o.estado}" data-estado="${o.i}" aria-label="Estado de: ${esc(o.descripcion)}">${
     Object.entries(ESTADO_OBS).map(([k, [t]]) => `<option value="${k}" ${k === o.estado ? "selected" : ""}>${t}</option>`).join("")
   }</select>${detalle}</div>`;
+}
+
+const sustentosDe = (i) => doc.d.sustentos.filter((s) => s.observacion === i);
+const sustento = (i) =>
+  `<div class="sustento"><h3>Tu sustento</h3>${
+    sustentosDe(i).map((s) =>
+      `<div>${icono("clip")}<span>${esc(s.nombre)}<small>Subido el ${fecha(s.subido)}</small></span><button data-hacer="abrir" data-que="sustentos/${esc(s.id)}">Abrir</button><button data-hacer="quitar-sustento" data-id="${esc(s.id)}" aria-label="Quitar ${esc(s.nombre)}">Quitar</button></div>`
+    ).join("")
+  }<label class="boton">${icono("clip")}<span>Subir PDF o foto</span><input class="oculto" type="file" accept="application/pdf,image/*" multiple data-sustento="${i}"></label><small>Hasta 5 archivos de 10 MB. Que la hoja salga completa, derecha y con buena luz. Tapa los datos de pacientes.</small></div>`;
+
+async function subirSustentos(campo) {
+  const { d, id } = doc;
+  const i = Number(campo.dataset.sustento);
+  const elegidos = [...campo.files];
+  campo.disabled = true;
+  try {
+    for (const [n, elegido] of elegidos.entries()) {
+      campo.previousElementSibling.textContent = elegidos.length > 1 ? `Subiendo ${n + 1} de ${elegidos.length}…` : "Subiendo…";
+      const { archivo, nombre } = await prepararArchivo(elegido).catch((error) => {
+        throw Object.assign(error, { estado: 0 });
+      });
+      d.sustentos.push(await cambiarArchivo("POST", `/documentos/${encodeURIComponent(id)}/sustentos?${new URLSearchParams({ observacion: i, nombre })}`, archivo));
+    }
+    avisar(plural(elegidos.length, "archivo guardado", "archivos guardados"));
+  } finally {
+    if (doc?.d === d) pintarObservaciones();
+  }
 }
 
 /** Los cambios se guardan de uno en uno, en orden: dos toques seguidos no se pisan. */
@@ -542,6 +572,18 @@ const ACCIONES = {
     await guardado;
     avisar("Marcada como levantada");
   },
+  "quitar-sustento": async (b) => {
+    if (!confirm("¿Quitar este archivo? Se borrará de RegAlert.")) return;
+    const { d, id } = doc;
+    b.disabled = true;
+    try {
+      await cambiarArchivo("DELETE", `/documentos/${encodeURIComponent(id)}/sustentos/${b.dataset.id}`);
+      d.sustentos = d.sustentos.filter((s) => s.id !== b.dataset.id);
+      avisar("Archivo quitado");
+    } finally {
+      if (doc?.d === d) pintarObservaciones();
+    }
+  },
   copiar: async () => {
     await navigator.clipboard.writeText(buscarObservacion(doc.abierta).texto_propuesto);
     avisar("Texto copiado");
@@ -598,6 +640,7 @@ document.addEventListener("input", ({ target }) => {
 });
 document.addEventListener("change", ({ target }) => {
   if (target.id === "estado") irConFiltros({ estado: target.value });
+  if (target.dataset.sustento && target.files.length) intentar(() => subirSustentos(target));
   if (target.dataset.estado) {
     intentar(async () => {
       const guardado = guardarEstado(Number(target.dataset.estado), target.value);

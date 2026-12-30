@@ -80,7 +80,6 @@ import {
 import { parseSupabaseStorageObjectUrl } from "./revision_pdf_source.ts";
 import { createTelegramWebhookHandler } from "./webhook_handler.ts";
 import {
-  calcularFechaFinPago,
   conceptoPoes,
   conceptoRecarga,
   consultasDeRecarga,
@@ -90,12 +89,14 @@ import {
   poesIdDeConcepto,
   limiteDiarioPlan,
   NIVEL_LIMITES_DIARIOS,
+  NIVEL_PRECIOS,
   RECARGA_CONSULTAS,
   RECARGA_PRECIO,
   saldoRecarga,
   SEMANA_MS,
   suscripcionVigente,
 } from "./suscripcion.ts";
+import { guardarPlan, quitarPlan, resolverPago } from "../_shared/pagos.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 
@@ -126,9 +127,6 @@ const PRUEBA_IA_CONSULTAS_DIA = 2;
 // lo gastan ni dependen de el: solo rige el cupo de cada plan.
 const LIMITE_DIARIO_COMPARTIDO = 300;
 
-// Dias que da cada pago mensual.
-const DIAS_PLAN = 30;
-
 // Duracion maxima (segundos) de nota de voz por plan: una consulta hablada
 // real rara vez pasa de 20-30s, y esto evita audios larguisimos que salen
 // mas caros de transcribir. Los administradores no tienen limite.
@@ -137,13 +135,6 @@ const NIVEL_LIMITE_VOZ_SEGUNDOS: Record<string, number> = {
   basico: 30,
   consultoria: 60,
   empresarial: 120,
-};
-
-const NIVEL_PRECIOS: Record<string, number> = {
-  gratis: 0,
-  basico: 29,
-  consultoria: 79,
-  empresarial: 199,
 };
 
 // TTS de Gemini es de pago (no free tier), por eso el audio de una respuesta
@@ -6485,26 +6476,6 @@ async function detallePagoPendiente(
   };
 }
 
-/** Pago de un POES verificado: recien aqui se encola la revision con IA. Acepta
- * tambien "cancelado" porque el cliente pudo tocar Cancelar despues de pagar. */
-async function confirmarPagoPoes(chatId: string, poesId: string): Promise<{ message: string } | null> {
-  const { data: filas, error } = await supabase
-    .from("digemid_poes")
-    .update({ estado: "confirmado_ia", updated_at: new Date().toISOString() })
-    .eq("id", poesId)
-    .eq("chat_id", chatId)
-    .in("estado", ["cotizado", "cancelado"])
-    .select("id");
-
-  if (error) return error;
-  if (!filas?.length) {
-    return { message: "ese POES ya fue pagado o no existe. Si es un pago doble, recházalo y devuelve el dinero." };
-  }
-
-  await dispararWorkflowPoes("digemid-poes-revisar-confirmados.yml");
-  return null;
-}
-
 async function reportarPagoYape(
   chatId: string,
   userId: string | undefined,
@@ -6629,54 +6600,14 @@ async function avisarAdmins(texto: string, teclado?: Record<string, unknown>): P
   }
 }
 
-/** Activa o renueva el plan de un pago confirmado (ver calcularFechaFinPago). */
-async function activarPlanPagado(
-  targetChatId: string,
-  nivel: string,
-): Promise<{ fechaFin: string; error: { message: string } | null }> {
-  const { data: actual, error } = await supabase
-    .from("digemid_suscripciones")
-    .select("nivel, estado, fecha_fin")
-    .eq("telegram_chat_id", targetChatId)
-    .maybeSingle();
-
-  if (error) return { fechaFin: "", error };
-
-  const { isoDate } = getLimaDateParts();
-  const fechaFin = calcularFechaFinPago(actual, nivel, isoDate, DIAS_PLAN);
-  return await guardarSuscripcion(targetChatId, nivel, fechaFin, "yape");
-}
-
 async function activarSuscripcion(
   targetChatId: string,
   nivel: string,
   dias: number,
   metodoPago?: string,
-): Promise<{ fechaFin: string; error: { message: string } | null }> {
+) {
   const { isoDate } = getLimaDateParts();
-  return await guardarSuscripcion(targetChatId, nivel, shiftIsoDate(isoDate, dias), metodoPago);
-}
-
-async function guardarSuscripcion(
-  targetChatId: string,
-  nivel: string,
-  fechaFin: string,
-  metodoPago?: string,
-): Promise<{ fechaFin: string; error: { message: string } | null }> {
-  const { isoDate } = getLimaDateParts();
-  const { error } = await supabase.from("digemid_suscripciones").upsert(
-    {
-      telegram_chat_id: targetChatId,
-      nivel,
-      estado: "activo",
-      fecha_inicio: isoDate,
-      fecha_fin: fechaFin,
-      metodo_pago: metodoPago ?? null,
-    },
-    { onConflict: "telegram_chat_id" },
-  );
-
-  return { fechaFin, error };
+  return await guardarPlan(supabase, { chatId: targetChatId, nivel, dias, hoy: isoDate, metodoPago });
 }
 
 async function getAlertDetail(alertNumber: string) {
@@ -8097,10 +8028,7 @@ async function handleCommand(
       return await sendMessage(chatId, "Uso:\n<code>/desactivar chat_id</code>");
     }
 
-    const { error } = await supabase
-      .from("digemid_suscripciones")
-      .update({ estado: "cancelado" })
-      .eq("telegram_chat_id", targetChatId);
+    const { error } = await quitarPlan(supabase, { chatId: targetChatId });
 
     if (error) {
       return await sendMessage(chatId, `⚠️ Error al desactivar: ${escapeHtml(error.message)}`);
@@ -8714,122 +8642,17 @@ async function handleCallback(update: TelegramUpdate) {
       return await sendMessage(chatId, "⛔ No autorizado.");
     }
 
-    const aprobar = data.startsWith("pago:confirmar:");
-    const pagoId = data.split(":")[2];
+    const resultado = await resolverPago(supabase, {
+      pagoId: data.split(":")[2],
+      aprobar: data.startsWith("pago:confirmar:"),
+      admin: chatId,
+      hoy: getLimaDateParts().isoDate,
+      soporte: textoSoporte(),
+      avisarCliente: (destino, texto) => sendMessage(destino, texto),
+      iniciarRevision: () => dispararWorkflowPoes("digemid-poes-revisar-confirmados.yml"),
+    });
 
-    const { data: pago, error: pagoError } = await supabase
-      .from("digemid_pagos_yape")
-      .select("id, chat_id, nivel, monto_esperado, estado")
-      .eq("id", pagoId)
-      .maybeSingle();
-
-    if (pagoError || !pago) {
-      return await sendMessage(chatId, "⚠️ No encontré ese pago (¿ya fue procesado?).");
-    }
-
-    if (pago.estado !== "pendiente") {
-      return await sendMessage(chatId, `⚠️ Ese pago ya estaba <b>${escapeHtml(pago.estado)}</b>.`);
-    }
-
-    // Solo un clic puede sacar el pago de "pendiente": si dos administradores (o
-    // un doble toque) llegan a la vez, el segundo no actualiza ninguna fila.
-    const { data: tomados, error: tomarError } = await supabase
-      .from("digemid_pagos_yape")
-      .update({
-        estado: aprobar ? "confirmado" : "rechazado",
-        confirmado_at: new Date().toISOString(),
-        confirmado_por: chatId,
-      })
-      .eq("id", pagoId)
-      .eq("estado", "pendiente")
-      .select("id");
-
-    if (tomarError) {
-      return await sendMessage(chatId, `⚠️ No pude guardar el cambio, intenta de nuevo: ${escapeHtml(tomarError.message)}`);
-    }
-
-    if (!tomados?.length) {
-      return await sendMessage(chatId, "⚠️ Ese pago ya fue procesado.");
-    }
-
-    // El aviso al cliente no debe impedir que el administrador vea el resultado.
-    const avisarCliente = async (texto: string): Promise<string> => {
-      try {
-        await sendMessage(pago.chat_id, texto);
-        return "";
-      } catch (error) {
-        console.error("AVISO_CLIENTE_ERROR:", error);
-        return "\n\n⚠️ No pude avisarle al cliente por Telegram.";
-      }
-    };
-
-    if (!aprobar) {
-      // El próximo /pague corrige este mismo pago, también si se reportó desde la web.
-      const { error: retomarError } = await supabase
-        .from("digemid_bot_usuarios")
-        .update({ pago_pendiente_nivel: pago.nivel })
-        .eq("telegram_chat_id", pago.chat_id);
-      if (retomarError) console.error("PAGO_RECHAZADO_RETOMAR_ERROR:", retomarError.message);
-
-      const nota = await avisarCliente(
-        `⚠️ No pudimos verificar tu pago. Revisa el número de operación en Yape y envíalo con <code>/pague</code>, o ${textoSoporte()}.`,
-      );
-      return await sendMessage(chatId, `❌ Pago rechazado.${nota}`);
-    }
-
-    const poesId = poesIdDeConcepto(pago.nivel);
-    // Una recarga no activa nada: su saldo sale de los pagos confirmados.
-    const recarga = consultasDeRecarga(pago.nivel);
-    const { fechaFin, error } = recarga
-      ? { fechaFin: "", error: null }
-      : poesId
-      ? { fechaFin: "", error: await confirmarPagoPoes(pago.chat_id, poesId) }
-      : await activarPlanPagado(pago.chat_id, pago.nivel);
-
-    if (error) {
-      // Se devuelve a "pendiente" para que el mismo boton sirva para reintentar.
-      const { error: revertirError } = await supabase
-        .from("digemid_pagos_yape")
-        .update({ estado: "pendiente", confirmado_at: null, confirmado_por: null })
-        .eq("id", pagoId);
-
-      return await sendMessage(
-        chatId,
-        `⚠️ No se activó el pago: ${escapeHtml(error.message)}\n\n` +
-          (revertirError && poesId
-            ? "Tampoco pude devolverlo a pendiente: revísalo en la tabla de pagos."
-            : revertirError
-            ? `Actívalo a mano con <code>/activar ${escapeHtml(pago.chat_id)} ${escapeHtml(pago.nivel)} ${DIAS_PLAN} yape</code>.`
-            : "El pago sigue pendiente: toca <b>Confirmar pago</b> otra vez."),
-      );
-    }
-
-    await supabase
-      .from("digemid_bot_usuarios")
-      .update({ pago_pendiente_nivel: null })
-      .eq("telegram_chat_id", pago.chat_id)
-      .eq("pago_pendiente_nivel", pago.nivel);
-
-    if (recarga) {
-      const nota = await avisarCliente(
-        `✅ Pago verificado. Sumamos <b>${recarga} consultas</b> a tu cuenta; se usan solo cuando se te acaba el cupo de tu plan.`,
-      );
-      return await sendMessage(chatId, `✅ Recarga de ${recarga} consultas confirmada para <code>${escapeHtml(pago.chat_id)}</code>.${nota}`);
-    }
-
-    if (poesId) {
-      const nota = await avisarCliente("✅ Pago verificado. Estoy preparando la revisión de tu POES; te la mando en cuanto esté lista.");
-      return await sendMessage(chatId, `✅ Pago confirmado. La revisión del POES de <code>${escapeHtml(pago.chat_id)}</code> está en cola.${nota}`);
-    }
-
-    const nota = await avisarCliente(
-      `✅ ¡Tu plan <b>${escapeHtml(pago.nivel)}</b> está activo hasta <b>${escapeHtml(fechaFin)}</b>! Gracias por tu pago.`,
-    );
-
-    return await sendMessage(
-      chatId,
-      `✅ Activado <b>${escapeHtml(pago.nivel)}</b> para <code>${escapeHtml(pago.chat_id)}</code> hasta <b>${escapeHtml(fechaFin)}</b>.${nota}`,
-    );
+    return await sendMessage(chatId, resultado.mensaje);
   }
 
   if (data.startsWith("activar:")) {

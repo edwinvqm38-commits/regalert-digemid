@@ -27,6 +27,7 @@ from storage3.types import CreateOrUpdateBucketOptions
 from supabase import create_client
 
 from agents.poes_costo import Tarifa
+from agents.poes_informe_html import nombre_legible
 from agents.poes_revision_ia import IaSinServicio
 from scripts.deepseek_modelo import PARAMETROS_MODELO
 
@@ -441,8 +442,8 @@ def generar_pdf_informe(documento_html: str, titulo: str = "Informe de POES") ->
     except ImportError:
         logger.warning("playwright no esta instalado; se manda solo el HTML")
         return None
-    # El pie y la numeracion los pone Chromium; se oculta el pie del HTML para no duplicar.
-    documento_html = documento_html.replace("</head>", "<style>.pie-impresion{display:none!important}@page{@bottom-right{content:none}}</style></head>", 1)
+    # El pie y la numeracion los pone Chromium; se oculta el del HTML para no duplicar.
+    documento_html = documento_html.replace("</head>", "<style>@page{@bottom-left{content:none}@bottom-right{content:none}}</style></head>", 1)
     try:
         with sync_playwright() as p:
             navegador = p.chromium.launch(
@@ -457,7 +458,9 @@ def generar_pdf_informe(documento_html: str, titulo: str = "Informe de POES") ->
                     print_background=True,
                     display_header_footer=True,
                     header_template="<span></span>",
-                    footer_template=_FOOTER_PDF.format(titulo=html.escape(titulo)[:80]),
+                    footer_template=_FOOTER_PDF.format(titulo=html.escape(nombre_legible(titulo)[:80])),
+                    tagged=True,
+                    outline=True,  # marcadores para navegar el PDF por secciones
                     margin={"top": "12mm", "bottom": "16mm", "left": "11mm", "right": "11mm"},
                 )
             finally:

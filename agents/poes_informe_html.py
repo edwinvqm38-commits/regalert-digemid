@@ -5,6 +5,8 @@ Funcion pura (sin red ni Supabase): recibe los reportes ya guardados y el
 detalle de las normas, y devuelve un unico HTML autocontenido (sin recursos
 externos). Estructura de papel:
 
+  0. Portada con indice y cuadro de observaciones por prioridad (solo en papel/PDF,
+     clase `solo-papel`; en pantalla se conserva la version interactiva).
   1. Encabezado con datos del documento y ESTADO GENERAL (semaforo con texto).
   2. Hoja de levantamiento de observaciones (A: contenido segun IA,
      N: citas normativas, E: estructura del documento, R: revision incompleta),
@@ -22,7 +24,7 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from urllib.parse import quote_plus
 
@@ -63,6 +65,53 @@ PLAZO_SEV = {"alta": "Corregir de inmediato", "media": "Dentro de 30 días", "ba
 
 def _e(valor) -> str:
     return html.escape("" if valor is None else str(valor), quote=True)
+
+
+HORA_LIMA = timezone(timedelta(hours=-5))
+
+
+def _hora_lima(momento: datetime) -> str:
+    """Fecha y hora de Lima (UTC-5 todo el ano). Sin zona horaria se asume UTC."""
+    if momento.tzinfo is None:
+        momento = momento.replace(tzinfo=timezone.utc)
+    return momento.astimezone(HORA_LIMA).strftime("%d/%m/%Y %H:%M")
+
+
+def _fecha(valor) -> str:
+    """'2022-07-27...' -> '27/07/2022'; si no es una fecha ISO se deja como vino."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str(valor or ""))
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else str(valor or "")
+
+
+def nombre_legible(file_name: str | None) -> str:
+    """Nombre del archivo para titulos: sin extension, guiones bajos ni codigos de
+    descarga ('manual_poes_7e8524fb....pdf' -> 'manual poes'). El original va en la ficha."""
+    base = re.sub(r"\.(pdf|docx?)$", "", (file_name or "").strip(), flags=re.I)
+    base = re.sub(r"[_\s]+", " ", base)
+    base = re.sub(r"\s*\b(?=[0-9a-f]*\d)[0-9a-f]{16,}\b", "", base, flags=re.I).strip(" -")
+    return base or (file_name or "").strip() or "POES"
+
+
+def _corto(texto: str, limite: int) -> str:
+    """Recorta en un espacio, nunca a media palabra."""
+    texto = " ".join((texto or "").split())
+    if len(texto) <= limite:
+        return texto
+    return texto[:limite].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
+
+
+def _fragmento(texto: str, limite: int) -> str:
+    """Marca con […] los textos que llegaron cortados por el limite de longitud."""
+    texto = (texto or "").strip()
+    return texto + " […]" if len(texto) >= limite and texto[-1] not in ".;:!?»)" else texto
+
+
+def _norma_corta(clave: str, norma: dict | None) -> str:
+    """'RM-554-2022-MINSA' -> 'RM 554-2022-MINSA'; claves sin numero de norma usan el titulo."""
+    m = re.match(r"^(DS|RM|RD|LEY|DU|DL)-0*(\d.*)$", clave, re.I)
+    if m:
+        return f"{m.group(1).upper()} {m.group(2)}"
+    return _corto((norma or {}).get("titulo") or clave.removeprefix("cita:"), 40)
 
 
 def _url(valor) -> str | None:
@@ -312,7 +361,9 @@ def construir_filas(mec: dict, ia: dict, normas: dict[str, dict], refs: _Referen
     for (num, et, pag), gs in sorted(por_poe.items(), key=lambda kv: kv[0][:2]):
         etiqueta = et
         if num != 10**6:
-            etiqueta = f"{et} — {gs[0][0].get('procedimiento', '')}"
+            nombre = str(gs[0][0].get("procedimiento") or "")
+            # "Procedimiento 004" es un nombre automatico: repetirlo junto a "Sección 004" no aporta.
+            etiqueta = et if re.fullmatch(r"Procedimiento \d+", nombre) else f"{et} — {nombre}"
             if pag:
                 etiqueta += f" · desde la pág. {int(pag)}"
         for g in sorted(gs, key=lambda g: ORDEN_SEV.get(g[0].get("severidad"), 3)):
@@ -426,7 +477,7 @@ def _describir_referencia(norma: dict | None, hoy: datetime | None) -> str:
         partes.append(ETIQUETA_VIGENCIA.get(vig, (vig.capitalize(), ""))[0])
     fecha = str(norma.get("fecha_publicacion") or "")[:10]
     if fecha:
-        partes.append(f"publicada {fecha}")
+        partes.append(f"publicada {_fecha(fecha)}")
         try:
             dias = (hoy.replace(tzinfo=None) - datetime.strptime(fecha, "%Y-%m-%d")).days if hoy else None
         except ValueError:
@@ -465,6 +516,89 @@ def _expediente(filas: list[Fila]) -> list[tuple[str, list[str]]]:
             if f.codigo not in vistos[clave][1]:
                 vistos[clave][1].append(f.codigo)
     return sorted(vistos.values(), key=lambda t: (-len(t[1]), t[0].lower()))
+
+
+def _pie_pagina(informe_id: str | None) -> str:
+    """Pie al imprimir desde el navegador, en el margen de la hoja para no tapar el texto."""
+    numero = re.sub(r"[^A-Za-z0-9-]", "", str(informe_id or ""))
+    texto = "RegAlert DIGEMID" + (f" · Informe N° {numero}" if numero else "") + " · Orientativo"
+    return f'@page{{@bottom-left{{content:"{texto}";font:7.5pt Arial,sans-serif;color:#555}}}}'
+
+
+def _portada(
+    *, file_name: str, informe_id: str | None, emitido: str, estado: tuple[str, str, str], total_pag, n_proc: int,
+    lectura, n_normas: int, n_obs: int, con_sugerencias: bool, con_expediente: bool,
+) -> str:
+    """Primera hoja del documento impreso: que es, de que manual, resultado e indice."""
+    datos = [("Archivo revisado", file_name), ("Emitido", emitido)]
+    if total_pag is not None:
+        datos.append(("Páginas revisadas", f"{total_pag}{f' (texto leído: {lectura}%)' if lectura is not None else ''}"))
+    if n_proc:
+        datos.append(("Procedimientos o secciones", n_proc))
+    datos += [("Normas referidas", n_normas), ("Base normativa", "RegAlert DIGEMID")]
+    indice = [
+        ("estado", "Resumen ejecutivo"), ("ruta", "1. Qué corregir primero"), ("cuadro", "Cuadro de observaciones por prioridad"),
+        ("checklist", "2. Observaciones y levantamiento"),
+    ]
+    if not n_obs:
+        indice.remove(("cuadro", "Cuadro de observaciones por prioridad"))
+    if con_sugerencias:
+        indice.append(("sugerencias", "3. Sugerencias de la IA"))
+    if con_expediente:
+        indice.append(("expediente", "4. Expediente de sustento"))
+    indice += [("anexo", "5. Referencias normativas"), ("validacion", "6. Validación y firma")]
+    filas = "".join(f"<tr><th>{_e(k)}</th><td>{_e(v)}</td></tr>" for k, v in datos)
+    enlaces = "".join(f'<li><a href="#{destino}">{_e(t)}</a></li>' for destino, t in indice)
+    numero = f"<p>Informe N° {_e(informe_id)}</p>" if informe_id else ""
+    observaciones = "1 observación por levantar" if n_obs == 1 else f"{n_obs} observaciones por levantar"
+    return (
+        '<section class="portada solo-papel">'
+        f'<div class="p-banda"><p class="p-marca">RegAlert DIGEMID</p><p class="p-titulo">Informe de estado del POES</p>'
+        f'<p class="p-sub">Procedimientos Operativos Estándar</p>{numero}</div>'
+        f'<p class="p-doc">{_e(nombre_legible(file_name))}</p>'
+        f'<div class="p-estado {estado[1]}"><span>Resultado de la revisión</span><b>{_e(estado[0])}</b>'
+        f'<span>{observaciones if n_obs else "Sin observaciones por levantar"}</span></div>'
+        f'<div class="p-cols"><div><p class="p-h">Datos del documento</p><table><tbody>{filas}</tbody></table></div>'
+        f'<div><p class="p-h">Contenido</p><ul>{enlaces}</ul></div></div>'
+        '<p class="p-nota">Informe orientativo elaborado con análisis automático e inteligencia artificial. '
+        "Requiere la validación del Director Técnico antes de modificar el manual.</p></section>"
+    )
+
+
+def _cuadro_prioridades(filas: list[Fila], refs: _Referencias, normas: dict[str, dict]) -> str:
+    """Cuadro impreso con todas las observaciones, de mayor a menor prioridad."""
+    if not filas:
+        return ""
+    claves = {n: clave for clave, n in refs.orden.items()}
+    partes = ['<div id="cuadro" class="solo-papel"><h3 class="t-cuadro">Cuadro de observaciones por prioridad</h3>']
+    # Mismos numeros que las tarjetas del resumen: por prioridad solo el contenido (A);
+    # las citas, la estructura y lo no revisado van en su propia tabla.
+    tablas = [
+        (sev, f"Prioridad {ETIQUETA_SEV[sev].lower()}", f" · {PLAZO_SEV[sev]}", "Página", [f for f in filas if f.origen == "A" and f.sev == sev])
+        for sev in ORDEN_SEV
+    ]
+    tablas.append(("doc", "Citas normativas y estructura del documento", "", "Prioridad", [f for f in filas if f.origen != "A"]))
+    for clase, titulo, plazo, columna, grupo in tablas:
+        if not grupo:
+            continue
+        propias = sorted(grupo, key=lambda f: (f.pagina_num or 10**6, f.codigo)) if clase != "doc" else grupo
+        partes.append(
+            f'<table class="cuadro c-{clase}"><colgroup><col style="width:9%"><col style="width:9%"><col><col style="width:23%"></colgroup>'
+            f'<thead><tr class="c-tit"><th colspan="4">{_e(titulo)}: {len(propias)}{_e(plazo)}</th></tr>'
+            f"<tr><th>Código</th><th>{columna}</th><th>Observación</th><th>Norma</th></tr></thead><tbody>"
+        )
+        for f in propias:
+            norma = "<br>".join(
+                f"{_e(_norma_corta(claves[n], normas.get(claves[n])))} {_chips_ref([n])}" for n in f.refs if n in claves
+            ) or "—"
+            segunda = ETIQUETA_SEV.get(f.sev, f.sev).capitalize() if clase == "doc" else (f.pagina_num or "—")
+            partes.append(
+                f'<tr><td class="cod"><a href="#obs-{_e(f.codigo)}">{_e(f.codigo)}</a></td><td>{_e(segunda)}</td>'
+                f"<td>{_e(_corto(f.texto, 145))}</td><td>{norma}</td></tr>"
+            )
+        partes.append("</tbody></table>")
+    partes.append("</div>")
+    return "".join(partes)
 
 
 def construir_informe_html(
@@ -517,21 +651,30 @@ def construir_informe_html(
     lectura = mec.get("lectura_pct")
     otras_vigentes = citadas.get("vigente", [])
 
+    emitido = f"{_hora_lima(generado_en)} (hora de Lima)"
+    expediente = _expediente(filas_n1)[:20]
+
     out: list[str] = []
     w = out.append
     w('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">')
     w('<meta name="viewport" content="width=device-width, initial-scale=1">')
-    w(f"<title>Informe de estado del POES — {_e(file_name)}</title><style>{_CSS}</style></head><body>")
+    w(f"<title>Informe de estado del POES — {_e(file_name)}</title><style>{_CSS}{_pie_pagina(informe_id)}</style></head><body>")
     w('<nav class="nav-pantalla"><a href="#estado">Estado</a><a href="#resumen">Resumen</a><a href="#ruta">Ruta</a><a href="#checklist">Observaciones</a>'
       '<a href="#expediente">Expediente</a><a href="#anexo">Referencias</a><a href="#validacion">Validación</a>'
       '<button type="button" id="copiar">Copiar avance</button>'
       '<button type="button" onclick="window.print()">Imprimir / PDF</button></nav>')
     w(f'<main class="hoja" id="hoja" data-informe="{_e(informe_id)}">')
 
-    w('<header class="cab"><div><p class="marca">RegAlert DIGEMID</p><h1>Informe de estado del POES</h1></div>')
+    w(_portada(
+        file_name=file_name, informe_id=informe_id, emitido=emitido, estado=estado, total_pag=total_pag, n_proc=n_proc,
+        lectura=lectura, n_normas=len(refs.orden), n_obs=len(filas_n1), con_sugerencias=bool(filas_n2),
+        con_expediente=bool(expediente),
+    ))
+    w('<h2 class="solo-papel t-resumen">Resumen ejecutivo</h2>')
+    w('<header class="cab no-papel"><div><p class="marca">RegAlert DIGEMID</p><h1>Informe de estado del POES</h1></div>')
     w(f'<p class="n-informe">{("Informe N° " + _e(informe_id)) if informe_id else ""}</p></header>')
-    w('<table class="datos"><tbody>')
-    w(f'<tr><th>Documento</th><td>{_e(file_name)}</td><th>Emitido</th><td>{_e(generado_en.strftime("%d/%m/%Y %H:%M"))} UTC</td></tr>')
+    w('<table class="datos no-papel"><tbody>')
+    w(f'<tr><th>Documento</th><td>{_e(file_name)}</td><th>Emitido</th><td>{_e(emitido)}</td></tr>')
     w(f'<tr><th>Páginas</th><td>{_e(total_pag) if total_pag is not None else "—"}</td>'
       f'<th>Procedimientos</th><td>{n_proc if n_proc else "—"}</td></tr>')
     if lectura is not None:
@@ -559,8 +702,8 @@ def construir_informe_html(
           'están al final (sección 3) y son opcionales.</p>')
 
     if comparacion:
-        fecha = _e(str(comparacion["fecha"])[:10]) if comparacion.get("fecha") else "anterior"
-        w(f'<section class="cmp"><h3>Comparación con la revisión del {fecha}</h3>'
+        fecha = _e(_fecha(comparacion["fecha"])) if comparacion.get("fecha") else "anterior"
+        w(f'<section class="cmp"><h3>Comparación con la revisión {"del " + fecha if comparacion.get("fecha") else fecha}</h3>'
           f'<p><b>{len(comparacion["resueltas"])}</b> resueltas · <b>{comparacion["persistentes"]}</b> persisten · '
           f'<b>{comparacion["nuevas"]}</b> nuevas (observaciones de contenido).</p>')
         if comparacion["resueltas"]:
@@ -578,7 +721,7 @@ def construir_informe_html(
         w('<section id="resumen" class="resumen"><h2>Resumen: por dónde empezar</h2><ol>')
         for f in prioritarias:
             donde = f" ({_e(f.pagina)})" if f.pagina else ""
-            w(f'<li><a href="#obs-{_e(f.codigo)}"><b>{_e(f.codigo)}</b></a> {_e(f.texto[:150])}{"…" if len(f.texto) > 150 else ""}{donde}</li>')
+            w(f'<li><a href="#obs-{_e(f.codigo)}"><b>{_e(f.codigo)}</b></a> {_e(_corto(f.texto, 150))}{donde}</li>')
         w("</ol>")
         w(f'<p class="nota">En total hay {len(filas_n1)} observaciones respaldadas por la norma'
           f'{f" y {len(filas_n2)} sugerencias opcionales de la IA" if filas_n2 else ""}. '
@@ -612,6 +755,7 @@ def construir_informe_html(
             )
             w(f'<tr><td class="cod">{_e(r["donde"])}</td><td>{_e(r["nombre"])}</td>{conteos}<td>{cods}</td></tr>')
         w("</tbody></table>")
+    w(_cuadro_prioridades(filas_n1, refs, normas))
     w("</section>")
 
     w('<section id="checklist"><h2>2. Observaciones respaldadas por la norma</h2>')
@@ -629,7 +773,10 @@ def construir_informe_html(
             if f.grupo != grupo_actual:
                 grupo_actual = f.grupo
                 w(f'<h3 class="grupo" data-grupo="{_e(grupo_actual)}">{_e(grupo_actual)}</h3>')
-            banderas = "".join(f'<span class="flag">{_e(b)}</span> ' for b in f.banderas)
+            # La vigencia dudosa ya se explica en la nota de confianza: en papel no se repite.
+            banderas = "".join(
+                f'<span class="flag{" no-papel" if f.origen == "A" and b.startswith("Verificar vigencia") else ""}">{_e(b)}</span> '
+                for b in f.banderas)
             if f.comparacion == "nueva":
                 banderas += '<span class="flag nueva">NUEVA</span> '
             elif f.comparacion == "persistente":
@@ -643,33 +790,33 @@ def construir_informe_html(
                              f'<span class="meta">{_e(f.confianza_motivo)}</span> ')
             refs_html = f' <span class="refs">Base: {_chips_ref(f.refs)}</span>' if f.refs else ""
             if f.cita and f.articulo:
-                norma_html = f'<p class="cita"><b>{_e(f.articulo)}</b> — «{_e(f.cita)}»</p>'
+                norma_html = f'<p class="cita"><b>{_e(f.articulo)}</b> — «{_e(_fragmento(f.cita, 240))}»</p>'
             elif f.cita:
-                norma_html = f'<p class="cita">«{_e(f.cita)}»</p>'
+                norma_html = f'<p class="cita">«{_e(_fragmento(f.cita, 240))}»</p>'
             elif f.origen == "A" and f.refs:
                 norma_html = f'<p class="cita sin">Artículo no determinado con certeza: ubícalo en la norma {_chips_ref(f.refs)}.</p>'
             else:
                 norma_html = ""
             if f.refs and norma_html and f.origen == "A":
                 referencia = f"Referencia: {_e(f.referencia)}. " if f.referencia else ""
-                norma_html += f'<p class="meta">{referencia}Norma completa: {_chips_ref(f.refs)} (ver Anexo)</p>'
+                norma_html += f'<p class="meta">{referencia}<span class="no-papel">Norma completa: {_chips_ref(f.refs)} (ver Anexo)</span></p>'
             aplica = (f'<p class="aplica">Aplica a: {_e(", ".join(f.aplica_a))}</p>' if f.aplica_a else "")
             bloques = []
             if f.en_poes:
                 bloques.append(f'<div class="o-bl"><h4>Qué dice su POES</h4><p>{_e(f.en_poes)}</p></div>')
             if norma_html:
-                bloques.append(f'<div class="o-bl"><h4>Qué exige la norma</h4>{norma_html}</div>')
+                bloques.append(f'<div class="o-bl{"" if f.en_poes else " o-solo"}"><h4>Qué exige la norma</h4>{norma_html}</div>')
             hacer = f"<p>{_e(f.accion)}</p>"
             if f.texto_sugerido:
                 num = f.pagina_num if f.pagina.startswith("pág.") else None
                 if f.texto_actual:
                     donde_txt = f" (pág. {num})" if num else ""
                     hacer += (f'<p class="antes"><b>Texto actual en su POES{donde_txt}:</b> «{_e(f.texto_actual)}»</p>'
-                              f'<p class="sug"><b>Redacción propuesta (reemplaza el texto actual):</b> «{_e(f.texto_sugerido)}»</p>')
+                              f'<p class="sug"><b>Redacción propuesta (reemplaza el texto actual):</b> «{_e(_fragmento(f.texto_sugerido, 400))}»</p>')
                 else:
                     donde_txt = f" en la pág. {num}" if num else " en el procedimiento"
-                    hacer += f'<p class="sug"><b>Redacción propuesta (agregar{donde_txt}):</b> «{_e(f.texto_sugerido)}»</p>'
-                hacer += '<p class="meta">Borrador de la IA: valídalo con el Director Técnico contra la norma antes de incorporarlo.</p>'
+                    hacer += f'<p class="sug"><b>Redacción propuesta (agregar{donde_txt}):</b> «{_e(_fragmento(f.texto_sugerido, 400))}»</p>'
+                hacer += '<p class="meta no-papel">Borrador de la IA: valídalo con el Director Técnico contra la norma antes de incorporarlo.</p>'
             bloques.append(f'<div class="o-bl o-full"><h4>Qué hacer</h4>{hacer}</div>')
             if f.evidencia:
                 items = "".join(f"<li>{_e(e)}</li>" for e in f.evidencia)
@@ -685,8 +832,10 @@ def construir_informe_html(
               f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="lev"><i></i>Levantada</label>'
               f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="conf"><i></i>Por confirmar</label>'
               f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="na"><i></i>No aplica</label></span>'
-              f'<input class="campo" type="text" placeholder="Responsable"><input class="campo" type="text" placeholder="Fecha">'
-              f'<input class="campo" type="text" placeholder="Documento / folio que lo acredita"></footer></article>')
+              f'<label class="dato"><span>Responsable</span><input class="campo" type="text" placeholder="Responsable"></label>'
+              f'<label class="dato corto"><span>Fecha</span><input class="campo" type="text" placeholder="Fecha"></label>'
+              f'<label class="dato"><span>Documento / folio</span><input class="campo" type="text" placeholder="Documento / folio que lo acredita"></label>'
+              f'</footer></article>')
     if otras_vigentes:
         w(f'<p class="nota">Citas vigentes, sin acción requerida: {_e(", ".join(otras_vigentes))}.</p>')
     w("</section>")
@@ -698,9 +847,10 @@ def construir_informe_html(
         for f in filas_n2:
             cid = _e(f.codigo)
             pag = f' <span class="pag">{_e(f.pagina)}</span>' if f.pagina else ""
-            sug = f'<p class="sug"><b>Redacción propuesta:</b> «{_e(f.texto_sugerido)}»</p>' if f.texto_sugerido else ""
+            sug = f'<p class="sug"><b>Redacción propuesta:</b> «{_e(_fragmento(f.texto_sugerido, 400))}»</p>' if f.texto_sugerido else ""
             w(f'<details id="obs-{cid}" class="fila sev-{_e(f.sev)} compacta" data-sev="{_e(f.sev)}">'
-              f'<summary><span class="cod">{cid}</span> <b>{_e(f.titulo)}</b>{pag} — {_e(f.texto[:160])}</summary>'
+              f'<summary><span class="cod">{cid}</span> <b>{_e(f.titulo)}</b>{pag} — <span class="no-papel">{_e(_corto(f.texto, 160))}</span>'
+              f'<span class="solo-papel">{_e(f.texto)} <b>Sugerencia:</b> {_e(f.accion)}</span></summary>'
               f'<p class="txt">{_e(f.texto)}</p><p>{_e(f.accion)}</p>{sug}'
               f'<footer class="o-pie"><span class="est-col">'
               f'<label><input type="checkbox" class="est" data-fila="{cid}" data-v="lev"><i></i>Levantada</label>'
@@ -709,7 +859,6 @@ def construir_informe_html(
               f'</details>')
         w("</section>")
 
-    expediente = _expediente(filas_n1)[:20]
     if expediente:
         w('<section id="expediente"><h2>4. Expediente de sustento sugerido</h2>')
         w('<p class="nota">Documentos y registros que sustentarían el levantamiento, los 20 más pedidos por las observaciones respaldadas. '
@@ -747,7 +896,7 @@ def construir_informe_html(
             if not enlaces:
                 buscar = "https://www.google.com/search?q=" + quote_plus(f"{titulo} Perú norma")
                 enlaces.append(f'Sin enlace disponible. {_enlace("Buscar en Google", buscar)}')
-            fecha = f" · publicada {_e(norma['fecha_publicacion'])}" if norma and norma.get("fecha_publicacion") else ""
+            fecha = f" · publicada {_e(_fecha(norma['fecha_publicacion']))}" if norma and norma.get("fecha_publicacion") else ""
             w(f'<tr id="ref-{n}"><td class="cod">[{n}]</td><td><b>{_e(titulo)}</b><br><span class="meta">{_e(clave)}{fecha}</span></td>'
               f'<td>{_insignia_vigencia((norma or {}).get("estado_vigencia"))}</td>'
               f'<td>{"<br>".join(enlaces)}</td><td>{codigos}</td></tr>')
@@ -767,7 +916,6 @@ def construir_informe_html(
     if ia.get("descartados"):
         w(f' {int(ia["descartados"])} observación(es) de la IA se descartaron por no citar una norma de la base.')
     w("</p></section></main>")
-    w(f'<div class="pie-impresion">RegAlert DIGEMID · {_e(file_name)}{(" · Informe " + _e(informe_id)) if informe_id else ""} · Orientativo</div>')
     w(f"<script>{_JS}</script></body></html>")
     return "".join(out)
 
@@ -793,7 +941,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-app
 h2{margin:0 0 8px;font-size:17px;color:var(--azul);border-bottom:1px solid var(--line);padding-bottom:4px;break-after:avoid}
 section{margin-top:18px}.nota{color:var(--mut);font-size:13px;margin:6px 0}.meta{color:var(--mut);font-size:12px}
 table{width:100%;border-collapse:collapse}th,td{padding:6px 8px;vertical-align:top;text-align:left}
-.datos th{width:15%;color:var(--mut);font-weight:600;font-size:12px;text-transform:uppercase}.datos td{width:35%;border-bottom:1px solid var(--line)}
+.datos th{width:15%;color:var(--mut);font-weight:600;font-size:12px;text-transform:uppercase}.datos td{width:35%;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
 .estado-general{border:2px solid;border-radius:10px;padding:10px 14px;margin:14px 0 10px;break-inside:avoid}
 .estado-general p{margin:2px 0}.estado-general .etq{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut)}
 .veredicto{font-size:21px;font-weight:800}
@@ -830,7 +978,8 @@ table.anexo{font-size:12px}table.anexo th{background:#eef2f6;color:var(--azul);f
 .url{font-size:10.5px;color:var(--mut);word-break:break-all}
 table.firmas th{width:22%;background:#eef2f6;color:var(--azul);font-size:12px;border:1px solid var(--line)}table.firmas td{border:1px solid var(--line);height:11mm}
 table.firmas td.firma{height:22mm}table.firmas td.lineas{height:26mm}
-.pantalla-inline{display:inline}.validacion{break-inside:avoid}.pie-impresion{display:none}.pantalla{display:block}
+.solo-papel{display:none}.o-pie .dato{display:contents}.o-pie .dato span{display:none}
+.pantalla-inline{display:inline}.validacion{break-inside:avoid}.pantalla{display:block}
 @media screen and (max-width:720px){
  .nav-pantalla{flex-wrap:nowrap;overflow-x:auto}.nav-pantalla a,.nav-pantalla button{white-space:nowrap}.nav-pantalla button{margin-left:0}
  .hoja{padding:12px;margin:0 0 16px;box-shadow:none}h1{font-size:20px}.datos th,.datos td{display:block;width:100%}
@@ -841,13 +990,53 @@ table.firmas td.firma{height:22mm}table.firmas td.lineas{height:26mm}
 @page{size:A4;margin:12mm 11mm 16mm;@bottom-right{content:"Pág. " counter(page) " de " counter(pages);font:8pt system-ui;color:#555}}
 @media print{
  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
- body{background:#fff;font-size:9.5pt;line-height:1.35}.nav-pantalla,.pantalla,.pantalla-inline,.progreso,.filtros{display:none!important}
- .hoja{max-width:none;margin:0;padding:0;box-shadow:none}h1{font-size:19pt}h2{font-size:12pt}
- .fila{font-size:8.8pt}table.ruta tr,table.expe tr,table.anexo tr,table.firmas tr{break-inside:avoid}
- h3.grupo{break-after:avoid}.estado-general,.tarjetas,.validacion{break-inside:avoid}
- a{color:inherit;text-decoration:none}a.ref{color:#000}.campo{border-bottom:1px solid #555}.campo::placeholder{color:transparent}
- .pie-impresion{display:block;position:fixed;bottom:0;left:0;right:0;font-size:7.5pt;color:#555;border-top:1px solid #bbb;padding-top:2px}
- section{margin-top:12px}
+ body{background:#fff;font:9.5pt/1.4 Arial,"Liberation Sans",Roboto,sans-serif}
+ .nav-pantalla,.pantalla,.pantalla-inline,.progreso,.filtros,.no-papel{display:none!important}
+ .solo-papel{display:block}span.solo-papel{display:inline}
+ .hoja{max-width:none;margin:0;padding:0;box-shadow:none}section{margin-top:14px}
+ a{color:inherit;text-decoration:none}a.ref{color:var(--azul)}.nota,.meta{font-size:8pt}
+ h2{font-size:14pt;border-bottom:2px solid var(--azul);padding-bottom:4px;margin-bottom:8px}
+
+ /* Portada: alto fijo que cabe en A4 y en Carta */
+ .portada{display:flex;flex-direction:column;height:246mm;margin:0;break-after:page;break-inside:avoid}
+ .portada p{margin:0}.p-banda{background:var(--azul);color:#fff;padding:16mm 12mm 14mm;border-radius:3mm}
+ .p-marca{font-size:10pt;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#cfe0ee}
+ .portada .p-titulo{font-size:30pt;line-height:1.12;font-weight:700;margin:14mm 0 2mm}.portada .p-sub{font-size:12pt;color:#cfe0ee;margin-bottom:8mm}
+ .portada .p-doc{font-size:16pt;line-height:1.25;font-weight:700;color:var(--azul);margin:10mm 0 6mm;overflow-wrap:anywhere}
+ .p-estado{border-left:2mm solid;padding:4mm 6mm;border-radius:1mm}.p-estado span{display:block;color:var(--ink)}.p-estado b{display:block;font-size:17pt;line-height:1.3}
+ .p-estado.rojo{color:var(--alta);background:#fef3f2}.p-estado.ambar{color:var(--media);background:#fffaeb}.p-estado.verde{color:var(--ok);background:#ecfdf3}
+ .p-cols{display:grid;grid-template-columns:1.25fr 1fr;gap:10mm;margin-top:9mm}.portada .p-h{font-weight:700;color:var(--azul);border-bottom:1.5px solid var(--azul);padding-bottom:1.5mm}
+ .p-cols th,.p-cols td{padding:1.6mm 0;border-bottom:1px solid var(--line);font-size:9pt;overflow-wrap:anywhere}.p-cols th{width:40%;padding-right:3mm;font-weight:400;color:var(--mut)}
+ .p-cols ul{list-style:none;margin:0;padding:0}.p-cols li{padding:1.6mm 0;border-bottom:1px solid var(--line);font-size:9pt}
+ .portada .p-nota{margin-top:auto;font-size:8pt;color:var(--mut)}
+
+ /* Resumen, ruta y cuadro por prioridad */
+ .estado-general{border-width:0 0 0 2mm;border-radius:1mm;margin-top:8px}.veredicto{font-size:16pt}.tarjeta b{font-size:18pt}
+ .tarjeta:nth-child(1) b{color:var(--alta)}.tarjeta:nth-child(2) b{color:var(--media)}.tarjeta:nth-child(3) b{color:var(--baja)}
+ .estado-general,.tarjetas,.validacion{break-inside:avoid}.resumen{border-left-width:2mm;border-radius:1mm}.resumen h2{font-size:11pt}.resumen ol{font-size:9pt}
+ #checklist,#sugerencias,#anexo{break-before:page;margin-top:0}
+ table.ruta,table.expe,table.anexo,table.cuadro{font-size:8.3pt}table.ruta th,table.expe th,table.anexo th,table.cuadro th{font-size:7.5pt;text-transform:none}
+ table.ruta td,table.ruta th,table.expe td,table.expe th{padding:3px 6px}table.ruta td:first-child{width:12%}table.ruta td:nth-child(2){width:32%}
+ table.ruta tr,table.expe tr,table.anexo tr,table.firmas tr,table.cuadro tr{break-inside:avoid}
+ table.anexo td{padding:5px 6px}table.anexo tr>:nth-child(1){width:6%}table.anexo tr>:nth-child(2){width:25%}table.anexo tr>:nth-child(3){width:20%}table.anexo tr>:nth-child(4){width:33%}
+ .url{font-size:7pt}table.ruta a,table.expe a,table.anexo td:last-child a{white-space:nowrap}table.anexo{table-layout:fixed}
+ .t-cuadro{font-size:12pt;color:var(--azul);margin:18px 0 6px;break-after:avoid}
+ table.cuadro{margin-bottom:12px;table-layout:fixed}table.cuadro td{padding:3px 6px;border-bottom:1px solid var(--line)}
+ table.cuadro th{padding:3px 6px;background:#eef2f6;color:var(--azul)}table.cuadro .c-tit th{color:#fff;font-size:9pt;padding:5px 6px}
+ .c-alta .c-tit th{background:var(--alta)}.c-media .c-tit th{background:var(--media)}.c-baja .c-tit th{background:var(--baja)}.c-doc .c-tit th{background:var(--azul)}
+
+ /* Fichas de observacion */
+ h3.grupo{break-after:avoid;font-size:10.5pt;margin:12px 0 5px}
+ .fila{font-size:8.3pt;line-height:1.28;padding:6px 9px 5px;margin:6px 0;border-left-width:1.5mm;border-radius:1mm}.fila p{margin:2px 0}
+ .o-cuerpo{gap:2px 14px;margin-top:2px}.o-bl h4{font-size:7.5pt;text-transform:none;letter-spacing:0;color:var(--azul);margin-top:3px}
+ .cita,.aplica,.o-cab .plazo{font-size:8pt}.fila .meta{font-size:7.5pt}.o-bl ul{padding:0;list-style:none}.o-bl li{display:inline}.o-bl li:not(:last-child)::after{content:" · "}
+ .o-solo{grid-column:1/-1}
+ .o-full>h4,.o-full>h4+p,.o-full>ul{display:inline}.o-full>h4{font-size:8pt}.o-full>h4::after{content:": "}
+ .antes,.sug{border-style:solid;border-width:0 0 0 2px;border-radius:0}
+ .o-pie{flex-wrap:nowrap;gap:12px;margin-top:5px;padding-top:5px}.o-pie .est-col{flex-wrap:nowrap;gap:10px}.est-col label{font-size:8pt;gap:4px;white-space:nowrap}.est-col i{width:3.4mm;height:3.4mm;min-width:3.4mm}
+ .o-pie .dato{display:flex;flex:1.3 1 0;align-items:flex-end;gap:4px;min-width:0}.o-pie .dato.corto{flex:.7 1 0}.o-pie .dato span{display:inline;font-size:7.5pt;color:var(--mut);white-space:nowrap}
+ .o-pie .campo{flex:1 1 0;min-width:0;margin:0;padding:0;font:8pt Arial,sans-serif;border-bottom:1px solid #555}.campo::placeholder{color:transparent}
+ details.compacta summary{list-style:none;font-size:8.5pt}details.compacta summary::-webkit-details-marker{display:none}
 }
 """
 

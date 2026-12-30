@@ -207,7 +207,8 @@ configuran directo en Supabase/GitHub.
   Presence**: dice si la clave funciona y qué IA revisa los POES, sin gastar.
 - Si la IA de los POES se queda sin saldo, las revisiones pagadas quedan en cola
   y llega un aviso. Si falla la de `/consulta`, responde DeepSeek.
-- La cotización del POES usa el precio de la IA elegida (`scripts/ia_poes.py`).
+- El precio por manual es fijo: S/ 15 con cualquier IA. El costo estimado de
+  cada cotización sí usa la tarifa de la IA elegida (`scripts/ia_poes.py`).
 
 ---
 

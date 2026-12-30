@@ -20,6 +20,9 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 - El estado de las observaciones se guarda en `digemid_poes.avance.web`, por su posición en `reporte_ia.hallazgos`. Los códigos de `/poesavance` siguen en `lev`, `conf` y `na`. La siguiente revisión del mismo manual avisa si algo marcado como levantado sigue apareciendo.
 - Un PDF repetido no se analiza ni se cobra: se reconoce por la huella del archivo al recibirlo y por la del texto al analizarlo (`2026_12_30_poes_repetidos.sql`). Un análisis fallido o sin procedimientos sí se puede repetir.
 - Una versión nueva se enlaza con la última revisada del mismo manual (`anterior_id`), por nombre o con «Subir manual corregido», y se muestra qué se resolvió, qué sigue y qué es nuevo.
+- Al aceptar un texto se guarda en `avance.textos`, por la misma posición. En bloque solo se usan los textos propuestos completos y quedan «Por confirmar». `avance.resumen` guarda el avance para las listas.
+- `web/exportar.js` arma en el navegador el manual corregido en Word: el texto del PDF con los cambios aceptados resaltados, el registro de cambios y las evidencias. No conserva el diseño, las tablas ni las imágenes del PDF.
+- Una observación que cita una norma de `NORMAS_AJENAS` (`vistas.ts`) pide comprobarla. Es la misma lista que `NORMAS_NO_APLICAN_BOTICA`.
 - Cada observación admite hasta 5 archivos de sustento (PDF o foto) de 10 MB, y cada cuenta hasta 50 MB. Van al bucket privado `poes-sustentos` y a la tabla `digemid_poes_sustentos`. La web reduce las fotos y les quita la ubicación; la función comprueba el tipo por su contenido.
 
 ## Seguridad
@@ -29,13 +32,15 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 - El chat sale de la sesión firmada, nunca de lo que envía el navegador, y todas las consultas de POES y pagos se filtran por él.
 - Solo entran cuentas personales activas en `digemid_bot_usuarios`. Se comprueba en cada pedido.
 - Los archivos se abren con enlaces que vencen en 5 minutos.
+- Cada entrada avisa por Telegram. «Cerrar en todos los equipos» guarda la hora en `digemid_web_perfil.sesiones_desde` y anula las sesiones anteriores.
+- `#base` muestra qué falta en la base de normas. Solo responde a `ADMIN_CHAT_IDS`.
 - La búsqueda de alertas usa el texto del PDF oficial. No usa los lotes de `digemid_alerta_productos`, que tienen errores de lectura.
 
 ## Activación
 
 Fusionar a `main` despliega el bot, que empieza a responder `/web`. La función `web-api` se despliega aparte.
 
-1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`, `supabase/sql/2026_12_30_entrada_web.sql`, `supabase/sql/2026_12_30_poes_sustentos.sql` y `supabase/sql/2026_12_30_poes_repetidos.sql`.
+1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`, `supabase/sql/2026_12_30_entrada_web.sql`, `supabase/sql/2026_12_30_poes_sustentos.sql`, `supabase/sql/2026_12_30_poes_repetidos.sql` y `supabase/sql/2026_12_30_web_perfil.sql`.
 2. Fusionar el PR, para que el bot entregue códigos.
 3. Ejecutar el workflow manual "Deploy web-api".
 4. En `web/config.js`, cambiar `entrada` a `true`. Cloudflare Pages publica la carpeta `web` sin compilar.

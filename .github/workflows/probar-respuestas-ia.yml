@@ -1,0 +1,33 @@
+# Hace preguntas reales al codigo de /consulta. Solo lee la base; gasta saldo de DeepSeek.
+name: Probar respuestas de la IA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "claude/project-thread-v7igx2"
+    paths:
+      - "tests/respuestas_ia/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probar-respuestas-ia
+
+jobs:
+  preguntas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.6
+      - name: Preguntar
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: deno run --no-check --allow-net --allow-env --allow-read --allow-write=supabase/functions/telegram-bot --import-map=supabase/functions/import_map.json tests/respuestas_ia/probar.ts

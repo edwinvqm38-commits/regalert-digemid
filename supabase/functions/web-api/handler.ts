@@ -14,8 +14,20 @@ import {
 import { huellaArchivo, POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes_entrada.ts";
 import { limpiarNombre, MAX_ARCHIVO, MAX_POR_CUENTA, MAX_POR_OBSERVACION, tipoDeArchivo } from "./sustentos.ts";
 import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
-import { ESTADOS_OBSERVACION, limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma, vistaSustento } from "./vistas.ts";
+import {
+  ESTADOS_OBSERVACION,
+  limpiarBusqueda,
+  resumenAvance,
+  textoCortado,
+  vistaAlerta,
+  vistaDetalle,
+  vistaDocumento,
+  vistaNorma,
+  vistaSustento,
+} from "./vistas.ts";
 import { avisoCodigoRepetido, avisoDePago, descripcionPoes } from "../_shared/pago_yape.ts";
+import { leerPerfil, vistaPerfil } from "./perfil.ts";
+import { resumenNormas, vistaBaseLegal } from "./base_legal.ts";
 import { conceptoPoes, normalizarCodigoOperacion, suscripcionVigente } from "../telegram-bot/suscripcion.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -49,6 +61,15 @@ export interface Datos {
   guardarSustento(fila: Fila, bytes: Uint8Array, mime: string): Promise<void>;
   quitarSustento(chatId: string, fila: Fila): Promise<void>;
   textoPagina(chatId: string, id: string, numero: number): Promise<string | null>;
+  /** Todas las páginas del manual, para armar el corregido. */
+  textoCompleto(chatId: string, id: string): Promise<string[] | null>;
+  /** Datos del establecimiento y desde cuándo valen las sesiones. */
+  perfil(chatId: string): Promise<Fila | null>;
+  guardarPerfil(chatId: string, cambios: Fila): Promise<void>;
+  /** Vigencia y enlace de las normas citadas. */
+  vigencias(claves: string[]): Promise<Fila[]>;
+  baseLegal(): Promise<Fila[]>;
+  normasFaltantes(): Promise<Fila[]>;
   enlaceArchivo(ruta: string, bucket?: "sustentos"): Promise<string | null>;
   alertas(busqueda: string, desde: number, hasta: number): Promise<Pagina>;
   alerta(clave: string): Promise<{ fila: Fila; texto: string } | null>;
@@ -70,6 +91,8 @@ export type Dependencias = {
   yape: { numero: string; titular: string } | null;
   /** Mensaje de Telegram a los administradores. No falla: el pago ya quedó registrado. */
   avisarAdministradores: (texto: string, teclado?: Fila) => Promise<void>;
+  /** Mensaje de Telegram a la persona. No falla. */
+  avisarPersona: (chatId: string, texto: string) => Promise<void>;
   verificarGoogle?: typeof idDeGoogle;
 };
 
@@ -87,7 +110,9 @@ function conceptoPago(nivel: string): string {
   return `Plan ${NOMBRES_PLAN[nivel] ?? nivel}`;
 }
 
-const MAX_CUERPO = 4096;
+const MAX_CUERPO = 12_000;
+const MAX_TEXTO = 4000;
+const MAX_EN_BLOQUE = 300;
 const AVISO_PRUEBA = "La web está en prueba y todavía no está abierta para esta cuenta. El bot sigue funcionando igual.";
 
 const cuentaPermitida = (dep: Dependencias, chatId: string) => dep.soloCuentas === null || dep.soloCuentas.includes(chatId);
@@ -135,14 +160,30 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     const paga = request.method === "POST" && ruta.length === 3 && ruta[0] === "documentos" && ruta[2] === "pago";
     const nuevo = request.method === "POST" && ruta.length === 1 && ruta[0] === "documentos";
     const quita = request.method === "DELETE" && enSustentos && ruta.length === 4;
-    if (request.method !== "GET" && !quitaGoogle && !marca && !sube && !quita && !nuevo && !paga) return error(405, "Método no permitido");
+    const enCuenta = request.method === "POST" && ruta.length === 2 && ruta[0] === "cuenta" ? ruta[1] : "";
+    const cuentaValida = ["perfil", "cerrar-sesiones"].includes(enCuenta);
+    if (request.method !== "GET" && !cuentaValida && !quitaGoogle && !marca && !sube && !quita && !nuevo && !paga) return error(405, "Método no permitido");
 
-    const chatId = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
-    if (!chatId) return error(401, "Tu sesión terminó. Vuelve a entrar.");
+    const sesion = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
+    if (!sesion) return error(401, "Tu sesión terminó. Vuelve a entrar.");
+    const chatId = sesion.sujeto;
     if (!cuentaPermitida(dep, chatId)) return error(401, AVISO_PRUEBA);
     // Se comprueba en cada pedido: una cuenta dada de baja pierde el acceso al momento.
-    const usuario = await dep.datos.usuario(chatId);
+    const [usuario, perfil] = await Promise.all([dep.datos.usuario(chatId), dep.datos.perfil(chatId)]);
     if (!usuario) return error(401, "Tu cuenta ya no está activa en el bot.");
+    if (perfil?.sesiones_desde && sesion.emitido * 1000 < Date.parse(perfil.sesiones_desde)) {
+      return error(401, "Cerraste tus sesiones. Vuelve a entrar.");
+    }
+    if (enCuenta === "perfil") {
+      const nuevo = leerPerfil(await leerCuerpo(request));
+      if (typeof nuevo === "string") return error(400, nuevo);
+      await dep.datos.guardarPerfil(chatId, nuevo);
+      return responder(200, vistaPerfil(nuevo));
+    }
+    if (enCuenta === "cerrar-sesiones") {
+      await dep.datos.guardarPerfil(chatId, { sesiones_desde: new Date().toISOString() });
+      return responder(200, { cerradas: true });
+    }
     if (quitaGoogle) {
       await dep.datos.quitarGoogle(chatId);
       return responder(200, { google: false });
@@ -162,6 +203,10 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       const vigente = suscripcionVigente(suscripcion as never, dep.hoy());
       return responder(200, {
         nombre: usuario.nombre ?? null,
+        // Solo el final: basta para reconocer la cuenta.
+        telefono: usuario.telefono ? `•••${String(usuario.telefono).slice(-3)}` : null,
+        administrador: dep.administradores.includes(chatId),
+        perfil: vistaPerfil(perfil),
         google,
         plan: vigente ? NOMBRES_PLAN[suscripcion!.nivel] ?? suscripcion!.nivel : null,
         plan_vence: vigente ? suscripcion!.fecha_fin : null,
@@ -190,19 +235,51 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       }
       const fila = await dep.datos.documento(chatId, id);
       if (!fila) return error(404, "No encontramos ese documento");
+      if (sub === "texto" && ruta.length === 3) {
+        const paginas = fila.estado === "revisado" ? await dep.datos.textoCompleto(chatId, id) : null;
+        return paginas ? responder(200, { paginas }) : error(404, "El texto de este manual no está disponible");
+      }
       if (marca) {
         const cuerpo = await leerCuerpo(request);
-        const i = cuerpo?.observacion;
+        // Una observación con su texto, o varias a la vez.
+        const pedidas: unknown = cuerpo?.observaciones ?? [cuerpo?.observacion];
         const estado = cuerpo?.estado;
-        if (!Number.isInteger(i) || !ESTADOS_OBSERVACION.includes(estado)) return error(400, "Pedido incompleto");
-        if (fila.estado !== "revisado" || !fila.reporte_ia?.hallazgos?.[i]) return error(404, "No encontramos esa observación");
+        const hallazgos = fila.reporte_ia?.hallazgos;
+        if (!Array.isArray(pedidas) || !pedidas.length || pedidas.length > MAX_EN_BLOQUE || !ESTADOS_OBSERVACION.includes(estado)) {
+          return error(400, "Pedido incompleto");
+        }
+        if (fila.estado !== "revisado" || !pedidas.every((i) => Number.isInteger(i) && hallazgos?.[i])) {
+          return error(404, "No encontramos esa observación");
+        }
+        const indices = pedidas as number[];
+        const escrito = typeof cuerpo?.texto === "string" ? cuerpo.texto.replace(/\r/g, "").trim() : null;
+        if (escrito !== null && (indices.length > 1 || !escrito || escrito.length > MAX_TEXTO)) {
+          return error(400, `Escribe el texto corregido. El máximo es ${MAX_TEXTO} caracteres.`);
+        }
+        // En bloque se usan los textos propuestos, salvo los que quedaron cortados.
+        const propuesto = (i: number) => {
+          const sugerido = hallazgos[i].texto_sugerido;
+          return typeof sugerido === "string" && sugerido.trim() && !textoCortado(sugerido) ? sugerido : null;
+        };
+        const usables = cuerpo?.propuestos === true ? indices.filter(propuesto) : indices;
         // Con dos equipos a la vez se vuelve a leer, para no borrar lo que marcó el otro.
         let actual: Fila | null = fila;
         for (let intento = 0; actual && intento < 4; intento++) {
-          const { [i]: _anterior, ...resto } = actual.avance?.web ?? {};
-          const avance = { ...actual.avance, web: estado === "pendiente" ? resto : { ...resto, [i]: estado } };
-          if (await dep.datos.guardarAvance(chatId, id, avance, actual.avance_en ?? null)) {
-            return responder(200, { observacion: i, estado });
+          const web = { ...actual.avance?.web };
+          const textos = { ...actual.avance?.textos };
+          for (const i of usables) {
+            if (estado === "pendiente") delete web[i];
+            else web[i] = estado;
+            // Lo que vuelve a pendiente o no aplica no entra al manual corregido.
+            if (estado === "pendiente" || estado === "no_aplica") delete textos[i];
+            if (escrito !== null) textos[i] = escrito;
+            else if (cuerpo?.propuestos === true) textos[i] = propuesto(i);
+            else if (cuerpo?.sin_texto === true) delete textos[i];
+          }
+          const avance = { ...actual.avance, web, textos };
+          const { total, levantadas } = resumenAvance(actual.reporte_ia, avance);
+          if (await dep.datos.guardarAvance(chatId, id, { ...avance, resumen: { total, levantadas } }, actual.avance_en ?? null)) {
+            return responder(200, { cambios: usables.map((i) => ({ observacion: i, estado, texto: textos[i] ?? null })) });
           }
           actual = await dep.datos.documento(chatId, id);
         }
@@ -226,7 +303,10 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         const porVerificar = pagos.some((p) => p.estado === "pendiente");
         const previa = fila.igual_a ?? fila.anterior_id;
         const anterior = previa ? await dep.datos.documento(chatId, previa) : null;
-        const detalle = vistaDetalle(fila, anterior);
+        const citadas = fila.estado === "revisado"
+          ? [...new Set<string>((fila.reporte_ia?.hallazgos ?? []).map((h: Fila) => h.norma_ref).filter(Boolean))]
+          : [];
+        const detalle = vistaDetalle(fila, anterior, citadas.length ? await dep.datos.vigencias(citadas) : []);
         return responder(200, {
           ...detalle,
           pago_en_verificacion: porVerificar,
@@ -254,6 +334,15 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
           ? responder(200, { ...vistaAlerta(alerta.fila), texto: alerta.texto })
           : error(404, "No encontramos esa alerta");
       }
+    }
+
+    if (recurso === "normas" && ruta.length === 2 && id === "resumen") {
+      return responder(200, resumenNormas(await dep.datos.baseLegal()));
+    }
+    if (recurso === "base-legal" && ruta.length === 1) {
+      if (!dep.administradores.includes(chatId)) return error(404, "No existe");
+      const [filas, faltantes] = await Promise.all([dep.datos.baseLegal(), dep.datos.normasFaltantes()]);
+      return responder(200, vistaBaseLegal(filas, faltantes));
     }
 
     if (recurso === "normas" && ruta.length === 1) {
@@ -381,6 +470,17 @@ async function subirSustento(
 type Responder = (estado: number, cuerpo: unknown) => Response;
 type Rechazar = (estado: number, mensaje: string) => Response;
 
+/** El aviso deja ver a la dueña o el dueño de la cuenta si entró otra persona. */
+async function abrirSesion(chatId: string, dep: Dependencias, responder: Responder): Promise<Response> {
+  const hora = new Intl.DateTimeFormat("es-PE", { timeZone: "America/Lima", dateStyle: "short", timeStyle: "short" }).format(new Date());
+  await dep.avisarPersona(
+    chatId,
+    `🔐 Entraste a RegAlert en la web (${hora}, hora de Lima).\n\nSi no fuiste tú, pide un código con /web, entra y toca ` +
+      "<b>Mi cuenta</b>, <b>Cerrar en todos los equipos</b>. Nunca compartas tus códigos.",
+  );
+  return responder(200, { token: await crearSesion(chatId, dep.secretoSesion) });
+}
+
 async function entrarConCodigo(cuerpo: Fila, dep: Dependencias, responder: Responder, error: Rechazar): Promise<Response> {
   // El vínculo se revisa antes: si venció, el código no se gasta.
   const googleId = cuerpo.vinculo ? await leerVinculo(String(cuerpo.vinculo), dep.secretoSesion) : null;
@@ -393,7 +493,7 @@ async function entrarConCodigo(cuerpo: Fila, dep: Dependencias, responder: Respo
   if (!(await dep.datos.usuario(chatId))) return error(403, "Tu cuenta ya no está activa en el bot.");
 
   if (googleId) await dep.datos.vincularGoogle(googleId, chatId);
-  return responder(200, { token: await crearSesion(chatId, dep.secretoSesion) });
+  return await abrirSesion(chatId, dep, responder);
 }
 
 async function entrarConGoogle(cuerpo: Fila, dep: Dependencias, responder: Responder, error: Rechazar): Promise<Response> {
@@ -408,5 +508,5 @@ async function entrarConGoogle(cuerpo: Fila, dep: Dependencias, responder: Respo
   if (!chatId) return responder(200, { vinculo: await crearVinculo(googleId, dep.secretoSesion) });
   if (!cuentaPermitida(dep, chatId)) return error(403, AVISO_PRUEBA);
   if (!(await dep.datos.usuario(chatId))) return error(403, "Tu cuenta ya no está activa en el bot.");
-  return responder(200, { token: await crearSesion(chatId, dep.secretoSesion) });
+  return await abrirSesion(chatId, dep, responder);
 }

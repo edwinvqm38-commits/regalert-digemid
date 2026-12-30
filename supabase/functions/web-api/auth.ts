@@ -60,14 +60,15 @@ async function firmar(emisor: string, sujeto: string, segundos: number, secreto:
     .sign(new TextEncoder().encode(secreto));
 }
 
-async function leer(emisor: string, token: string, secreto: string): Promise<string | null> {
+async function leer(emisor: string, token: string, secreto: string): Promise<{ sujeto: string; emitido: number } | null> {
   try {
     const { payload } = await jwtVerify(token, new TextEncoder().encode(secreto), {
       issuer: emisor,
       algorithms: ["HS256"],
       requiredClaims: ["exp", "sub"],
     });
-    return payload.sub ?? null;
+    // Un token sin fecha cuenta como el más antiguo: cerrar las sesiones lo anula.
+    return payload.sub ? { sujeto: payload.sub, emitido: payload.iat ?? 0 } : null;
   } catch {
     return null;
   }
@@ -76,12 +77,12 @@ async function leer(emisor: string, token: string, secreto: string): Promise<str
 export const crearSesion = (chatId: string, secreto: string) =>
   firmar(EMISOR_SESION, chatId, DURACION_SESION_SEGUNDOS, secreto);
 
-/** Chat de la sesión, o null si falta, venció o fue alterada. */
-export async function leerSesion(autorizacion: string | null, secreto: string): Promise<string | null> {
+/** Chat de la sesión y segundo en que se emitió, o null si falta, venció o fue alterada. */
+export async function leerSesion(autorizacion: string | null, secreto: string) {
   const token = autorizacion?.match(/^Bearer (\S+)$/)?.[1];
   return token ? await leer(EMISOR_SESION, token, secreto) : null;
 }
 
 export const crearVinculo = (googleId: string, secreto: string) =>
   firmar(EMISOR_VINCULO, googleId, DURACION_VINCULO_SEGUNDOS, secreto);
-export const leerVinculo = (token: string, secreto: string) => leer(EMISOR_VINCULO, token, secreto);
+export const leerVinculo = async (token: string, secreto: string) => (await leer(EMISOR_VINCULO, token, secreto))?.sujeto ?? null;

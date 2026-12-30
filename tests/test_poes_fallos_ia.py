@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agents.poes_analisis import ProcedimientoPoes  # noqa: E402
+from agents.poes_costo import cotizar  # noqa: E402
 from agents.poes_revision_ia import IaSinServicio, revisar_poes  # noqa: E402
 from scripts import check_deepseek_balance as saldo  # noqa: E402
 from scripts import poes_analizar_pendientes as analizar  # noqa: E402
@@ -115,6 +116,11 @@ class OtrasIaTests(unittest.TestCase):
         for ia, modelo, esperado in casos:
             with patch.dict("os.environ", {"POES_IA": ia, "POES_IA_MODELO": modelo}):
                 self.assertEqual(integracion.tarifa_poes_desde_env().usd_por_millon_entrada, esperado)
+
+    def test_el_precio_por_manual_es_fijo_con_cualquier_ia(self):
+        with patch.dict("os.environ", {"POES_IA": "claude", "POES_IA_MODELO": "claude-opus-5-6"}):
+            cotizacion = cotizar(["x" * 3000] * 400, 60, integracion.tarifa_poes_desde_env())
+        self.assertEqual(cotizacion.precio_pen, 15.0)
 
     def test_una_ia_desconocida_falla_explicito(self):
         with patch.dict("os.environ", {"POES_IA": "otra"}), self.assertRaises(ValueError):

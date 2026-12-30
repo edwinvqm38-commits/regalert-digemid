@@ -1,7 +1,8 @@
+import re
 import unittest
 from datetime import datetime, timezone
 
-from agents.poes_informe_html import codigos_a_huellas, construir_informe_html
+from agents.poes_informe_html import codigos_a_huellas, construir_informe_html, nombre_legible
 from agents.poes_revision_ia import Hallazgo, parsear_hallazgos
 from scripts.poes_integracion import nombre_archivo_informe
 
@@ -94,7 +95,7 @@ class InformeHtmlTest(unittest.TestCase):
     def test_bloque_de_firma_y_pie_de_impresion(self):
         doc = _informe()
         self.assertIn("Revisado por (Director Técnico)", doc)
-        self.assertIn("pie-impresion", doc)
+        self.assertIn("@bottom-left", doc)
         self.assertIn("size:A4", doc)
 
     def test_normas_citadas_derogada_y_no_en_base(self):
@@ -171,7 +172,7 @@ class AgrupacionYComparacionTest(unittest.TestCase):
                "reporte_ia": {"hallazgos": [_h(1, "Falta A en el procedimiento uno."), _h(2, "Falta B resuelta después.", tipo="desactualizado")], "errores": []},
                "avance": {"lev": ["A-01"]}}
         doc = self._doc([_h(1, "Falta A en el procedimiento uno."), _h(3, "Falta C que es nueva en esta revisión.", tipo="inconsistente")], revision_anterior=ant)
-        self.assertIn("Comparación con la revisión del 2026-11-01", doc)
+        self.assertIn("Comparación con la revisión del 01/11/2026", doc)
         self.assertIn("<b>1</b> resueltas · <b>1</b> persisten · <b>1</b> nuevas", doc)
         self.assertIn("NUEVA", doc)
         self.assertIn("PERSISTE", doc)
@@ -266,7 +267,7 @@ class RedaccionYReferenciaTest(unittest.TestCase):
     def test_marca_norma_reciente_solo_si_es_de_ultimo_ano(self):
         self.assertIn("norma reciente", self._doc(fecha="2026-06-01"))
         self.assertNotIn("norma reciente", self._doc(fecha="2020-12-01"))
-        self.assertIn("publicada 2026-06-01", self._doc(fecha="2026-06-01"))
+        self.assertIn("publicada 01/06/2026", self._doc(fecha="2026-06-01"))
 
     def test_texto_actual_se_escapa(self):
         doc = self._doc(actual="<script>alert(1)</script> aprueba los POE")
@@ -299,6 +300,42 @@ class SinRevisionDeContenidoTest(unittest.TestCase):
                  "norma_ref": "RM-1053-2020", "numero": 3, "pagina_inicio": 9, "inferido": True}]
         doc = _informe(reporte_ia={"hallazgos": hall, "descartados": 0, "errores": []})
         self.assertIn("Sección 003", doc)
+
+
+class DocumentoImpresoTest(unittest.TestCase):
+    def test_portada_con_hora_de_lima_y_nombre_legible(self):
+        doc = _informe(file_name="manual_poes_7e8524fbf544896d6aa799de5f1f8578.pdf",
+                       generado_en=datetime(2026, 12, 30, 5, 41, tzinfo=timezone.utc), informe_id="120959ca")
+        portada = doc[doc.index('class="portada'):doc.index("Resumen ejecutivo</h2>")]
+        self.assertIn("30/12/2026 00:41 (hora de Lima)", portada)
+        self.assertIn('<p class="p-doc">manual poes</p>', portada)
+        self.assertIn("Informe N° 120959ca", portada)
+        self.assertNotIn(" UTC", doc)
+
+    def test_nombre_legible_no_pierde_palabras_ni_numeros(self):
+        self.assertEqual(nombre_legible("Manual POES 2025.pdf"), "Manual POES 2025")
+        self.assertEqual(nombre_legible("7e8524fbf544896d6aa799de5f1f8578.pdf"), "7e8524fbf544896d6aa799de5f1f8578.pdf")
+        self.assertEqual(nombre_legible(None), "POES")
+
+    def test_indice_solo_enlaza_secciones_que_existen(self):
+        for doc in (_informe(), _informe(reporte_mecanico={}, reporte_ia={"hallazgos": []})):
+            indice = doc[doc.index('class="portada'):doc.index("p-nota")]
+            for destino in re.findall(r'href="#([^"]+)"', indice):
+                self.assertIn(f'id="{destino}"', doc)
+
+    def test_redaccion_larga_completa_no_se_marca_como_cortada(self):
+        larga = "Registrar la temperatura dos veces al dia " * 12
+        doc = _informe(reporte_ia={"hallazgos": [
+            {"origen": "requisito_validado", "procedimiento": "P", "tipo": "falta", "severidad": "alta", "descripcion": "x",
+             "norma_ref": "RM-1053-2020", "numero": 1, "texto_sugerido": larga.strip()}], "errores": []})
+        self.assertIn(f"«{larga.strip()}»", doc)
+
+    def test_cuadro_lista_cada_observacion_una_vez(self):
+        doc = _informe()
+        cuadro = doc[doc.index('id="cuadro"'):doc.index('id="checklist"')]
+        codigos = re.findall(r'<td class="cod"><a href="#obs-([^"]+)"', cuadro)
+        self.assertEqual(sorted(codigos), sorted(re.findall(r'<article id="obs-([^"]+)"', doc)))
+        self.assertLess(cuadro.index("Prioridad alta: 1"), cuadro.index("Citas normativas y estructura"))
 
 
 class DosNivelesTest(unittest.TestCase):

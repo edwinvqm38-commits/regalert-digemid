@@ -3,6 +3,7 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "@supabase/supabase-js";
 import { answerConsultaRuntime, hydrateConsultaChunks } from "./consulta_runtime.ts";
 import { MODELO_DEEPSEEK } from "../_shared/deepseek.ts";
+import { conRespaldo, crearIaConsulta } from "../_shared/ia_consulta.ts";
 import { escapeHtml, formatConsultaAnswer } from "./negrita_html.ts";
 import { formatearFecha, nombreNorma, nombrarNormas } from "./nombre_norma.ts";
 import {
@@ -109,6 +110,7 @@ const TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const TELEGRAM_WEBHOOK_SECRET = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
 const BOT_ALLOWED_CHAT_IDS = Deno.env.get("BOT_ALLOWED_CHAT_IDS") ?? "";
 const DEEPSEEK_API_KEY = Deno.env.get("DEEPSEEK_API_KEY") ?? "";
+const IA_CONSULTA = crearIaConsulta((nombre) => Deno.env.get(nombre));
 const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") ?? "";
 const GEMINI_MODEL = "gemini-flash-latest";
 const ADMIN_CHAT_IDS = Deno.env.get("ADMIN_CHAT_IDS") ?? "";
@@ -4944,6 +4946,16 @@ function buildConsultaContext(chunks: any[]) {
     .join("\n\n---\n\n");
 }
 
+/** Respuesta final de /consulta: la IA elegida en CONSULTA_IA, con DeepSeek de respaldo. */
+async function responderConsulta(userContent: string): Promise<string> {
+  const ia = IA_CONSULTA;
+  if (!ia) return await callDeepseek(userContent);
+  return await conRespaldo(
+    () => ia(CONSULTA_SYSTEM_PROMPT, userContent),
+    () => callDeepseek(userContent),
+  );
+}
+
 async function callDeepseek(userContent: string): Promise<string> {
   const response = await fetch("https://api.deepseek.com/chat/completions", {
     method: "POST",
@@ -6244,7 +6256,7 @@ async function answerConsulta(question: string) {
     formatRelacionesParaUsuario: relacionesParaMensaje,
     getRelacionesTematicas,
     construirReporte: construirReporteEspecialNorma,
-    deepseek: DEEPSEEK_API_KEY ? callDeepseek : undefined,
+    deepseek: DEEPSEEK_API_KEY || IA_CONSULTA ? responderConsulta : undefined,
     gemini: GEMINI_API_KEY ? callGemini : undefined,
   });
 }

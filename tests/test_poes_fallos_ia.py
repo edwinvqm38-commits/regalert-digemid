@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agents.poes_analisis import ProcedimientoPoes  # noqa: E402
+from agents.poes_costo import cotizar  # noqa: E402
 from agents.poes_revision_ia import IaSinServicio, revisar_poes  # noqa: E402
 from scripts import check_deepseek_balance as saldo  # noqa: E402
 from scripts import poes_analizar_pendientes as analizar  # noqa: E402
@@ -48,7 +49,7 @@ class LlamadaDeepseekTests(unittest.TestCase):
         respuesta.json.return_value = cuerpo
         with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "k"}), \
                 patch.object(integracion.requests, "post", return_value=respuesta) as post:
-            return integracion.call_deepseek_poes("s", "u"), post
+            return integracion.call_ia_poes("s", "u"), post
 
     def test_sin_saldo_o_clave_invalida(self):
         for estado in (401, 402, 403):
@@ -64,6 +65,66 @@ class LlamadaDeepseekTests(unittest.TestCase):
         self.assertEqual(texto, VACIO)
         self.assertEqual(post.call_args.kwargs["json"]["model"], "deepseek-flash")
         self.assertEqual(post.call_args.kwargs["json"]["thinking"], {"type": "disabled"})
+
+
+class OtrasIaTests(unittest.TestCase):
+    def _llamar(self, ia, estado, cuerpo, texto="", **env):
+        respuesta = MagicMock(status_code=estado, text=texto)
+        respuesta.json.return_value = cuerpo
+        if estado != 200:
+            respuesta.raise_for_status.side_effect = integracion.requests.HTTPError(str(estado))
+        claves = {"ANTHROPIC_API_KEY": "ka", "OPENAI_API_KEY": "ko", "POES_IA": ia, **env}
+        with patch.dict("os.environ", claves), \
+                patch.object(integracion.requests, "post", return_value=respuesta) as post:
+            return integracion.call_ia_poes("s", "u"), post
+
+    def test_claude(self):
+        bloques = [{"type": "thinking", "thinking": ""}, {"type": "text", "text": f"```json\n{VACIO}\n```"}]
+        texto, post = self._llamar("claude", 200, {"stop_reason": "end_turn", "content": bloques})
+        self.assertEqual(texto, VACIO)
+        self.assertEqual(post.call_args.args[0], "https://api.anthropic.com/v1/messages")
+        self.assertEqual(post.call_args.kwargs["headers"]["x-api-key"], "ka")
+        cuerpo = post.call_args.kwargs["json"]
+        self.assertEqual((cuerpo["model"], cuerpo["system"]), ("claude-sonnet-5-6", "s"))
+        self.assertNotIn("temperature", cuerpo)
+
+    def test_openai(self):
+        texto, post = self._llamar(
+            "openai", 200, {"choices": [{"finish_reason": "stop", "message": {"content": VACIO}}]}
+        )
+        self.assertEqual(texto, VACIO)
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "gpt-6.1-sol")
+
+    def test_respuesta_cortada_o_rechazada_es_error(self):
+        for motivo in ("max_tokens", "refusal"):
+            with self.assertRaises(ValueError):
+                self._llamar("claude", 200, {"stop_reason": motivo, "content": []})
+
+    def test_sin_saldo_deja_la_revision_en_cola(self):
+        casos = (("claude", 402, ""), ("claude", 400, "Your credit balance is too low"),
+                 ("openai", 429, '{"error": {"type": "insufficient_quota"}}'))
+        for ia, estado, texto in casos:
+            with self.assertRaisesRegex(IaSinServicio, "no tiene saldo"):
+                self._llamar(ia, estado, {}, texto)
+
+    def test_un_pedido_mal_armado_no_se_confunde_con_falta_de_saldo(self):
+        with self.assertRaises(integracion.requests.HTTPError):
+            self._llamar("claude", 400, {}, "invalid_request_error")
+
+    def test_la_tarifa_sigue_a_la_ia_elegida(self):
+        casos = (("", "", 0.30), ("claude", "", 2.0), ("claude", "claude-opus-5-6", 4.0), ("claude", "nuevo", 4.0))
+        for ia, modelo, esperado in casos:
+            with patch.dict("os.environ", {"POES_IA": ia, "POES_IA_MODELO": modelo}):
+                self.assertEqual(integracion.tarifa_poes_desde_env().usd_por_millon_entrada, esperado)
+
+    def test_el_precio_por_manual_es_fijo_con_cualquier_ia(self):
+        with patch.dict("os.environ", {"POES_IA": "claude", "POES_IA_MODELO": "claude-opus-5-6"}):
+            cotizacion = cotizar(["x" * 3000] * 400, 60, integracion.tarifa_poes_desde_env())
+        self.assertEqual(cotizacion.precio_pen, 15.0)
+
+    def test_una_ia_desconocida_falla_explicito(self):
+        with patch.dict("os.environ", {"POES_IA": "otra"}), self.assertRaises(ValueError):
+            integracion.call_ia_poes("s", "u")
 
 
 class ProcesarConfirmadoTests(unittest.TestCase):
@@ -83,7 +144,7 @@ class ProcesarConfirmadoTests(unittest.TestCase):
         self.addCleanup(parche.stop)
 
     def _procesar(self, **llm):
-        with patch.object(revisar, "call_deepseek_poes", **llm):
+        with patch.object(revisar, "call_ia_poes", **llm):
             seguir = revisar.procesar_confirmado(self.supabase, self.fila)
         llamadas = self.supabase.table.return_value.update.call_args_list
         return seguir, llamadas[-1].args[0] if llamadas else None

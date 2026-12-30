@@ -23,7 +23,7 @@ from agents.poes_requisitos import (  # noqa: E402
     quitar_repetidos_de_otras_normas,
 )
 from scripts.poes_integracion import (  # noqa: E402
-    call_deepseek_poes,
+    call_ia_poes,
     enviar_mensaje_telegram_chat,
     escapar_html,
     get_supabase,
@@ -85,7 +85,7 @@ def main() -> int:
             logger.info("%s: ya tiene requisitos; se omite (usa --forzar para regenerar)", clave)
             continue
         paginas = cargar_paginas_norma(supabase, clave)
-        resultado = extraer_requisitos(clave, paginas, call_deepseek_poes, args.tipo)
+        resultado = extraer_requisitos(clave, paginas, call_ia_poes, args.tipo)
         if resultado.motivo_omitida:
             logger.warning("%s: %s", clave, resultado.motivo_omitida)
             omitidas[clave] = resultado.motivo_omitida

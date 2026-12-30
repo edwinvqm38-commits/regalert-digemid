@@ -24,11 +24,12 @@ if str(PROJECT_ROOT) not in sys.path:
 from agents.poes_analisis import ProcedimientoPoes  # noqa: E402
 from agents.poes_informe_html import construir_informe_html  # noqa: E402
 from agents.poes_revision_ia import IaSinServicio, formatear_reporte_ia, revisar_poes  # noqa: E402
+from scripts import ia_poes  # noqa: E402
 from scripts.poes_integracion import (  # noqa: E402
     avisar_admin,
     boton_web,
     buscar_normas_reales,
-    call_deepseek_poes,
+    call_ia_poes,
     cargar_normas_detalle,
     buscar_revision_anterior,
     enviar_documento_telegram_chat,
@@ -221,7 +222,7 @@ def _dejar_en_espera(supabase, fila: dict, motivo: str) -> None:
     _guardar(supabase, fila["id"], error_mensaje=f"{MARCA_EN_ESPERA}: {motivo}"[:500])
     avisar_admin(
         f"🚨 <b>Revisiones de POES detenidas</b>\n\n{escapar_html(motivo)}. Hay revisiones confirmadas en cola; "
-        "se completan solas cuando se resuelva. Saldo: https://platform.deepseek.com/"
+        f"se completan solas cuando se resuelva. Saldo: {ia_poes.proveedor().saldo}"
     )
     enviar_mensaje_telegram_chat(
         fila["chat_id"],
@@ -262,7 +263,7 @@ def procesar_confirmado(supabase, fila: dict) -> bool:
             paginas_texto,
             procedimientos,
             buscar_normas=functools.partial(buscar_normas_reales, supabase),
-            llm=call_deepseek_poes,
+            llm=call_ia_poes,
             requisitos=cargar_requisitos_validados(supabase),
         )
         if reporte_ia.fallos_ia:

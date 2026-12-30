@@ -29,17 +29,19 @@ const OBSERVACIONES = [
   observacion("baja", 7, "Conviene nombrar al suplente que recibe pedidos", "el personal encargado recibe las cajas", null, null, null, "Indicar quién recibe cuando falta el encargado.", "Recibe el técnico de turno; en su ausencia, el director técnico.", "Lista de responsables por turno", false),
 ];
 
+OBSERVACIONES.forEach((o, i) => Object.assign(o, { i, estado: { 2: "por_confirmar", 5: "levantada" }[i] ?? "pendiente" }));
+
 const hace = (dias) => new Date(Date.now() - dias * 864e5).toISOString();
 const documento = (id, nombre, estado, estado_texto, paginas, dias, otros = {}) => ({
   id, nombre, estado, estado_texto, paginas, subido: hace(dias), revisado: null, precio: null, analisis: null,
-  observaciones: [], sin_revisar: 0, avance: null, informe: false, ...otros,
+  observaciones: [], sin_revisar: 0, revisable: null, pago_en_verificacion: false, informe: false, ...otros,
 });
 const analisis = (procedimientos, otros = {}) => ({ lectura_pct: 100, procedimientos, incompletos: [], indice: [], vigencia_vencida: [], avisos: [], ...otros });
 
 const DOCUMENTOS = [
-  documento("poes-almacen", "poes-almacenamiento.pdf", "cotizado", "Falta decidir la revisión", 16, 1, { precio: 12, analisis: analisis(4) }),
+  documento("poes-almacen", "poes-almacenamiento.pdf", "cotizado", "Falta decidir la revisión", 16, 1, { precio: 12, revisable: true, analisis: analisis(4) }),
   documento("manual", MANUAL, "revisado", "Revisado", 34, 6, {
-    revisado: hace(5), observaciones: OBSERVACIONES, avance: { levantadas: 1, por_confirmar: 1, no_aplica: 0 },
+    revisado: hace(5), observaciones: OBSERVACIONES,
     analisis: analisis(9, { indice: ["El índice ubica Limpieza en la página 20 y empieza en la 21"] }),
   }),
   documento("poes-dispensacion", "poes-dispensacion.pdf", "confirmado_ia", "En revisión", 12, 0, { analisis: analisis(3) }),
@@ -75,7 +77,7 @@ const plano = (texto) => texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCa
 const lista = (nombre, filas) => ({ [nombre]: filas, total: filas.length, pagina: 1, por_pagina: 20 });
 
 /** Devuelve lo mismo que daría la función real, o null si no existe. */
-export function responderDemo(ruta) {
+export function responderDemo(ruta, cuerpo) {
   const url = new URL(ruta, "https://demo.invalid");
   const [recurso, id, sub, extra] = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const q = plano(url.searchParams.get("q") ?? "");
@@ -90,6 +92,10 @@ export function responderDemo(ruta) {
   }
   if (recurso === "documentos") {
     if (!id) return { documentos: DOCUMENTOS };
+    if (sub === "avance") {
+      OBSERVACIONES[cuerpo.observacion].estado = cuerpo.estado;
+      return cuerpo;
+    }
     if (sub === "paginas") return HOJAS[extra] ? { numero: Number(extra), texto: HOJAS[extra].join("\n\n") } : null;
     return sub ? null : DOCUMENTOS.find((d) => d.id === id) ?? null;
   }

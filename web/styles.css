@@ -169,12 +169,30 @@ q { quotes: "«" "»"; }
 
 /* Observaciones y página del manual */
 .revision { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 24px; align-items: start; }
-.obs + .obs { border-top: 1px solid var(--line); }
+.avance { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 28px; margin-bottom: 18px; }
+.avance > div { flex: 1 1 280px; }
+progress { display: block; width: 100%; height: 10px; margin-top: 10px; border: 0; border-radius: 99px; background: var(--sel); overflow: hidden; appearance: none; }
+progress::-webkit-progress-bar { background: var(--sel); }
+progress::-webkit-progress-value { background: var(--btn); border-radius: 99px; }
+progress::-moz-progress-bar { background: var(--btn); }
+.estados { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.filtro b { font-weight: 650; }
+.titulos, .obs { display: grid; grid-template-columns: 82px minmax(0, 1fr) 158px; gap: 0 14px; align-items: start; padding: 0 20px; }
+.titulos { padding-block: 11px; font-size: 14px; color: var(--soft); }
+.obs { border-top: 1px solid var(--line); scroll-margin-top: 78px; }
 .obs.abierta { background: var(--fill); }
-.obs > button { width: 100%; padding: 16px 20px; border: 0; border-radius: 0; background: none; justify-content: flex-start; text-align: left; align-items: flex-start; }
-.obs > button > span:last-child { flex: 1; }
-.obs > button small { display: block; font-weight: 400; }
-.obs > div { padding: 2px 20px 22px; }
+.obs > .marca { justify-self: start; margin-top: 16px; }
+.obs > button { display: block; width: 100%; padding: 14px 0; border: 0; border-radius: 0; background: none; text-align: left; overflow-wrap: anywhere; }
+.obs > button small { display: block; margin-top: 2px; font-weight: 400; }
+.obs > select { margin: 9px 0; min-height: 44px; padding-inline: 10px; font-size: 15px; font-weight: 600; background: var(--up); }
+.obs > .levantada { background: var(--okbg); border-color: transparent; color: var(--ok); }
+.obs > .por_confirmar { background: var(--ambbg); border-color: transparent; color: var(--amb); }
+.obs > .no_aplica { color: var(--soft); }
+.obs > .detalle { grid-column: 1 / -1; padding: 4px 0 22px; }
+.detalle > .principal { margin-top: 18px; }
+.pago { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 40px; align-items: center; padding: clamp(18px, 2.6vw, 28px); margin-bottom: 24px; border-color: var(--btn); }
+.pago p { margin: 8px 0 18px; }
+.pago ol { display: grid; gap: 8px; margin: 0; padding-left: 22px; }
 .propuesto { margin-top: 4px; padding: 12px 14px; border-radius: 12px; background: var(--sel); }
 .propuesto p { margin: 0 0 8px; white-space: pre-line; }
 .mesa { position: sticky; top: 16px; padding: 20px 22px 26px; border-radius: 20px; background: var(--cobalto); color: #fff; }
@@ -311,7 +329,18 @@ details p { padding-bottom: 12px; color: var(--soft); }
   .fila > span:first-child + .marca { margin-left: 0; }
   .portada-tope .velo { display: none; }
   .alta > .marca { margin-left: 78px; }
-  .filtro { flex: 1 1 auto; }
+  .estados { flex-wrap: nowrap; margin-inline: calc(-1 * var(--margen)); padding-inline: var(--margen); overflow-x: auto; scrollbar-width: none; }
+  .estados > * { flex: none; }
+  .avance > button, .pago .boton, .detalle > .principal { width: 100%; }
+  .cabecera h1 { font-size: 26px; }
+  .pago { grid-template-columns: minmax(0, 1fr); }
+  .titulos { display: none; }
+  .obs { grid-template-columns: minmax(0, 1fr) 160px; align-items: center; padding: 12px 16px; }
+  .obs:first-of-type { border-top: 0; }
+  .obs > .marca { margin: 0; order: 1; }
+  .obs > select { margin: 0; order: 2; }
+  .obs > button { grid-column: 1 / -1; order: 3; padding: 10px 0 4px; }
+  .obs > .detalle { order: 4; padding: 12px 0 8px; }
   .herramientas > select { flex: 1 1 100%; }
   .portada .acciones > *, .centro > * { width: 100%; }
   .centro { display: block; }

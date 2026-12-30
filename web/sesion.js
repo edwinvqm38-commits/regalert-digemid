@@ -36,14 +36,18 @@ async function llamar(ruta, opciones) {
   return cuerpo;
 }
 
-export async function pedir(ruta) {
+/** Con `cuerpo` guarda un cambio; sin él, solo consulta. */
+export async function pedir(ruta, cuerpo) {
   if (enDemo()) {
     const { responderDemo } = await import("./demo.js");
-    const respuesta = responderDemo(ruta);
+    const respuesta = responderDemo(ruta, cuerpo);
     if (!respuesta) throw new ErrorApi(404, "Esto no está en la demostración.");
     return respuesta;
   }
-  return await llamar(ruta, { headers: { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` } });
+  const headers = { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` };
+  return await llamar(ruta, cuerpo
+    ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) }
+    : { headers });
 }
 
 const enviar = (ruta, cuerpo) =>

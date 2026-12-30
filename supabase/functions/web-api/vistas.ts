@@ -54,10 +54,16 @@ export function tieneRespaldo(h: Fila): boolean {
   return h.origen === "requisito_validado" || Boolean(h.cita);
 }
 
-export function vistaObservaciones(reporteIa: Fila | null | undefined) {
+/** "pendiente" no se guarda: es lo que vale una observación sin marcar. */
+export const ESTADOS_OBSERVACION = ["pendiente", "levantada", "por_confirmar", "no_aplica"];
+
+/** `i` es la posición en el reporte guardado: identifica la observación aunque aquí cambie el orden. */
+export function vistaObservaciones(reporteIa: Fila | null | undefined, avance?: Fila | null) {
   return lista(reporteIa?.hallazgos)
     .map((h) => h as Fila)
-    .map((h) => ({
+    .map((h, i) => ({
+      i,
+      estado: ESTADOS_OBSERVACION.includes(avance?.web?.[i]) ? avance!.web[i] as string : "pendiente",
       procedimiento: texto(h.procedimiento),
       severidad: h.severidad in ORDEN_SEVERIDAD ? h.severidad as string : "baja",
       descripcion: texto(h.descripcion) ?? "Observación sin descripción",
@@ -94,11 +100,12 @@ export function vistaDocumento(f: Fila) {
 export function vistaDetalle(f: Fila) {
   const m: Fila = f.reporte_mecanico ?? {};
   const revisado = f.estado === "revisado";
-  const observaciones = revisado ? vistaObservaciones(f.reporte_ia) : [];
-  const avance: Fila | null = f.avance ?? null;
+  const observaciones = revisado ? vistaObservaciones(f.reporte_ia, f.avance) : [];
   return {
     ...vistaDocumento(f),
     precio: f.estado === "cotizado" ? Number(f.cotizacion?.precio_pen) || null : null,
+    // Sin procedimientos reconocidos la revisión no tendría qué leer: no se cobra.
+    revisable: f.estado === "cotizado" ? lista(f.procedimientos_meta).length > 0 : null,
     analisis: f.reporte_mecanico
       ? {
         lectura_pct: m.lectura_pct ?? null,
@@ -111,13 +118,6 @@ export function vistaDetalle(f: Fila) {
       : null,
     observaciones,
     sin_revisar: revisado ? lista(f.reporte_ia?.errores).length : 0,
-    avance: avance
-      ? {
-        levantadas: lista(avance.lev).length,
-        por_confirmar: lista(avance.conf).length,
-        no_aplica: lista(avance.na).length,
-      }
-      : null,
     informe: Boolean(f.informe_path),
   };
 }

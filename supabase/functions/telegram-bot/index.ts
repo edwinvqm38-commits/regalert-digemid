@@ -2704,7 +2704,7 @@ async function guardarAvancePoes(chatId: string, texto: string): Promise<Respons
 
   const { data: poes } = await supabase
     .from("digemid_poes")
-    .select("id")
+    .select("id, avance")
     .eq("chat_id", chatId)
     .eq("estado", "revisado")
     .order("ultima_revision_ia_en", { ascending: false })
@@ -2717,7 +2717,8 @@ async function guardarAvancePoes(chatId: string, texto: string): Promise<Respons
 
   const { error } = await supabase
     .from("digemid_poes")
-    .update({ avance, avance_en: new Date().toISOString() })
+    // Lo marcado en la web se guarda aparte y no se pierde.
+    .update({ avance: { ...poes.avance, ...avance }, avance_en: new Date().toISOString() })
     .eq("id", poes.id)
     .eq("chat_id", chatId);
 
@@ -6356,7 +6357,7 @@ async function solicitarRecarga(chatId: string, userId: string | undefined): Pro
 async function solicitarPagoPoes(chatId: string, poesId: string): Promise<Response> {
   const { data: poes, error } = await supabase
     .from("digemid_poes")
-    .select("cotizacion")
+    .select("cotizacion, procedimientos_meta")
     .eq("id", poesId)
     .eq("chat_id", chatId)
     .eq("estado", "cotizado")
@@ -6369,6 +6370,27 @@ async function solicitarPagoPoes(chatId: string, poesId: string): Promise<Respon
       chatId,
       "⚠️ No pude procesar esa acción (puede que ya se haya resuelto antes). Escribe /poes para subir uno nuevo.",
     );
+  }
+
+  // Análisis antiguos sin procedimientos: la revisión no tendría qué leer, así que no se cobra.
+  if (!poes?.procedimientos_meta?.length) {
+    return await sendMessage(
+      chatId,
+      "⚠️ En ese análisis no reconocimos los procedimientos de tu manual, así que no te cobraremos la revisión.\n\n" +
+        "Envía el PDF otra vez con /poes. El análisis inicial es gratis y ahora lee más formatos.",
+    );
+  }
+
+  const { data: reportados } = await supabase
+    .from("digemid_pagos_yape")
+    .select("id")
+    .eq("chat_id", chatId)
+    .eq("nivel", conceptoPoes(poesId))
+    .eq("estado", "pendiente")
+    .limit(1);
+
+  if (reportados?.length) {
+    return await sendMessage(chatId, "⏳ Ya recibimos tu pago de esta revisión. Empieza en cuanto lo verifiquemos; no pagues de nuevo.");
   }
 
   const { error: pendienteError } = await supabase
@@ -6845,6 +6867,16 @@ async function handleCommand(
   // "/start web" llega desde el botón de la página.
   if (trimmed === "/web" || trimmed === "/start web") {
     return await enviarCodigoWeb(chatId, userId, chatType);
+  }
+
+  // Botones de la página: subir un manual o pagar la revisión de uno ya analizado.
+  // Al administrador también se le pide el pago, para que pruebe lo mismo que un cliente.
+  if (trimmed === "/start poes") {
+    return await handleCommand(chatId, userId, "/poes", chatType, esUsuarioNuevo);
+  }
+  const poesPorPagar = trimmed.match(/^\/start poes_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i)?.[1];
+  if (poesPorPagar) {
+    return await solicitarPagoPoes(chatId, poesPorPagar.toLowerCase());
   }
 
   const esComandoStart = trimmed === "/start" || trimmed.startsWith("/start ");

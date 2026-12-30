@@ -1,4 +1,5 @@
-/** Rutas de la web de RegAlert. Etapa de consulta: los documentos son de solo lectura.
+/** Rutas de la web de RegAlert. De un documento solo se puede cambiar el estado de
+ * sus observaciones.
  *
  * Cada consulta de documentos y pagos lleva el chat de la sesión, que sale del
  * token firmado y nunca de lo que envía el navegador. */
@@ -11,8 +12,8 @@ import {
   leerVinculo,
 } from "./auth.ts";
 import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
-import { limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma } from "./vistas.ts";
-import { suscripcionVigente } from "../telegram-bot/suscripcion.ts";
+import { ESTADOS_OBSERVACION, limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma } from "./vistas.ts";
+import { conceptoPoes, suscripcionVigente } from "../telegram-bot/suscripcion.ts";
 
 // deno-lint-ignore no-explicit-any
 type Fila = Record<string, any>;
@@ -32,6 +33,7 @@ export interface Datos {
   pagos(chatId: string): Promise<Fila[]>;
   documentos(chatId: string): Promise<Fila[]>;
   documento(chatId: string, id: string): Promise<Fila | null>;
+  guardarAvance(chatId: string, id: string, avance: Fila): Promise<void>;
   textoPagina(chatId: string, id: string, numero: number): Promise<string | null>;
   enlaceArchivo(ruta: string): Promise<string | null>;
   alertas(busqueda: string, desde: number, hasta: number): Promise<Pagina>;
@@ -107,7 +109,8 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       return await (ruta[0] === "sesion" ? entrarConCodigo : entrarConGoogle)(cuerpo, dep, responder, error);
     }
     const quitaGoogle = request.method === "DELETE" && ruta.length === 1 && ruta[0] === "google";
-    if (request.method !== "GET" && !quitaGoogle) return error(405, "Método no permitido");
+    const marca = request.method === "POST" && ruta.length === 3 && ruta[0] === "documentos" && ruta[2] === "avance";
+    if (request.method !== "GET" && !quitaGoogle && !marca) return error(405, "Método no permitido");
 
     const chatId = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
     if (!chatId) return error(401, "Tu sesión terminó. Vuelve a entrar.");
@@ -161,7 +164,24 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       }
       const fila = await dep.datos.documento(chatId, id);
       if (!fila) return error(404, "No encontramos ese documento");
-      if (ruta.length === 2) return responder(200, vistaDetalle(fila));
+      if (marca) {
+        const cuerpo = await leerCuerpo(request);
+        const i = cuerpo?.observacion;
+        const estado = cuerpo?.estado;
+        if (!Number.isInteger(i) || !ESTADOS_OBSERVACION.includes(estado)) return error(400, "Pedido incompleto");
+        if (fila.estado !== "revisado" || !fila.reporte_ia?.hallazgos?.[i]) return error(404, "No encontramos esa observación");
+        const { [i]: _anterior, ...resto } = fila.avance?.web ?? {};
+        await dep.datos.guardarAvance(chatId, id, {
+          ...fila.avance,
+          web: estado === "pendiente" ? resto : { ...resto, [i]: estado },
+        });
+        return responder(200, { observacion: i, estado });
+      }
+      if (ruta.length === 2) {
+        const reportado = fila.estado === "cotizado" &&
+          (await dep.datos.pagos(chatId)).some((p) => p.nivel === conceptoPoes(id.toLowerCase()) && p.estado === "pendiente");
+        return responder(200, { ...vistaDetalle(fila), pago_en_verificacion: reportado });
+      }
       if (ruta.length === 3 && (sub === "archivo" || sub === "informe")) {
         const camino = sub === "archivo" ? fila.storage_path : fila.informe_path;
         const enlace = camino ? await dep.datos.enlaceArchivo(camino) : null;

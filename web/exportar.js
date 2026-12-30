@@ -39,24 +39,26 @@ export function aplicarCambios(paginas, observaciones) {
   const conTexto = observaciones.filter((o) => o.texto_aplicado && o.estado !== "no_aplica" && o.estado !== "pendiente");
   for (const o of conTexto) {
     const patron = patronDe(o.texto_actual);
-    const tocadas = [];
-    if (patron) {
-      hojas.forEach((trozos, n) => {
-        hojas[n] = trozos.flatMap((t) => {
-          if (t.cambio) return [t];
-          const partes = [];
-          let desde = 0;
-          for (const m of t.texto.matchAll(patron)) {
-            partes.push({ texto: t.texto.slice(desde, m.index) }, { texto: o.texto_aplicado, cambio: true });
-            desde = m.index + m[0].length;
-            if (tocadas.at(-1) !== n + 1) tocadas.push(n + 1);
-          }
-          return [...partes, { texto: t.texto.slice(desde) }].filter((x) => x.texto);
-        });
+    // La misma frase puede estar en otro procedimiento: solo se cambia en la página de la observación.
+    const conFrase = patron
+      ? hojas.flatMap((trozos, n) => trozos.some((t) => !t.cambio && t.texto.search(patron) >= 0) ? [n + 1] : [])
+      : [];
+    const pagina = conFrase.find((n) => !o.pagina || (n >= o.pagina && n <= Math.max(o.pagina, o.pagina_fin ?? 0)));
+    if (pagina) {
+      hojas[pagina - 1] = hojas[pagina - 1].flatMap((t) => {
+        if (t.cambio) return [t];
+        const partes = [];
+        let desde = 0;
+        for (const m of t.texto.matchAll(patron)) {
+          partes.push({ texto: t.texto.slice(desde, m.index) }, { texto: o.texto_aplicado, cambio: true });
+          desde = m.index + m[0].length;
+        }
+        return [...partes, { texto: t.texto.slice(desde) }].filter((x) => x.texto);
       });
-    }
-    if (tocadas.length) donde.set(o.i, `Reemplazado en ${tocadas.length === 1 ? `la página ${tocadas[0]}` : `${tocadas.length} páginas: ${tocadas.join(", ")}`}`);
-    else {
+      const otras = conFrase.filter((n) => n !== pagina);
+      donde.set(o.i, `Reemplazado en la página ${pagina}` +
+        (otras.length ? `. La misma frase sigue en ${otras.length === 1 ? "la página" : "las páginas"} ${otras.join(", ")}: revisa si también cambia` : ""));
+    } else {
       const n = Math.min(Math.max(o.pagina_fin ?? o.pagina ?? 1, 1), paginas.length);
       agregados.set(n, [...(agregados.get(n) ?? []), o]);
       donde.set(o.i, o.texto_actual ? `No se halló el texto original: va al final de la página ${n}` : `Agregado al final de la página ${n}`);
@@ -82,14 +84,16 @@ const ESTADO = { pendiente: "Pendiente", por_confirmar: "Por confirmar", levanta
 
 export function documentoXml({ nombre, perfil, observaciones, sustentos, paginas, hoy }) {
   const { hojas, agregados, donde, conTexto } = aplicarCambios(paginas, observaciones);
-  const abiertas = observaciones.filter((o) => o.respaldada && ["pendiente", "por_confirmar"].includes(o.estado)).length;
+  // Igual que el avance: cuenta lo respaldado por la norma y, si no hay, todo lo demás.
+  const conRespaldo = observaciones.some((o) => o.respaldada);
+  const abiertas = observaciones.filter((o) => (o.respaldada || !conRespaldo) && ["pendiente", "por_confirmar"].includes(o.estado)).length;
   const archivos = (i) => sustentos.filter((s) => s.observacion === i).map((s) => s.nombre).join("\n");
   const datos = [
     ["Establecimiento", perfil.botica], ["RUC", perfil.ruc], ["Dirección", [perfil.direccion, perfil.distrito].filter(Boolean).join(", ")],
     ["Director Técnico", [perfil.director_tecnico, perfil.colegiatura && `CQFP ${perfil.colegiatura}`].filter(Boolean).join(", ")], ["Fecha", hoy],
   ].filter(([, v]) => v);
   const lugar = (o) => [o.procedimiento, o.pagina && `página ${o.pagina}`].filter(Boolean).join(", ");
-  const manuales = observaciones.filter((o) => o.estado !== "no_aplica" && o.evidencia.length && (o.respaldada || o.estado !== "pendiente"));
+  const manuales = observaciones.filter((o) => o.estado !== "no_aplica" && o.evidencia.length && (o.respaldada || !conRespaldo || o.estado !== "pendiente"));
   const cuerpo = parrafo(tramo(nombre), "Title") +
     parrafo(tramo(abiertas ? `Borrador: ${abiertas === 1 ? "falta 1 observación" : `faltan ${abiertas} observaciones`} por cerrar` : "Versión con todas las observaciones cerradas", NEGRITA)) +
     datos.map(([t, v]) => parrafo(tramo(`${t}: `, NEGRITA) + tramo(v))).join("") +

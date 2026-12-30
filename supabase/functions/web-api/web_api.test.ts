@@ -665,3 +665,22 @@ Deno.test("cada entrada avisa por Telegram a la dueña o el dueño de la cuenta"
   assert.equal((await pedir("/sesion", null, d, { method: "POST", body: JSON.stringify({ codigo }) })).estado, 200);
   assert.deepEqual(avisos, ["100"]);
 });
+
+Deno.test("el manual corregido solo cambia la página de la observación y no da por cerrado lo pendiente", async () => {
+  const { aplicarCambios, documentoXml } = await import("../../../web/exportar.js");
+  const base = { i: 0, pagina: 2, pagina_fin: 2, texto_actual: "Registrar fecha y firma.", texto_aplicado: "Registrar fecha, hora y firma.",
+    estado: "levantada", respaldada: false, evidencia: [], procedimiento: "Limpieza" };
+  const paginas = ["Recepción. Registrar fecha y firma.", "Limpieza. Registrar fecha\ny firma.", "Fin"];
+  const { hojas, donde, agregados } = aplicarCambios(paginas, [base]);
+  const texto = (n: number) => hojas[n].map((t: { texto: string }) => t.texto).join("");
+  assert.equal(texto(0), paginas[0]);
+  assert.equal(texto(1), "Limpieza. Registrar fecha, hora y firma.");
+  assert.match(donde.get(0), /página 2\. La misma frase sigue en la página 1/);
+  assert.equal(agregados.size, 0);
+  assert.equal(aplicarCambios(paginas, [{ ...base, pagina: 3, pagina_fin: 3 }]).agregados.get(3)?.length, 1);
+
+  const documento = (estado: string) =>
+    documentoXml({ nombre: "M", perfil: {}, observaciones: [{ ...base, estado }], sustentos: [], paginas, hoy: "hoy" });
+  assert.match(documento("pendiente"), /Borrador: falta 1 observación/);
+  assert.match(documento("levantada"), /todas las observaciones cerradas/);
+});

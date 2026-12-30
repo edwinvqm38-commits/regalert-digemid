@@ -28,7 +28,7 @@ Para activar la web, en este orden:
 
 1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`. Sin esta columna, abrir un documento falla.
 2. En Cloudflare Pages, conectar este repositorio con la carpeta `web` como salida y sin comando de compilación. Anotar la dirección.
-3. En @BotFather, abrir Login Widget del bot, agregar la dirección del sitio (con y sin `/` final) y copiar el Client ID y el Client Secret.
+3. En @BotFather, abrir Login Widget del bot, agregar en Allowed URLs la dirección del sitio y la de regreso, `https://<sitio>/entrar`, escrita igual (si falta, Telegram responde `redirect_uri required`), y copiar el Client ID y el Client Secret.
 4. En Supabase, guardar el secreto `TELEGRAM_LOGIN_CLIENT_SECRET`. Es la única clave nueva. No va en el código ni en un chat.
 5. Completar los datos públicos: `supabase/functions/web-api/ajustes.ts` (Client ID y dirección del sitio) y `web/config.js` (Client ID y usuario del bot).
 6. Desplegar la función `web-api`. Con el PR fusionado, sirve el workflow manual "Deploy web-api".

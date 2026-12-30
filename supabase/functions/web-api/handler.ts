@@ -198,7 +198,7 @@ async function iniciarSesion(
     return error(400, "Pedido incompleto");
   }
   try {
-    const idToken = await (dep.canjear ?? canjearCodigo)(dep.auth, { codigo, verificador, redirectUri: `${origen}/` });
+    const idToken = await (dep.canjear ?? canjearCodigo)(dep.auth, { codigo, verificador, redirectUri: `${origen}/entrar` });
     const chatId = await (dep.verificar ?? idDeTelegram)(idToken, dep.auth.clientId);
     if (!cuentaPermitida(dep, chatId)) return error(403, AVISO_PRUEBA);
     if (!(await dep.datos.usuario(chatId))) {

@@ -158,7 +158,7 @@ Deno.test("la entrada devuelve una sesión que funciona y usa la dirección de l
   });
   const { estado, cuerpo } = await pedir("/sesion", null, d, ENTRAR(PEDIDO));
   assert.equal(estado, 200);
-  assert.equal(direccion, `${ORIGEN}/`);
+  assert.equal(direccion, `${ORIGEN}/entrar`);
   assert.equal(await leerSesion(`Bearer ${cuerpo.token}`, AUTH.secretoSesion), "100");
 });
 

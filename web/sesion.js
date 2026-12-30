@@ -48,6 +48,7 @@ export async function pedir(ruta) {
   return await llamar(ruta, { headers: { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` } });
 }
 
+/** Telegram devuelve a /entrar. Esa dirección debe estar en @BotFather tal cual. */
 export async function entrar() {
   const intento = { estado: azar(), verificador: azar() };
   sessionStorage.setItem(INTENTO, JSON.stringify(intento));
@@ -55,7 +56,7 @@ export async function entrar() {
   location.assign(
     "https://oauth.telegram.org/auth?" + new URLSearchParams({
       client_id: CONFIG.clienteTelegram,
-      redirect_uri: `${location.origin}/`,
+      redirect_uri: `${location.origin}/entrar`,
       response_type: "code",
       scope: "openid profile",
       state: intento.estado,
@@ -71,7 +72,7 @@ export async function volverDeTelegram() {
   if (!parametros.has("code") && !parametros.has("error")) return false;
   const intento = JSON.parse(sessionStorage.getItem(INTENTO) ?? "null");
   sessionStorage.removeItem(INTENTO);
-  history.replaceState(null, "", location.pathname);
+  history.replaceState(null, "", "/");
   if (parametros.has("error")) throw new ErrorApi(0, "No se completó la entrada con Telegram.");
   if (!intento || parametros.get("state") !== intento.estado) {
     throw new ErrorApi(0, "La entrada no coincide con este navegador. Intenta de nuevo.");

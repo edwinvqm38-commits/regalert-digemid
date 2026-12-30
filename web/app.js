@@ -402,7 +402,7 @@ const ACCIONES = {
     cerrarSesion();
     turno++;
     doc = null;
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", "/");
     pintarEntrada();
     scrollTo(0, 0);
   },

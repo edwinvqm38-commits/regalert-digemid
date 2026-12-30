@@ -279,7 +279,9 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
             else if (cuerpo?.sin_texto === true) delete textos[i];
           }
           const avance = { ...actual.avance, web, textos };
-          const { total, levantadas } = resumenAvance(actual.reporte_ia, avance, perfil?.microempresa ?? null);
+          // Se relee en cada intento: el perfil pudo cambiar mientras se guardaba.
+          const micro = (await dep.datos.perfil(chatId))?.microempresa ?? null;
+          const { total, levantadas } = resumenAvance(actual.reporte_ia, avance, micro);
           if (await dep.datos.guardarAvance(chatId, id, { ...avance, resumen: { total, levantadas } }, actual.avance_en ?? null)) {
             return responder(200, { cambios: usables.map((i) => ({ observacion: i, estado, texto: textos[i] ?? null })) });
           }
@@ -366,11 +368,13 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
 async function recontar(dep: Dependencias, chatId: string, microempresa: boolean | null): Promise<void> {
   const empezados = (await dep.datos.documentos(chatId)).filter((d) => d.estado === "revisado" && d.resumen);
   for (const { id } of empezados) {
-    const fila = await dep.datos.documento(chatId, id);
-    if (!fila) continue;
-    const { total, levantadas } = resumenAvance(fila.reporte_ia, fila.avance, microempresa);
-    // Si alguien guarda a la vez, ese cambio ya cuenta con el perfil nuevo.
-    await dep.datos.guardarAvance(chatId, id, { ...fila.avance, resumen: { total, levantadas } }, fila.avance_en ?? null);
+    // Si alguien guarda a la vez, se vuelve a leer y a contar.
+    for (let intento = 0; intento < 4; intento++) {
+      const fila = await dep.datos.documento(chatId, id);
+      if (!fila) break;
+      const { total, levantadas } = resumenAvance(fila.reporte_ia, fila.avance, microempresa);
+      if (await dep.datos.guardarAvance(chatId, id, { ...fila.avance, resumen: { total, levantadas } }, fila.avance_en ?? null)) break;
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 // Panel de administrador: pagos por verificar, usuarios y sus planes.
+import { botonCaptura, prepararCaptura } from "./capturas.js";
 import { esc, icono, marca } from "./piezas.js";
-import { abrirPanel, panelAbierto, pedirPanel } from "./llave.js";
+import { abrirPanel, panelAbierto, pedirPanel, subirAlPanel } from "./llave.js";
 import { PLANES } from "./planes.js";
 
 const SITUACION = {
@@ -36,12 +37,17 @@ const puerta = (u) =>
   `<section class="tarjeta puerta">${icono("candado")}<h2>Confirma que eres tú</h2><p>Usa la huella, el rostro o el PIN con que desbloqueas este equipo. No guardamos tu huella: se queda en tu equipo.</p>
   <p id="puerta" class="nota ambar" role="alert" hidden></p><button class="principal" data-hacer="abrir-panel">Continuar</button><small>La primera vez registras este equipo. El panel se cierra solo a los 30 minutos y al recargar la página.</small></section>`;
 
+const botonesDe = (p, u) => {
+  const quien = p.nombre || "Sin nombre";
+  return `<button class="principal" data-hacer="resolver-pago" data-id="${esc(p.id)}" data-aprobar="1" data-que="${esc(`${p.concepto} de ${quien}, ${u.soles(p.monto)}, operación ${p.operacion}`)}">Confirmar</button><button data-hacer="resolver-pago" data-id="${esc(p.id)}" data-que="${esc(`${p.concepto} de ${quien}`)}">Rechazar</button>`;
+};
+
 const filaPago = (p, u) => {
   const quien = p.nombre || "Sin nombre";
   return `<div class="cobro"><div><b>${esc(p.concepto)}</b><strong>${u.soles(p.monto)}</strong></div>
     <dl><div><dt>Cliente</dt><dd><a href="#admin/usuarios/${esc(p.usuario)}">${esc(quien)}</a></dd></div>${p.telefono ? `<div><dt>Teléfono</dt><dd>${esc(p.telefono)}</dd></div>` : ""}<div><dt>Operación</dt><dd>${esc(p.operacion)}</dd></div><div><dt>Reportado</dt><dd>${u.momento(p.fecha)}</dd></div></dl>${
     p.estado === "pendiente"
-      ? `<div class="acciones"><button class="principal" data-hacer="resolver-pago" data-id="${esc(p.id)}" data-aprobar="1" data-que="${esc(`${p.concepto} de ${quien}, ${u.soles(p.monto)}, operación ${p.operacion}`)}">Confirmar pago</button><button data-hacer="resolver-pago" data-id="${esc(p.id)}" data-que="${esc(`${p.concepto} de ${quien}`)}">Rechazar</button></div>`
+      ? `<div class="acciones">${botonesDe(p, u)}${verCaptura(p, "cliente", "Ver captura")}</div>`
       : marca(...ESTADO_PAGO[p.estado])
   }</div>`;
 };
@@ -76,12 +82,67 @@ const filtro = (opciones, elegido, todos) =>
     Object.entries(opciones).map(([k, [t]]) => `<option value="${k}" ${elegido === k ? "selected" : ""}>${t}</option>`).join("")
   }</select>`;
 
+const lista = (nombre, etiqueta, todos, opciones, elegido) =>
+  `<select data-filtro="${nombre}" aria-label="${etiqueta}"><option value="">${todos}</option>${
+    opciones.map(([k, t]) => `<option value="${k}" ${elegido === k ? "selected" : ""}>${t}</option>`).join("")
+  }</select>`;
+
+/** Los últimos 12 meses, en hora de Lima. */
+function meses() {
+  const [anio, mes] = new Date().toLocaleDateString("en-CA", { timeZone: "America/Lima" }).split("-").map(Number);
+  return Array.from({ length: 12 }, (_, i) => {
+    const f = new Date(Date.UTC(anio, mes - 1 - i, 15));
+    const nombre = f.toLocaleDateString("es-PE", { month: "long", year: "numeric", timeZone: "UTC" });
+    return [f.toISOString().slice(0, 7), nombre[0].toUpperCase() + nombre.slice(1)];
+  });
+}
+
+const fechaDe = (nombre, etiqueta, valor) =>
+  `<label class="fecha">${etiqueta}<input type="date" data-filtro="${nombre}" value="${esc(valor ?? "")}"></label>`;
+
+const verCaptura = (p, origen, texto) =>
+  p[`captura_${origen}`] ? `<button data-hacer="ver-captura" data-id="${esc(p.id)}" data-origen="${origen}">${texto}</button>` : "";
+
+const renglon = (p, u) => {
+  const quien = p.nombre || "Sin nombre";
+  return `<tr><td data-t="Fecha">${u.momento(p.fecha)}</td>
+    <td data-t="Cliente"><a href="#admin/usuarios/${esc(p.usuario)}">${esc(quien)}</a>${p.telefono ? `<small>${esc(p.telefono)}</small>` : ""}</td>
+    <td data-t="Concepto">${esc(p.concepto)}</td><td data-t="Monto">${u.soles(p.monto)}</td>
+    <td data-t="Operación"><b>${esc(p.operacion)}</b></td>
+    <td data-t="Capturas"><div class="acciones">${verCaptura(p, "cliente", "Del cliente")}${verCaptura(p, "admin", "Mi Yape")}${
+    botonCaptura(p.captura_admin ? "Cambiar mi Yape" : "Adjuntar mi Yape", `data-captura-admin="${esc(p.id)}"`)
+  }</div></td>
+    <td data-t="Estado">${
+    p.estado === "pendiente"
+      ? `<div class="acciones">${botonesDe(p, u)}</div>`
+      : marca(...ESTADO_PAGO[p.estado])
+  }</td></tr>`;
+};
+
 async function pagos(filtros, u) {
   const r = await pedirPanel(`/pagos?${new URLSearchParams(filtros)}`);
+  const t = r.totales;
+  const hay = ["q", "estado", "tipo", "captura", "mes", "desde", "hasta"].some((k) => filtros[k]);
   return u.cabecera("Pagos", u.plural(r.total, "pago", "pagos")) + pestanas("/pagos") +
-    `<div class="herramientas">${filtro(ESTADO_PAGO, filtros.estado, "Todos los pagos")}</div><section class="tarjeta">${
-      r.pagos.map((p) => filaPago(p, u)).join("") || u.vacio("Sin pagos", "No hay pagos con este filtro.")
+    `<div class="herramientas">${u.buscador("Operación, nombre o teléfono", filtros.q)}${filtro(ESTADO_PAGO, filtros.estado, "Todos los estados")}${
+      lista("tipo", "Tipo de pago", "Todos los tipos", [["plan", "Planes"], ["recarga", "Recargas"], ["revision", "Revisiones de POES"]], filtros.tipo)
+    }${lista("captura", "Captura", "Con o sin captura", [["con", "Con captura"], ["sin", "Sin captura"]], filtros.captura)}${
+      lista("mes", "Mes", "Todos los meses", meses(), filtros.mes)
+    }${fechaDe("desde", "Desde", filtros.desde)}${fechaDe("hasta", "Hasta", filtros.hasta)}${hay ? `<a class="boton" href="#admin/pagos">Quitar filtros</a>` : ""}</div>
+    <div class="cifras tres">${[["confirmado", "Confirmado"], ["pendiente", "Por verificar"], ["rechazado", "Rechazado"]].map(([k, nombre]) =>
+      `<a href="#admin/pagos?${esc(new URLSearchParams({ ...filtros, estado: k, pagina: "" }))}"><b>S/ ${Math.round(t[k].monto)}</b><small>${nombre}: ${t[k].cantidad}</small></a>`
+    ).join("")}</div>
+    <section class="tarjeta">${
+      r.pagos.length
+        ? `<table class="pagos"><thead><tr>${["Fecha", "Cliente", "Concepto", "Monto", "Operación", "Capturas", "Estado"].map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${r.pagos.map((p) => renglon(p, u)).join("")}</tbody></table>`
+        : u.vacio("Sin pagos", "No hay pagos con estos filtros.")
     }</section>${u.paginador("admin/pagos", filtros, r)}`;
+}
+
+export async function capturaDelPanel(campo, pintar, avisar) {
+  await subirAlPanel(`/pagos/${campo.dataset.capturaAdmin}/captura`, await prepararCaptura(campo.files[0]));
+  await pintar();
+  avisar("Captura guardada");
 }
 
 async function usuarios(filtros, u) {
@@ -143,6 +204,19 @@ export const accionesPanel = (pintar, avisar) => ({
       avisar(mensaje);
     } finally {
       await pintar();
+    }
+  },
+  "ver-captura": async (b) => {
+    // La pestaña se abre antes de pedir el enlace: después, el navegador la bloquea.
+    const pestana = open("about:blank", "_blank");
+    if (pestana) pestana.opener = null;
+    try {
+      const { enlace } = await pedirPanel(`/pagos/${b.dataset.id}/captura/${b.dataset.origen}`);
+      if (pestana) pestana.location.replace(enlace);
+      else location.assign(enlace);
+    } catch (error) {
+      pestana?.close();
+      throw error;
     }
   },
   "quitar-plan": async (b) => {

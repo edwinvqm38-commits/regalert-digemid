@@ -55,6 +55,8 @@ function datos(cambios: Partial<Datos> = {}): Datos {
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
     crearPago: () => Promise.resolve("pago-1"),
+    guardarCaptura: () => Promise.resolve(),
+    enlaceCaptura: () => Promise.resolve("https://firmado"),
     crearDocumento: () => Promise.resolve(DOC),
     repetido: () => Promise.resolve(null),
     guardarAvance: () => Promise.resolve(true),
@@ -89,6 +91,7 @@ const admin = (cambios: Partial<DatosAdmin> = {}, resolver = () => Promise.resol
     usuarios: () => Promise.resolve({ filas: [{ telegram_chat_id: "200", nombre: "Luis", situacion: "activo" }], total: 1 }),
     ficha: (c: string) => Promise.resolve(c === "200" ? { telegram_chat_id: "200", nombre: "Luis", situacion: "activo" } : null),
     pagosDeTodos: () => Promise.resolve({ filas: [], total: 0 }),
+    totalesPagos: () => Promise.resolve({}),
     cobradoDesde: () => Promise.resolve(29),
     registro: () => Promise.resolve([]),
     anotar: () => Promise.resolve(),
@@ -862,4 +865,37 @@ Deno.test("la cuenta dice qué plan venció para poder renovarlo", async () => {
   const vencida = dep({ hoy: () => "2026-01-11" });
   const { cuerpo } = await pedir("/cuenta", "100", vencida);
   assert.deepEqual([cuerpo.plan, cuerpo.plan_vencido, cuerpo.vencio], [null, "basico", "2026-01-10"]);
+});
+
+const PAGO_ID = "11111111-1111-4111-8111-111111111111";
+const JPG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0]);
+const foto = (token: string, cuerpo: Uint8Array): RequestInit => ({ method: "POST", headers: { Origin: ORIGEN, Authorization: `Bearer ${token}` }, body: cuerpo as unknown as BodyInit });
+
+Deno.test("la captura del cliente solo entra en un pago suyo, por verificar y como foto", async () => {
+  const guardadas: unknown[] = [];
+  const subir = async (estado: string, id = PAGO_ID, bytes = JPG) =>
+    await pedir(`/cuenta/pago/${id}/captura`, null, dep({
+      datos: datos({ pagos: () => Promise.resolve([{ id: PAGO_ID, estado }]), guardarCaptura: (p, o) => (guardadas.push([p, o]), Promise.resolve()) }),
+    }), foto(await crearSesion("100", SECRETO), bytes));
+  assert.equal((await subir("pendiente")).estado, 200);
+  assert.equal((await subir("confirmado")).estado, 409);
+  assert.equal((await subir("pendiente", "22222222-2222-4222-8222-222222222222")).estado, 404);
+  assert.equal((await subir("pendiente", PAGO_ID, new TextEncoder().encode("%PDF-1.4"))).estado, 415);
+  assert.deepEqual(guardadas, [[PAGO_ID, "cliente"]]);
+});
+
+Deno.test("el administrador busca pagos por fecha y adjunta su captura solo con la llave", async () => {
+  const filtros: unknown[] = [];
+  const guardadas: unknown[] = [];
+  const d = dep({ administradores: ["100"], datos: datos({ guardarCaptura: (p, o) => (guardadas.push([p, o]), Promise.resolve()) }) });
+  d.admin.datos.pagosDeTodos = (f) => (filtros.push(f), Promise.resolve({ filas: [], total: 0 }));
+  const panel = await crearSesionAdmin("100", SECRETO);
+  assert.equal((await pedir("/admin/pagos?mes=2026-02&q=a,b)&tipo=otro&captura=sin", null, d, conToken(panel))).estado, 200);
+  assert.deepEqual(filtros[0], { q: "a b", estado: "", tipo: "", captura: "sin", desde: "2026-02-01", hasta: "2026-02-28" });
+  const normal = await crearSesion("100", SECRETO);
+  assert.equal((await pedir(`/admin/pagos/${PAGO_ID}/captura`, null, d, foto(normal, JPG))).estado, 403);
+  assert.equal((await pedir(`/admin/pagos/${PAGO_ID}/captura`, null, d, foto(panel, JPG))).estado, 200);
+  assert.equal((await pedir(`/admin/pagos/${PAGO_ID}/capturas`, null, d, conToken(panel))).estado, 404);
+  assert.equal((await pedir(`/admin/pagos/${PAGO_ID}/captura/admin`, null, d, conToken(panel))).cuerpo.enlace, "https://firmado");
+  assert.deepEqual(guardadas, [[PAGO_ID, "admin"]]);
 });

@@ -4,7 +4,28 @@
 import { crearSesionAdmin, leerSesion, leerSesionAdmin } from "./auth.ts";
 import { comprobarEntrada, comprobarRegistro, type Llave, opcionesDeEntrada, opcionesDeRegistro } from "./llaves.ts";
 import { limpiarBusqueda } from "./vistas.ts";
-import { conceptoPago, type Fila, leerCuerpo, NOMBRES_PLAN, type Pagina, POR_PAGINA, type Rechazar, type Responder } from "./comun.ts";
+import { conceptoPago, type Fila, leerCaptura, leerCuerpo, NOMBRES_PLAN, type Origen, type Pagina, POR_PAGINA, type Rechazar, type Responder } from "./comun.ts";
+
+/** Fechas como AAAA-MM-DD, en hora de Lima y ambas incluidas. Vacío: sin ese filtro. */
+export type FiltroPagos = { q: string; estado: string; tipo: string; captura: string; desde: string; hasta: string };
+export type Totales = Record<string, { cantidad: number; monto: number }>;
+
+export const TIPOS_PAGO = ["plan", "recarga", "revision"];
+const FECHA = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const MES = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export function leerFiltro(p: URLSearchParams): FiltroPagos {
+  const uno = (nombre: string, validos: string[]) => validos.includes(p.get(nombre) ?? "") ? p.get(nombre)! : "";
+  const fecha = (nombre: string) => FECHA.test(p.get(nombre) ?? "") && !Number.isNaN(Date.parse(p.get(nombre)!)) ? p.get(nombre)! : "";
+  let desde = fecha("desde"), hasta = fecha("hasta");
+  const mes = p.get("mes") ?? "";
+  if (MES.test(mes)) {
+    const [anio, numero] = mes.split("-").map(Number);
+    desde = `${mes}-01`;
+    hasta = new Date(Date.UTC(anio, numero, 0)).toISOString().slice(0, 10);
+  }
+  return { q: limpiarBusqueda(p.get("q")), estado: uno("estado", ESTADOS_PAGO), tipo: uno("tipo", TIPOS_PAGO), captura: uno("captura", ["con", "sin"]), desde, hasta };
+}
 
 export interface DatosAdmin {
   llaves(chatId: string): Promise<Llave[]>;
@@ -19,7 +40,9 @@ export interface DatosAdmin {
   usuarios(busqueda: string, situacion: string, desde: number, hasta: number): Promise<Pagina>;
   ficha(chatId: string): Promise<Fila | null>;
   /** Los pagos por verificar van primero. */
-  pagosDeTodos(estado: string, desde: number, hasta: number): Promise<Pagina>;
+  pagosDeTodos(filtro: FiltroPagos, desde: number, hasta: number): Promise<Pagina>;
+  /** Cantidad y suma por estado de todo lo que cumple el filtro, no solo de una página. */
+  totalesPagos(filtro: FiltroPagos): Promise<Totales>;
   cobradoDesde(fecha: string): Promise<number>;
   registro(): Promise<Fila[]>;
   anotar(chatId: string, accion: string): Promise<void>;
@@ -41,7 +64,13 @@ type Dep = {
   administradores: string[];
   hoy: () => string;
   admin: Administracion;
-  datos: { usuario(chatId: string): Promise<Fila | null>; perfil(chatId: string): Promise<Fila | null>; pagos(chatId: string): Promise<Fila[]> };
+  datos: {
+    usuario(chatId: string): Promise<Fila | null>;
+    perfil(chatId: string): Promise<Fila | null>;
+    pagos(chatId: string): Promise<Fila[]>;
+    guardarCaptura(pagoId: string, origen: Origen, bytes: Uint8Array): Promise<void>;
+    enlaceCaptura(pagoId: string, origen: Origen): Promise<string | null>;
+  };
   avisarPersona: (chatId: string, texto: string) => Promise<void>;
 };
 
@@ -61,6 +90,7 @@ const vistaUsuario = (u: Fila) => ({
 const vistaPago = (p: Fila) => ({
   id: p.id, usuario: p.chat_id, nombre: p.nombre ?? null, telefono: p.telefono ?? null, concepto: conceptoPago(String(p.nivel ?? "")),
   monto: Number(p.monto_esperado), operacion: p.codigo_operacion, estado: p.estado, fecha: p.creado_at, resuelto: p.confirmado_at ?? null,
+  captura_cliente: Boolean(p.captura_cliente), captura_admin: Boolean(p.captura_admin),
 });
 const vistaLlave = (l: Llave) => ({ id: l.id, nombre: l.nombre, creada: l.creado_en ?? null, usada: l.usado_en ?? null });
 
@@ -133,7 +163,7 @@ export async function atenderAdmin(
 
   if (consulta && recurso === "resumen" && ruta.length === 2) {
     const [situaciones, pendientes, cobrado, registro, llaves] = await Promise.all([
-      datos.situaciones(), datos.pagosDeTodos("pendiente", 0, POR_PAGINA - 1), datos.cobradoDesde(`${dep.hoy().slice(0, 7)}-01T00:00:00-05:00`),
+      datos.situaciones(), datos.pagosDeTodos({ ...leerFiltro(new URLSearchParams()), estado: "pendiente" }, 0, POR_PAGINA - 1), datos.cobradoDesde(`${dep.hoy().slice(0, 7)}-01T00:00:00-05:00`),
       datos.registro(), datos.llaves(chatId),
     ]);
     return responder(200, {
@@ -173,8 +203,19 @@ export async function atenderAdmin(
   }
   if (recurso === "pagos") {
     if (consulta && ruta.length === 2) {
-      const { filas, total } = await datos.pagosDeTodos(elegido(ESTADOS_PAGO), desde, desde + POR_PAGINA - 1);
-      return responder(200, { pagos: filas.map(vistaPago), total, pagina, por_pagina: POR_PAGINA });
+      const filtro = leerFiltro(url.searchParams);
+      const [{ filas, total }, totales] = await Promise.all([datos.pagosDeTodos(filtro, desde, desde + POR_PAGINA - 1), datos.totalesPagos(filtro)]);
+      return responder(200, { pagos: filas.map(vistaPago), total, totales, pagina, por_pagina: POR_PAGINA });
+    }
+    if (consulta && ruta.length === 5 && UUID.test(id) && accion === "captura" && (ruta[4] === "cliente" || ruta[4] === "admin")) {
+      const enlace = await dep.datos.enlaceCaptura(id, ruta[4]);
+      return enlace ? responder(200, { enlace }) : error(404, "No encontramos esa captura");
+    }
+    if (request.method === "POST" && ruta.length === 4 && UUID.test(id) && accion === "captura") {
+      const bytes = await leerCaptura(request, error);
+      if (bytes instanceof Response) return bytes;
+      await dep.datos.guardarCaptura(id, "admin", bytes);
+      return responder(200, { captura: true });
     }
     if (request.method === "POST" && ruta.length === 3 && UUID.test(id)) {
       const aprobar = (await leerCuerpo(request))?.aprobar;

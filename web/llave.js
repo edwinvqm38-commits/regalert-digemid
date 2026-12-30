@@ -13,11 +13,12 @@ const conBytes = (lista) => lista?.map((c) => ({ ...c, id: aBytes(c.id) }));
 
 /** Como pedir(), con la sesión del panel. */
 export async function pedirPanel(ruta, cuerpo, method = cuerpo ? "POST" : "GET") {
+  const archivo = cuerpo instanceof Blob;
   try {
     return await llamar(`/admin${ruta}`, {
       method,
-      headers: { Authorization: `Bearer ${token}`, ...(cuerpo && { "Content-Type": "application/json" }) },
-      body: cuerpo && JSON.stringify(cuerpo),
+      headers: { Authorization: `Bearer ${token}`, ...(cuerpo && !archivo && { "Content-Type": "application/json" }) },
+      body: archivo ? cuerpo : cuerpo && JSON.stringify(cuerpo),
     });
   } catch (error) {
     // Venció la sesión del panel, no la de la web: basta con confirmar otra vez.
@@ -66,3 +67,5 @@ export async function abrirPanel(registrar = false) {
   };
   ({ token } = await enviar(pedido.registrar ? "/llave/registrar" : "/llave/entrar", { respuesta, nombre: nombreDelEquipo() }));
 }
+
+export const subirAlPanel = (ruta, foto) => pedirPanel(ruta, foto, "POST");

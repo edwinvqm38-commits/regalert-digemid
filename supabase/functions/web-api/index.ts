@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { CLIENTE_GOOGLE, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
 import { COLUMNAS_REPETIDO, dispararWorkflowPoes, elegirRepetido } from "../_shared/poes_entrada.ts";
 import { derivarSecretoSesion } from "./auth.ts";
-import { type Administracion, type DatosAdmin, SITUACIONES } from "./admin.ts";
+import { type Administracion, type DatosAdmin, type FiltroPagos, SITUACIONES } from "./admin.ts";
 import { NOMBRES_PLAN } from "./comun.ts";
 import { atender, type Datos } from "./handler.ts";
 import { guardarPlan, quitarPlan, resolverPago } from "../_shared/pagos.ts";
@@ -18,6 +18,7 @@ const supabase = createClient(
 
 const BUCKET = "poes-usuarios";
 const BUCKET_SUSTENTOS = "poes-sustentos";
+const BUCKET_CAPTURAS = "pagos-capturas";
 const SEGUNDOS_ENLACE = 300;
 const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en, igual_a, resumen:avance->resumen";
 const ALERTA = "id, document_key, title, published_date, file_url, detail_url, digemid_documento_paginas(text_content)";
@@ -73,7 +74,7 @@ const datos: Datos = {
   },
   async pagos(chatId) {
     return exigir(
-      await supabase.from("digemid_pagos_yape").select("nivel, monto_esperado, codigo_operacion, estado, creado_at")
+      await supabase.from("digemid_web_pagos_v").select("id, nivel, monto_esperado, codigo_operacion, estado, creado_at, captura_cliente")
         .eq("chat_id", chatId).order("creado_at", { ascending: false }).limit(50),
     ) ?? [];
   },
@@ -197,6 +198,16 @@ const datos: Datos = {
     if (error) console.error("WEB_ENLACE_ERROR:", error.message);
     return data?.signedUrl ?? null;
   },
+  async guardarCaptura(pagoId, origen, bytes) {
+    const ruta = `${pagoId}/${origen}.jpg`;
+    exigir(await supabase.storage.from(BUCKET_CAPTURAS).upload(ruta, bytes, { contentType: "image/jpeg", upsert: true }));
+    exigir(await supabase.from("digemid_pagos_capturas").upsert({ pago_id: pagoId, origen, ruta, bytes: bytes.length, creado_en: new Date().toISOString() }));
+  },
+  async enlaceCaptura(pagoId, origen) {
+    const fila = exigir(await supabase.from("digemid_pagos_capturas").select("ruta").eq("pago_id", pagoId).eq("origen", origen).maybeSingle());
+    if (!fila) return null;
+    return exigir(await supabase.storage.from(BUCKET_CAPTURAS).createSignedUrl(fila.ruta, SEGUNDOS_ENLACE))?.signedUrl ?? null;
+  },
   async alertas(busqueda, desde, hasta) {
     let consulta = supabase.from("digemid_documentos").select(ALERTA, { count: "exact" }).eq("source_type", "alerta")
       .eq("digemid_documento_paginas.page_number", 1);
@@ -246,6 +257,22 @@ const datos: Datos = {
 const USUARIO = "telegram_chat_id, nombre, username, telefono, created_at, last_seen_at, botica, ruc, nivel, fecha_inicio, fecha_fin, situacion";
 const PAGO = "id, chat_id, nivel, monto_esperado, codigo_operacion, estado, creado_at, confirmado_at";
 const MINUTOS_RETO = 5;
+
+// deno-lint-ignore no-explicit-any
+function filtrarPagos(consulta: any, f: FiltroPagos) {
+  if (f.estado) consulta = consulta.eq("estado", f.estado);
+  if (f.tipo === "plan") consulta = consulta.in("nivel", Object.keys(NOMBRES_PLAN));
+  if (f.tipo === "recarga") consulta = consulta.like("nivel", "recarga:%");
+  if (f.tipo === "revision") consulta = consulta.like("nivel", "poes:%");
+  if (f.captura === "con") consulta = consulta.or("captura_cliente.is.true,captura_admin.is.true");
+  if (f.captura === "sin") consulta = consulta.eq("captura_cliente", false).eq("captura_admin", false);
+  // Lima no cambia de hora en el año.
+  if (f.desde) consulta = consulta.gte("creado_at", `${f.desde}T00:00:00-05:00`);
+  if (f.hasta) consulta = consulta.lte("creado_at", `${f.hasta}T23:59:59.999-05:00`);
+  // La búsqueda ya llega sin comas ni paréntesis (limpiarBusqueda).
+  if (f.q) consulta = consulta.or(["codigo_operacion", "nombre", "telefono"].map((c) => `${c}.ilike."%${f.q}%"`).join(","));
+  return consulta;
+}
 
 const datosAdmin: DatosAdmin = {
   async llaves(chatId) {
@@ -298,18 +325,25 @@ const datosAdmin: DatosAdmin = {
   async ficha(chatId) {
     return exigir(await supabase.from("digemid_web_usuarios_v").select(USUARIO).eq("telegram_chat_id", chatId).maybeSingle());
   },
-  async pagosDeTodos(estado, desde, hasta) {
-    let consulta = supabase.from("digemid_pagos_yape").select(PAGO, { count: "exact" });
-    if (estado) consulta = consulta.eq("estado", estado);
+  async pagosDeTodos(filtro, desde, hasta) {
+    const consulta = filtrarPagos(supabase.from("digemid_web_pagos_v").select("*", { count: "exact" }), filtro);
     // Lo que espera respuesta, del más antiguo al más nuevo.
-    const { data, count, error } = await consulta.order("creado_at", { ascending: estado === "pendiente" }).order("id").range(desde, hasta);
+    const { data, count, error } = await consulta.order("creado_at", { ascending: filtro.estado === "pendiente" }).order("id").range(desde, hasta);
     if (error) throw new Error(error.message);
-    const chats = [...new Set((data ?? []).map((p) => p.chat_id))];
-    const personas = chats.length
-      ? exigir(await supabase.from("digemid_bot_usuarios").select("telegram_chat_id, nombre, telefono").in("telegram_chat_id", chats)) ?? []
-      : [];
-    const quien = new Map(personas.map((u) => [u.telegram_chat_id, { nombre: u.nombre, telefono: u.telefono }]));
-    return { filas: (data ?? []).map((p) => ({ ...p, ...quien.get(p.chat_id) })), total: count ?? 0 };
+    return { filas: data ?? [], total: count ?? 0 };
+  },
+  async totalesPagos(filtro) {
+    const totales = Object.fromEntries(["confirmado", "pendiente", "rechazado"].map((e) => [e, { cantidad: 0, monto: 0 }]));
+    for (let desde = 0;; desde += 1000) {
+      const { data, error } = await filtrarPagos(supabase.from("digemid_web_pagos_v").select("estado, monto_esperado"), filtro)
+        .order("id").range(desde, desde + 999);
+      if (error) throw new Error(error.message);
+      for (const p of data ?? []) {
+        const t = totales[p.estado];
+        if (t) t.cantidad += 1, t.monto += Number(p.monto_esperado);
+      }
+      if ((data?.length ?? 0) < 1000) return totales;
+    }
   },
   async cobradoDesde(fecha) {
     let suma = 0;

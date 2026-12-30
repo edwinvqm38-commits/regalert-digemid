@@ -323,6 +323,13 @@ class DocumentoImpresoTest(unittest.TestCase):
             for destino in re.findall(r'href="#([^"]+)"', indice):
                 self.assertIn(f'id="{destino}"', doc)
 
+    def test_redaccion_larga_completa_no_se_marca_como_cortada(self):
+        larga = "Registrar la temperatura dos veces al dia " * 12
+        doc = _informe(reporte_ia={"hallazgos": [
+            {"origen": "requisito_validado", "procedimiento": "P", "tipo": "falta", "severidad": "alta", "descripcion": "x",
+             "norma_ref": "RM-1053-2020", "numero": 1, "texto_sugerido": larga.strip()}], "errores": []})
+        self.assertIn(f"«{larga.strip()}»", doc)
+
     def test_cuadro_lista_cada_observacion_una_vez(self):
         doc = _informe()
         cuadro = doc[doc.index('id="cuadro"'):doc.index('id="checklist"')]

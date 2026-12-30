@@ -351,6 +351,7 @@ def buscar_mismo_contenido(supabase, fila: dict, huella: str | None) -> dict | N
         .eq("huella_texto", huella)
         .in_("estado", ["cotizado", "confirmado_ia", "revisado"])
         .neq("id", fila["id"])
+        .order("created_at", desc=True)
         .execute()
         .data
         or []
@@ -381,20 +382,21 @@ def buscar_revision_anterior(supabase, fila: dict) -> dict | None:
     if not base and not indicada:
         return None
     columnas = "id, file_name, reporte_mecanico, reporte_ia, ultima_revision_ia_en, procedimientos_meta"
+
+    def revisados(sel: str):
+        return (
+            supabase.table("digemid_poes")
+            .select(sel)
+            .eq("chat_id", fila["chat_id"])
+            .eq("estado", "revisado")
+            .neq("id", fila["id"])
+        )
+
     for sel in (columnas + ", avance", columnas):  # 'avance' puede no existir aun en la base
         try:
-            filas = (
-                supabase.table("digemid_poes")
-                .select(sel)
-                .eq("chat_id", fila["chat_id"])
-                .eq("estado", "revisado")
-                .neq("id", fila["id"])
-                .order("ultima_revision_ia_en", desc=True)
-                .limit(10)
-                .execute()
-                .data
-                or []
-            )
+            filas = revisados(sel).order("ultima_revision_ia_en", desc=True).limit(10).execute().data or []
+            if indicada and all(f.get("id") != indicada for f in filas):  # mas antigua que las 10 ultimas
+                filas += revisados(sel).eq("id", indicada).execute().data or []
             break
         except Exception:
             logger.warning("No se pudo leer la revision anterior con columnas %r", sel)

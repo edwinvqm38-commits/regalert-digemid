@@ -58,7 +58,7 @@ const datos: Datos = {
   // telegram_user_id igual al chat: solo cuentas personales, nunca un grupo.
   async usuario(chatId) {
     return exigir(
-      await supabase.from("digemid_bot_usuarios").select("nombre, prueba_estado")
+      await supabase.from("digemid_bot_usuarios").select("nombre, telefono, prueba_estado")
         .eq("telegram_chat_id", chatId).eq("telegram_user_id", chatId).eq("estado", "activo").maybeSingle(),
     );
   },
@@ -73,6 +73,13 @@ const datos: Datos = {
       await supabase.from("digemid_pagos_yape").select("nivel, monto_esperado, codigo_operacion, estado, creado_at")
         .eq("chat_id", chatId).order("creado_at", { ascending: false }).limit(50),
     ) ?? [];
+  },
+  async crearPago(chatId, concepto, monto, codigo) {
+    const { data, error } = await supabase.from("digemid_pagos_yape")
+      .insert({ chat_id: chatId, nivel: concepto, monto_esperado: monto, codigo_operacion: codigo }).select("id").single();
+    if (error?.code === "23505") return null;
+    if (error) throw new Error(error.message);
+    return data.id;
   },
   async documentos(chatId) {
     return exigir(
@@ -89,7 +96,8 @@ const datos: Datos = {
   },
   async repetido(chatId, huella) {
     return elegirRepetido(exigir(
-      await supabase.from("digemid_poes").select(COLUMNAS_REPETIDO).eq("chat_id", chatId).eq("huella_archivo", huella),
+      await supabase.from("digemid_poes").select(COLUMNAS_REPETIDO).eq("chat_id", chatId).eq("huella_archivo", huella)
+        .order("created_at", { ascending: false }),
     ) ?? []);
   },
   async crearDocumento(chatId, nombre, pdf, huella, anterior) {
@@ -195,12 +203,33 @@ const datos: Datos = {
 
 const administradores = (Deno.env.get("ADMIN_CHAT_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean);
 
+const yapeNumero = Deno.env.get("YAPE_NUMERO") ?? "";
+
+async function avisarAdministradores(texto: string, teclado?: Record<string, unknown>): Promise<void> {
+  for (const chat_id of administradores) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${Deno.env.get("TELEGRAM_BOT_TOKEN") ?? ""}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id, text: texto, parse_mode: "HTML", reply_markup: teclado }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) console.error("WEB_AVISO_ADMIN_ERROR:", r.status);
+    } catch (fallo) {
+      // Sin el mensaje del error: puede traer la dirección, que lleva la clave del bot.
+      console.error("WEB_AVISO_ADMIN_ERROR:", fallo instanceof Error ? fallo.name : "desconocido");
+    }
+  }
+}
+
 const dependencias = {
   secretoSesion: await derivarSecretoSesion(claveServicio),
   clienteGoogle: CLIENTE_GOOGLE,
   origenes: ORIGENES,
   soloCuentas: EN_PRUEBA ? administradores : null,
   administradores,
+  yape: yapeNumero ? { numero: yapeNumero, titular: Deno.env.get("YAPE_TITULAR") ?? "" } : null,
+  avisarAdministradores,
   datos,
   hoy: () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date()),
 };

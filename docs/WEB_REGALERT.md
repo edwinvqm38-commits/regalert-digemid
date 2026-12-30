@@ -15,7 +15,7 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 
 ## Pago y observaciones
 
-- «Pagar» abre el bot con `/start poes_<id>`, que pide el Yape de ese documento. Un administrador confirma el pago y la revisión aparece en la web al terminar.
+- El Yape se reporta en la web (`POST /documentos/:id/pago`) o en el bot con `/start poes_<id>` y `/pague`. Los dos dejan el pago por verificar y avisan igual a los administradores (`_shared/pago_yape.ts`). Un administrador confirma el pago y la revisión aparece en la web al terminar.
 - No se ofrece ni se cobra la revisión de un análisis sin procedimientos reconocidos (`procedimientos_meta` vacío).
 - El estado de las observaciones se guarda en `digemid_poes.avance.web`, por su posición en `reporte_ia.hallazgos`. Los códigos de `/poesavance` siguen en `lev`, `conf` y `na`. La siguiente revisión del mismo manual avisa si algo marcado como levantado sigue apareciendo.
 - Un PDF repetido no se analiza ni se cobra: se reconoce por la huella del archivo al recibirlo y por la del texto al analizarlo (`2026_12_30_poes_repetidos.sql`). Un análisis fallido o sin procedimientos sí se puede repetir.

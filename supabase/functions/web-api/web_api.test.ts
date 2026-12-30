@@ -51,6 +51,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
       ]),
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
+    crearPago: () => Promise.resolve("pago-1"),
     crearDocumento: () => Promise.resolve(DOC),
     repetido: () => Promise.resolve(null),
     guardarAvance: () => Promise.resolve(true),
@@ -67,7 +68,8 @@ function datos(cambios: Partial<Datos> = {}): Datos {
 }
 
 const dep = (cambios: Partial<Dependencias> = {}): Dependencias => ({
-  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, administradores: [], ...cambios,
+  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, administradores: [],
+  yape: { numero: "900000000", titular: "Titular" }, avisarAdministradores: () => Promise.resolve(), ...cambios,
 });
 
 async function pedir(ruta: string, chat: string | null, d = dep(), init: RequestInit = {}) {
@@ -191,6 +193,50 @@ Deno.test("un PDF repetido abre el que ya existe, sin crear ni gastar cupo", asy
   assert.deepEqual(cuerpo, { id: DOC, repetido: true });
   assert.deepEqual(buscadas, [["100", await huellaArchivo(pdf)]]);
   assert.equal(await huellaArchivo(new TextEncoder().encode("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+});
+
+Deno.test("un pago se reporta desde la web una sola vez, con el monto cotizado", async () => {
+  const creados: unknown[] = [];
+  const avisos: string[] = [];
+  const pagar = (operacion: unknown, { chat = "100", fila = {}, pagos = [] as Record<string, unknown>[], usado = false } = {}) =>
+    pedir(`/documentos/${DOC}/pago`, chat, dep({
+      datos: datos({
+        documento: (c, id) =>
+          Promise.resolve(c === "100" && id === DOC ? { ...FILA, file_name: "a<b.pdf", estado: "cotizado", procedimientos_meta: [{}], ...fila } : null),
+        pagos: () => Promise.resolve(pagos),
+        crearPago: (...x) => (creados.push(x), Promise.resolve(usado ? null : "pago-1")),
+      }),
+      avisarAdministradores: (texto, teclado) => (avisos.push(texto + JSON.stringify(teclado ?? "")), Promise.resolve()),
+    }), { method: "POST", body: JSON.stringify({ operacion, monto: 1 }) });
+
+  assert.equal((await pagar("000 123-456")).estado, 200);
+  assert.deepEqual(creados.pop(), ["100", `poes:${DOC}`, 18, "000123456"]);
+  assert.match(avisos[0], /a&lt;b\.pdf.*S\/18\.00/);
+  assert.match(avisos[0], /pago:confirmar:pago-1/);
+
+  for (const malo of ["", "12", "abc", null]) assert.equal((await pagar(malo)).estado, 400);
+  assert.equal((await pagar("123456", { chat: "200" })).estado, 404);
+  assert.equal((await pagar("123456", { fila: { estado: "revisado" } })).estado, 409);
+  assert.equal((await pagar("123456", { fila: { procedimientos_meta: [] } })).estado, 409);
+  assert.equal((await pagar("123456", { pagos: [{ nivel: `poes:${DOC}`, estado: "pendiente" }] })).estado, 409);
+  assert.deepEqual(creados, []);
+  assert.equal((await pagar("123456", { usado: true })).estado, 409);
+  assert.match(avisos[1], /repetido/);
+});
+
+Deno.test("el número de Yape solo se ve cuando hay algo que pagar", async () => {
+  const ver = async (fila: Record<string, unknown>, pagos: Record<string, unknown>[] = []) =>
+    (await pedir(`/documentos/${DOC}`, "100", dep({
+      datos: datos({ documento: () => Promise.resolve({ ...FILA, ...fila }), pagos: () => Promise.resolve(pagos) }),
+    }))).cuerpo;
+  const listo = { estado: "cotizado", procedimientos_meta: [{}] };
+  const pago = (estado: string) => ({ nivel: `poes:${DOC}`, estado });
+  assert.equal((await ver(listo)).yape.numero, "900000000");
+  assert.equal((await ver({})).yape, null);
+  assert.equal((await ver({ ...listo, procedimientos_meta: [] })).yape, null);
+  assert.equal((await ver(listo, [pago("pendiente")])).yape, null);
+  const rechazado = await ver(listo, [pago("rechazado")]);
+  assert.deepEqual([rechazado.pago_rechazado, rechazado.yape.numero], [true, "900000000"]);
 });
 
 Deno.test("el manual corregido se enlaza solo con una revisión propia", async () => {

@@ -137,6 +137,11 @@ def texto_con_paginas(paginas: list[str], proc: ProcedimientoPoes) -> str:
     )
 
 
+# La IA suele pasarse de los 350 caracteres que se le piden. Es un freno contra respuestas
+# desbordadas, no un recorte: a 400 dejaba la redaccion propuesta sin su final.
+TEXTO_MAX = 2000
+
+
 def _texto_corto(valor, limite: int) -> str | None:
     texto = re.sub(r"\s+", " ", str(valor or "")).strip()
     if len(texto) > limite:
@@ -216,7 +221,7 @@ def parsear_hallazgos(
                 if e
             ][:3]
             pagina = _pagina_valida(it.get("pagina"), rango_paginas)
-            actual = _texto_corto(it.get("texto_actual"), 240)
+            actual = _texto_corto(it.get("texto_actual"), TEXTO_MAX)
             pagina_actual = _pagina_de_cita(actual, textos_paginas) if actual else None
             if pagina_actual is None:
                 actual = None
@@ -228,9 +233,9 @@ def parsear_hallazgos(
                 cita=cita if cita_ok else None,
                 pagina=pagina,
                 texto_actual=actual,
-                en_poes=_texto_corto(it.get("en_poes"), 300),
-                accion=_texto_corto(it.get("accion"), 300),
-                texto_sugerido=_texto_corto(it.get("texto_sugerido"), 400),
+                en_poes=_texto_corto(it.get("en_poes"), TEXTO_MAX),
+                accion=_texto_corto(it.get("accion"), TEXTO_MAX),
+                texto_sugerido=_texto_corto(it.get("texto_sugerido"), TEXTO_MAX),
                 evidencia=evidencia,
             ))
         else:
@@ -356,9 +361,9 @@ def parsear_cobertura(
             articulo=req.get("articulo") or None,
             cita=req.get("cita") or None,
             pagina=pagina,
-            en_poes=_texto_corto(it.get("poes_cita"), 300),
-            accion=_texto_corto(it.get("accion"), 300),
-            texto_sugerido=_texto_corto(it.get("texto_sugerido"), 400),
+            en_poes=_texto_corto(it.get("poes_cita"), TEXTO_MAX),
+            accion=_texto_corto(it.get("accion"), TEXTO_MAX),
+            texto_sugerido=_texto_corto(it.get("texto_sugerido"), TEXTO_MAX),
             origen="requisito_validado",
             validado_por_persona=validado_por_persona(req.get("validado_por")),
         ))

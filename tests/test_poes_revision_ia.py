@@ -115,6 +115,17 @@ class GuiaDeLevantamientoTest(unittest.TestCase):
         self.assertEqual(h[0].accion, "Agregar el registro diario de temperatura")
         self.assertEqual(h[0].evidencia, ["Registro de temperatura", "Certificado de calibracion", "Acta de capacitacion"])
 
+    def test_la_redaccion_propuesta_no_se_corta(self):
+        # La IA se pasa de los 350 caracteres pedidos; a 400 el texto quedaba sin final.
+        largo = "El Director Tecnico registra cada ocurrencia. " * 14 + "Fin."
+        h, _ = parsear_hallazgos(
+            (self.RESP % 21).replace("Registrar la temperatura dos veces al dia", largo)
+            .replace("Agregar el registro diario de temperatura", largo),
+            {"RM-1"}, "RECEPCION", {"RM-1": ""}, rango_paginas=(20, 24),
+        )
+        self.assertEqual(h[0].texto_sugerido, largo)
+        self.assertEqual(h[0].accion, largo)
+
     def test_pagina_fuera_del_procedimiento_se_descarta(self):
         h, _ = parsear_hallazgos(self.RESP % 99, {"RM-1"}, "RECEPCION", {"RM-1": ""}, rango_paginas=(20, 24))
         self.assertIsNone(h[0].pagina)

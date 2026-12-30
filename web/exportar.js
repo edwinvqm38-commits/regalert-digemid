@@ -24,9 +24,12 @@ function tabla(anchos, titulos, filas) {
   }</w:tbl>${parrafo("")}`;
 }
 
+/** Los informes antiguos guardaban cortadas las frases largas. */
+const CORTADO = /(…|\.\.\.)\s*$/;
+
 /** El fragmento tal como está en la página, aunque cambien los espacios o saltos de línea. */
 export function patronDe(fragmento, banderas = "gi") {
-  const palabras = (fragmento ?? "").trim().split(/\s+/).filter(Boolean).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const palabras = (fragmento ?? "").replace(CORTADO, "").trim().split(/\s+/).filter(Boolean).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   return palabras.length > 1 ? new RegExp(palabras.join("\\s+"), banderas) : null;
 }
 
@@ -38,7 +41,9 @@ export function aplicarCambios(paginas, observaciones) {
   const donde = new Map();
   const conTexto = observaciones.filter((o) => o.texto_aplicado && o.estado !== "no_aplica" && o.estado !== "pendiente");
   for (const o of conTexto) {
-    const patron = patronDe(o.texto_actual);
+    // De una frase cortada no se sabe dónde termina: no se borra nada y el texto nuevo va al final.
+    const cortada = CORTADO.test(o.texto_actual ?? "");
+    const patron = cortada ? null : patronDe(o.texto_actual);
     // La misma frase puede estar en otro procedimiento: solo se cambia en la página de la observación.
     const conFrase = patron
       ? hojas.flatMap((trozos, n) => trozos.some((t) => !t.cambio && t.texto.search(patron) >= 0) ? [n + 1] : [])
@@ -61,7 +66,7 @@ export function aplicarCambios(paginas, observaciones) {
     } else {
       const n = Math.min(Math.max(o.pagina_fin ?? o.pagina ?? 1, 1), paginas.length);
       agregados.set(n, [...(agregados.get(n) ?? []), o]);
-      donde.set(o.i, o.texto_actual ? `No se halló el texto original: va al final de la página ${n}` : `Agregado al final de la página ${n}`);
+      donde.set(o.i, cortada ? `Al final de la página ${n}. Quita tú la frase anterior` : o.texto_actual ? `No se halló el texto original: va al final de la página ${n}` : `Agregado al final de la página ${n}`);
     }
   }
   return { hojas, agregados, donde, conTexto };

@@ -144,13 +144,15 @@ const VOLVER = `<a class="volver" href="#documentos">Volver a documentos</a>`;
 /** Documento abierto. `abierta` es el índice de la observación desplegada. */
 let doc = null;
 
+const accionesDe = (d, id) =>
+  `<button data-hacer="abrir" data-que="archivo">Abrir mi PDF</button>` +
+  (d.informe ? `<button data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "") +
+  (d.estado === "revisado" ? subirPoes("Subir manual corregido", "", id) : "");
+
 async function documento(id) {
   const d = await pedir(`/documentos/${encodeURIComponent(id)}`);
   const conRespaldo = d.observaciones.some((o) => o.respaldada);
   const abierto = { d, id, origen: conRespaldo ? "respaldo" : "ia", estado: "pendiente", severidad: "", agrupar: "procedimiento", abierta: -1, enPantalla: false, grupos: new Map(), paginas: new Map(), marcadas: new Set(), borradores: new Map() };
-  const acciones = `<button data-hacer="abrir" data-que="archivo">Abrir mi PDF</button>` +
-    (d.informe ? `<button data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "") +
-    (d.estado === "revisado" ? subirPoes("Subir manual corregido", "", id) : "");
   const datos = `<section class="tarjeta"><header><h2>Datos del documento</h2></header><div class="relleno">${
     ficha([
       ["Estado", marca(d.estado_texto, TONO_ESTADO[d.estado])],
@@ -171,15 +173,15 @@ async function documento(id) {
   recienRepetido = "";
 
   if (d.estado !== "revisado") {
-    const html = VOLVER + cabecera(titulo(d.nombre), "", acciones) + aviso + (d.igual_a ? "" : versionAnterior(d)) + notaDeEstado(d) + `<div class="dos"><div class="pila">${orden}</div>${datos}</div>`;
+    const html = VOLVER + cabecera(titulo(d.nombre), "", accionesDe(d, id)) + aviso + (d.igual_a ? "" : versionAnterior(d)) + notaDeEstado(d) + `<div class="dos"><div class="pila">${orden}</div>${datos}</div>`;
     return { html, abierto };
   }
   const informe = d.informe ? "" : `<div class="nota azul"><p>El informe en PDF de esta revisión está en tu chat de Telegram.</p></div>`;
   const sinRevisar = d.sin_revisar
     ? `<div class="nota ambar"><p>${plural(d.sin_revisar, "parte del manual no se pudo revisar", "partes del manual no se pudieron revisar")}. Que no tenga observaciones no significa que esté conforme.</p></div>`
     : "";
-  const html = VOLVER + cabecera(titulo(d.nombre), "Revisión asistida por IA. El Director Técnico confirma cada observación antes de aplicarla.", acciones) +
-    aviso + versionAnterior(d) + informe + sinRevisar + `<div id="observaciones"></div><div class="dos seccion"><div class="pila">${orden}</div>${datos}</div>`;
+  // En pantalla queda solo lo que se usa para corregir; lo demás se abre con «Más».
+  const html = `${aviso}<div id="observaciones"></div><dialog id="detalle" aria-label="Datos del documento"><header><h2>Datos del documento</h2><button data-hacer="cerrar-detalle">Cerrar</button></header><div>${versionAnterior(d)}${sinRevisar}${informe}<div class="nota"><p>Revisión asistida por IA. El Director Técnico confirma cada observación antes de aplicarla.</p></div><div class="pila">${datos}${orden}</div></div></dialog>`;
   return { html, abierto };
 }
 
@@ -272,58 +274,56 @@ function pintarObservaciones() {
   const caja = $("#observaciones");
   if (!caja) return;
   if (!doc.d.observaciones.length) {
-    caja.innerHTML = `<section class="tarjeta">${vacio("Sin observaciones", "La revisión no encontró observaciones en las partes que pudo leer.")}</section>`;
+    caja.innerHTML = tablero() + `<section class="tarjeta">${vacio("Sin observaciones", "La revisión no encontró observaciones en las partes que pudo leer.")}</section>`;
     return;
   }
   const antes = $(".grupos")?.scrollTop ?? 0;
-  caja.innerHTML = tablero() + filtros() + `<div class="taller">${listaObservaciones()}<section class="tarjeta arreglo ${doc.enPantalla ? "encima" : ""}" tabindex="-1" aria-label="Observación abierta"></section></div>`;
+  caja.innerHTML = tablero() + `<div class="taller">${listaObservaciones()}<section class="tarjeta arreglo ${doc.enPantalla ? "encima" : ""}" tabindex="-1" aria-label="Observación abierta"></section></div>`;
   $(".grupos").scrollTop = antes;
   pintarArreglo();
 }
 
+/** Barra del documento abierto: qué manual es, cuánto falta y qué se puede hacer con él. */
 function tablero() {
+  const { d } = doc;
   const cuentan = delOrigen().filter((o) => o.estado !== "no_aplica");
   const listas = cuentan.filter((o) => o.estado === "levantada").length;
-  const procedimientos = [...juntar(cuentan, (o) => o.procedimiento).values()];
-  const alDia = procedimientos.filter((g) => g.every((o) => o.estado === "levantada")).length;
-  const faltan = cuentan.length - listas;
-  const barra = (valor, max, nombre, tono = "") => `<progress class="${tono}" max="${max || 1}" value="${valor}" aria-label="${nombre}"></progress>`;
-  return `<section class="tarjeta tablero"><div><h2>${
-    cuentan.length && !faltan ? "Levantaste todas las observaciones" : `${listas} de ${plural(cuentan.length, "observación levantada", "observaciones levantadas")}`
-  }</h2>${barra(listas, cuentan.length, "Observaciones levantadas")}<small>${
-    procedimientos.length ? `${alDia} de ${plural(procedimientos.length, "parte del manual al día", "partes del manual al día")}` : ""
-  }</small></div><div class="prioridades">${
-    Object.entries(SEVERIDAD).map(([k, [nombre, tono]]) => {
-      const suyas = cuentan.filter((o) => o.severidad === k);
-      const hechas = suyas.filter((o) => o.estado === "levantada").length;
-      return suyas.length ? `<div><span>Prioridad ${nombre.toLowerCase()}</span><b>${hechas} de ${suyas.length}</b>${barra(hechas, suyas.length, `Prioridad ${nombre.toLowerCase()}`, tono)}</div>` : "";
-    }).join("")
+  const terminado = cuentan.length > 0 && listas === cuentan.length;
+  const nombre = esc(titulo(d.nombre));
+  const prioridades = Object.entries(SEVERIDAD).map(([k, [texto, tono]]) => {
+    const suyas = cuentan.filter((o) => o.severidad === k);
+    const hechas = suyas.filter((o) => o.estado === "levantada").length;
+    return suyas.length ? `<button data-hacer="prioridad" data-valor="${k}" aria-pressed="${doc.severidad === k}" aria-label="Prioridad ${texto.toLowerCase()}: ${hechas} de ${suyas.length} levantadas"><i class="punto ${tono}"></i>${texto} <b>${hechas}/${suyas.length}</b></button>` : "";
+  }).join("");
+  return `<section class="tablero"><a class="boton redondo atras" href="#documentos" aria-label="Volver a documentos">${icono("sigue")}</a><div class="poes"><h1 title="${nombre}">${nombre}</h1>${
+    cuentan.length
+      ? `<div><progress class="${terminado ? "verde" : ""}" max="${cuentan.length}" value="${listas}" aria-hidden="true"></progress><small>${terminado ? "Todas las observaciones levantadas" : `En corrección: ${listas} de ${plural(cuentan.length, "levantada", "levantadas")}`}</small></div>`
+      : ""
+  }</div><div class="prioridades" role="group" aria-label="Ver una sola prioridad">${prioridades}${
+    d.sin_revisar ? `<button class="ambar" data-hacer="detalle">${plural(d.sin_revisar, "parte sin revisar", "partes sin revisar")}</button>` : ""
   }</div><div class="acciones">${
-    delOrigen().some((o) => o.estado === "pendiente") ? `<button class="principal" data-hacer="siguiente">${listas ? "Seguir con la siguiente" : "Empezar por la primera"}</button>` : ""
-  }<button data-hacer="exportar">${icono("bajar")}${faltan ? "Descargar borrador en Word" : "Descargar manual corregido"}</button></div></section>`;
+    d.observaciones.length ? `<button class="principal" data-hacer="exportar">${icono("bajar")}${terminado ? "Descargar corregido" : "Borrador en Word"}</button>` : ""
+  }<details class="mas"><summary class="boton">Más</summary><div>${accionesDe(d, doc.id)}<button data-hacer="detalle">${d.resueltas ? "Ver cambios y datos" : "Ver datos del documento"}</button></div></details></div></section>`;
 }
 
+/** Un solo selector para el estado y el respaldo, y otro para agrupar. */
 function filtros() {
-  const todas = doc.d.observaciones;
-  const grupo = delOrigen();
-  const cuantas = (estado) => grupo.filter((o) => o.estado === estado).length;
-  const ajenas = grupo.filter((o) => o.norma_ajena && o.estado === "pendiente").length;
-  const respaldadas = todas.filter((o) => o.respaldada).length;
-  const filtro = (valor, texto, n) => `<button class="filtro" data-hacer="filtrar" data-valor="${valor}" aria-pressed="${doc.estado === valor}">${texto} <b>${n}</b></button>`;
   const opcion = (valor, texto, actual) => `<option value="${valor}" ${valor === actual ? "selected" : ""}>${texto}</option>`;
-  return `<div class="estados" role="group" aria-label="Filtrar por estado">${
-    Object.entries(ESTADO_OBS).map(([k, [, varias]]) => filtro(k, varias, cuantas(k))).join("")
-  }${filtro("", "Todas", grupo.length)}${ajenas || doc.estado === "ajena" ? filtro("ajena", "Norma por comprobar", ajenas) : ""}</div>
-    <div class="herramientas"><select data-vista="agrupar" aria-label="Agrupar">${
-    opcion("procedimiento", "Agrupar por procedimiento", doc.agrupar) + opcion("norma", "Agrupar por norma", doc.agrupar) + opcion("severidad", "Agrupar por prioridad", doc.agrupar)
-  }</select><select data-vista="severidad" aria-label="Prioridad">${
-    opcion("", "Todas las prioridades", doc.severidad) + Object.entries(SEVERIDAD).map(([k, [t]]) => opcion(k, `Prioridad ${t.toLowerCase()}`, doc.severidad)).join("")
-  }</select><select data-vista="origen" aria-label="Respaldo">${
-    opcion("respaldo", `Con respaldo de la norma (${respaldadas})`, doc.origen) + opcion("ia", `Sugerencias de la IA (${todas.length - respaldadas})`, doc.origen)
-  }</select></div>${
-    doc.estado === "ajena" ? `<div class="nota ambar"><p>Estas observaciones citan normas que regulan laboratorios, hospitales u otras actividades. Es probable que no le toquen a una botica. Confírmalo con tu Director Técnico y márcalas como «No aplica».</p></div>` : ""
-  }`;
+  const estados = (origen, prefijo) => {
+    const suyas = doc.d.observaciones.filter((o) => o.respaldada === (origen === "respaldo"));
+    if (!suyas.length) return "";
+    const actual = `${doc.origen}:${doc.estado}`;
+    const una = (estado, texto, n) => opcion(`${origen}:${estado}`, `${prefijo ? prefijo + texto.toLowerCase() : texto} (${n})`, actual);
+    const ajenas = suyas.filter((o) => o.norma_ajena && o.estado === "pendiente").length;
+    return `<optgroup label="${origen === "respaldo" ? "Con respaldo de la norma" : "Sugerencias de la IA"}">${
+      Object.entries(ESTADO_OBS).map(([k, [, varias]]) => una(k, varias, suyas.filter((o) => o.estado === k).length)).join("")
+    }${una("", "Todas", suyas.length)}${ajenas || actual === `${origen}:ajena` ? una("ajena", "Norma por comprobar", ajenas) : ""}</optgroup>`;
+  };
+  return `<div class="vista"><select data-vista="estado" aria-label="Qué observaciones ver">${estados("respaldo", "")}${estados("ia", "IA: ")}</select><select data-vista="agrupar" aria-label="Agrupar">${
+    opcion("procedimiento", "Por procedimiento", doc.agrupar) + opcion("norma", "Por norma", doc.agrupar) + opcion("severidad", "Por prioridad", doc.agrupar)
+  }</select></div>`;
 }
+const NOTA_AJENA = `<div class="nota ambar"><p>Estas normas regulan laboratorios, hospitales u otras actividades. Es probable que no le toquen a una botica. Confírmalo con tu Director Técnico y márcalas como «No aplica».</p></div>`;
 
 const CASILLA = (marcada, datos, nombre) => `<label class="casilla"><input type="checkbox" ${marcada ? "checked" : ""} ${datos} aria-label="${esc(nombre)}"></label>`;
 
@@ -342,7 +342,7 @@ function listaObservaciones() {
     return `<div class="grupo"><div class="titulo">${CASILLA(elegidas === lista.length, `data-marcar-grupo="${esc(nombre)}"`, `Elegir todo: ${nombre}`)}<button data-hacer="grupo" data-grupo="${esc(nombre)}" aria-expanded="${abierto}"><span>${esc(nombre)}</span><b>${lista.length}</b>${icono("sigue")}</button></div>${abierto ? lista.map(item).join("") : ""}</div>`;
   };
   const n = doc.marcadas.size;
-  return `<section class="tarjeta lista-obs"><div class="grupos" tabindex="-1">${
+  return `<section class="tarjeta lista-obs">${filtros()}<div class="grupos" tabindex="-1">${doc.estado === "ajena" ? NOTA_AJENA : ""}${
     todos.map(grupo).join("") || vacio("Nada con este filtro", "Prueba con otro estado, otra prioridad o el otro grupo.")
   }</div>${
     n
@@ -382,12 +382,11 @@ function pintarArreglo() {
     : ["derogada", "proyecto", "suspendida"].includes(o.norma_estado)
       ? `<div class="nota ambar"><p><b>Comprueba esta norma.</b> En nuestra base figura como ${ESTADOS_NORMA[o.norma_estado].toLowerCase()}.</p></div>`
       : "";
-  caja.innerHTML = `<header><button class="cerrar" data-hacer="cerrar-arreglo">Volver a la lista</button><small>${lugar >= 0 ? `${lugar + 1} de ${orden.length}` : ""}</small>${mover(-1, "Anterior", "atras")}${mover(1, "Siguiente", "")}</header>
-  <div class="cuerpo"><div class="hacer"><div class="marcas">${marca(`Prioridad ${prioridad.toLowerCase()}`, tono)}${cerrada ? marca(ESTADO_OBS[o.estado][0], TONO_OBS[o.estado]) : ""}<small>${esc([o.procedimiento, plazo.toLowerCase()].filter(Boolean).join(", "))}</small></div>
-    <h2>${esc(o.descripcion)}</h2>${o.accion ? `<p>${esc(o.accion)}</p>` : ""}${avisoNorma}
+  caja.innerHTML = `<header><button class="cerrar" data-hacer="cerrar-arreglo">Volver a la lista</button><div class="marcas">${marca(`Prioridad ${prioridad.toLowerCase()}`, tono)}${cerrada ? marca(ESTADO_OBS[o.estado][0], TONO_OBS[o.estado]) : ""}<small>${esc([o.procedimiento, plazo.toLowerCase()].filter(Boolean).join(", "))}</small></div><b>${lugar >= 0 ? `${lugar + 1} de ${orden.length}` : ""}</b>${mover(-1, "Anterior", "atras")}${mover(1, "Siguiente", "")}</header>
+  <div class="cuerpo"><div class="hacer"><h2>${esc(o.descripcion)}</h2>${o.accion ? `<p>${esc(o.accion)}</p>` : ""}${avisoNorma}
     <section><h3>${reemplaza ? "Cambia este texto en tu manual" : "Agrega este texto a tu manual"}</h3>${
       reemplaza ? `<small>Dice</small><p class="dice">${esc(o.texto_actual)}</p>` : ""
-    }<label for="texto">${reemplaza ? "Debe decir" : `Va al final ${final ? `de la página ${final}` : "del manual"}`}</label><textarea id="texto" rows="5" maxlength="4000">${esc(escrito)}</textarea>${
+    }<label for="texto">${reemplaza ? "Debe decir" : `Va al final ${final ? `de la página ${final}` : "del manual"}`}</label><textarea id="texto" rows="${Math.max(5, Math.ceil(escrito.length / 52))}" maxlength="4000">${esc(escrito)}</textarea>${
       o.texto_cortado && escrito === o.texto_propuesto ? `<small class="alerta-corta">El texto propuesto quedó cortado al final. Complétalo antes de usarlo.</small>` : `<small>Puedes ajustarlo a cómo trabaja tu botica.</small>`
     }</section>
     <section><h3>Ten esto en la botica</h3>${
@@ -874,8 +873,13 @@ const ACCIONES = {
   },
   ir: (b) => document.getElementById(b.dataset.a).scrollIntoView(),
   reintentar: pintar,
-  filtrar: (b) => {
-    cambiarVista({ estado: b.dataset.valor });
+  detalle: () => {
+    $("#detalle").showModal();
+    $("#detalle").scrollTop = 0;
+  },
+  "cerrar-detalle": () => $("#detalle").close(),
+  prioridad: (b) => {
+    cambiarVista({ severidad: doc.severidad === b.dataset.valor ? "" : b.dataset.valor });
     $(`[data-valor="${b.dataset.valor}"]`)?.focus({ preventScroll: true });
   },
   observacion: (b) => abrirObservacion(Number(b.dataset.i)),
@@ -982,11 +986,20 @@ document.addEventListener("input", ({ target }) => {
   clearTimeout(relojBusqueda);
   relojBusqueda = setTimeout(() => target.isConnected && irConFiltros({ q: target.value.trim() }), 350);
 });
+document.addEventListener("click", ({ target }) => {
+  const menu = $(".mas[open]");
+  if (menu && (!menu.contains(target) || target.closest("button"))) menu.open = false;
+});
 document.addEventListener("change", ({ target }) => {
   if (target.id === "estado") irConFiltros({ estado: target.value });
   if (target.dataset.poes !== undefined && target.files.length) intentar(() => subirDocumento(target));
   if (target.dataset.sustento && target.files.length) intentar(() => subirSustentos(target));
-  if (target.dataset.vista) cambiarVista({ [target.dataset.vista]: target.value });
+  if (target.dataset.vista === "agrupar") cambiarVista({ agrupar: target.value });
+  if (target.dataset.vista === "estado") {
+    const [origen, estado] = target.value.split(":");
+    cambiarVista({ origen, estado });
+  }
+  if (target.dataset.vista) $(`[data-vista="${target.dataset.vista}"]`).focus({ preventScroll: true });
   if (target.dataset.marcar || target.dataset.marcarGrupo) {
     const elegidas = target.dataset.marcar
       ? [Number(target.dataset.marcar)]

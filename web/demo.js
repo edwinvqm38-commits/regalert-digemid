@@ -13,11 +13,13 @@ const HOJAS = {
   21: ["11. Limpieza", "La limpieza se realiza antes de abrir al público. El personal de turno limpia pisos, anaqueles y mostrador. Los insumos se guardan en un armario separado.", "Los paños del área de dispensación no se usan en otras áreas."],
 };
 
+const BPOF = "RM 554-2022-MINSA";
 const observacion = (severidad, pagina, descripcion, texto_actual, norma, articulo, cita, accion, texto_propuesto, evidencia, respaldada = true) => ({
   procedimiento: HOJAS[pagina][0], severidad, descripcion, norma, articulo, cita, pagina,
+  norma_estado: { [BPOF]: "modificada", "DS 014-2011-SA": "derogada_parcialmente" }[norma] ?? null, norma_enlace: null, norma_ajena: null,
+  texto_cortado: false, texto_aplicado: null, pagina_fin: pagina,
   en_manual: null, texto_actual, accion, texto_propuesto, evidencia: [evidencia], respaldada,
 });
-const BPOF = "RM 554-2022-MINSA";
 
 const OBSERVACIONES = [
   observacion("alta", 12, "El registro de temperatura no cubre todos los días", "La temperatura se anota de lunes a viernes al iniciar la jornada.", BPOF, "página 46", "Se cuenta con el registro de temperatura a intervalos predeterminados de acuerdo a los rangos establecidos", "Definir horarios fijos de control para todos los días de atención.", "La temperatura se registra dos veces al día, al abrir y al cerrar, todos los días de atención.", "Formato F-03 completo del último mes"),
@@ -34,14 +36,14 @@ OBSERVACIONES.forEach((o, i) => Object.assign(o, { i, estado: { 2: "por_confirma
 const hace = (dias) => new Date(Date.now() - dias * 864e5).toISOString();
 const documento = (id, nombre, estado, estado_texto, paginas, dias, otros = {}) => ({
   id, nombre, estado, estado_texto, paginas, subido: hace(dias), revisado: null, precio: null, analisis: null,
-  observaciones: [], sin_revisar: 0, revisable: null, pago_en_verificacion: false, pago_rechazado: false, yape: null, sustentos: [], igual_a: null, anterior: null, resueltas: null, informe: false, ...otros,
+  observaciones: [], avance: null, sin_revisar: 0, revisable: null, pago_en_verificacion: false, pago_rechazado: false, yape: null, sustentos: [], igual_a: null, anterior: null, resueltas: null, informe: false, ...otros,
 });
 const analisis = (procedimientos, otros = {}) => ({ lectura_pct: 100, procedimientos, incompletos: [], indice: [], vigencia_vencida: [], avisos: [], ...otros });
 
 const DOCUMENTOS = [
   documento("poes-almacen", "poes-almacenamiento.pdf", "cotizado", "Falta decidir la revisión", 16, 1, { precio: 12, revisable: true, yape: { numero: "9XX XXX XXX", titular: "Cuenta de ejemplo" }, analisis: analisis(4) }),
   documento("manual", MANUAL, "revisado", "Revisado", 34, 6, {
-    revisado: hace(5), observaciones: OBSERVACIONES,
+    revisado: hace(5), observaciones: OBSERVACIONES, avance: { total: 6, levantadas: 1 },
     sustentos: [{ id: "base-legal", observacion: 2, nombre: "base-legal-actualizada.pdf", foto: false, subido: hace(1) }],
     analisis: analisis(9, { indice: ["El índice ubica Limpieza en la página 20 y empieza en la 21"] }),
   }),
@@ -64,7 +66,7 @@ const ALERTAS = [
   alerta("142-2026", "2026-11-19", "retiro", "Retiro del mercado", "Retiro del mercado de un lote de dispositivo médico observado por resultado crítico de control de calidad", "1. Guantes quirúrgicos estériles de un solo uso. No conforme en ausencia de agujeros." + EXTRACTO),
 ];
 
-const norma = (titulo, fecha, estado, por, enlace) => ({ clave: titulo, titulo, anio: Number(fecha.slice(0, 4)), fecha, estado, estado_texto: estado, por, nota: null, enlace });
+const norma = (titulo, fecha, estado, por, enlace) => ({ clave: titulo, titulo, anio: Number(fecha.slice(0, 4)), fecha, estado, estado_texto: estado, por, nota: null, prueba: null, prueba_enlace: null, enlace });
 const NORMAS = [
   norma("DS 008-2025-SA, modifica el Reglamento de Establecimientos Farmacéuticos", "2025-06-10", "sin_verificar", null, `${DIGEMID}webDigemid/normas-legales/2025/decreto-supremo-n-008-2025-sa/`),
   norma("RM 810-2024-MINSA, modifica el Manual de Buenas Prácticas de Oficina Farmacéutica", "2024-11-23", "sin_verificar", null, `${DIGEMID}webDigemid/normas-legales/2024/resolucion-ministerial-n-810-2024-minsa/`),
@@ -74,6 +76,7 @@ const NORMAS = [
   norma("RM 1753-2002-SA/DM", "2002-11-10", "derogada", "RM 116-2018", `${DIGEMID}webDigemid/normas-legales/2002/resolucion-ministerial-no-1753-2002-sa-dm/`),
 ];
 
+const PERFIL = { botica: "Botica de ejemplo", ruc: null, direccion: null, distrito: "Lima", director_tecnico: null, colegiatura: null };
 const plano = (texto) => texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const lista = (nombre, filas) => ({ [nombre]: filas, total: filas.length, pagina: 1, por_pagina: 20 });
 
@@ -83,8 +86,11 @@ export function responderDemo(ruta, cuerpo) {
   const [recurso, id, sub, extra] = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const q = plano(url.searchParams.get("q") ?? "");
   if (recurso === "cuenta") {
+    if (id === "perfil") return Object.assign(PERFIL, cuerpo);
+    if (id) return null;
     return {
-      nombre: "Botica de ejemplo", plan: "Básico", plan_vence: hace(-18), prueba: null,
+      nombre: "Botica de ejemplo", telefono: "•••000", administrador: false, perfil: PERFIL, google: false,
+      plan: "Básico", plan_vence: hace(-18), prueba: null,
       pagos: [
         { concepto: "Plan Básico", monto: 29, operacion: "000555101", estado: "confirmado", fecha: hace(12) },
         { concepto: "Revisión de POES", monto: 18.5, operacion: "000555087", estado: "confirmado", fecha: hace(6) },
@@ -98,8 +104,19 @@ export function responderDemo(ruta, cuerpo) {
       return cuerpo;
     }
     if (sub === "avance") {
-      OBSERVACIONES[cuerpo.observacion].estado = cuerpo.estado;
-      return cuerpo;
+      const cambios = (cuerpo.observaciones ?? [cuerpo.observacion]).map((i) => {
+        const o = OBSERVACIONES[i];
+        o.estado = cuerpo.estado;
+        if (cuerpo.sin_texto || ["pendiente", "no_aplica"].includes(o.estado)) o.texto_aplicado = null;
+        else o.texto_aplicado = cuerpo.texto ?? (cuerpo.propuestos ? o.texto_propuesto : o.texto_aplicado);
+        return { observacion: i, estado: o.estado, texto: o.texto_aplicado };
+      });
+      const cuentan = OBSERVACIONES.filter((o) => o.respaldada && o.estado !== "no_aplica");
+      DOCUMENTOS.find((d) => d.id === id).avance = { total: cuentan.length, levantadas: cuentan.filter((o) => o.estado === "levantada").length };
+      return { cambios };
+    }
+    if (sub === "texto") {
+      return { paginas: Array.from({ length: 34 }, (_, n) => HOJAS[n + 1]?.join("\n\n") ?? "Página sin observaciones en esta demostración.") };
     }
     if (sub === "paginas") return HOJAS[extra] ? { numero: Number(extra), texto: HOJAS[extra].join("\n\n") } : null;
     return sub ? null : DOCUMENTOS.find((d) => d.id === id) ?? null;
@@ -109,6 +126,11 @@ export function responderDemo(ruta, cuerpo) {
     return lista("alertas", ALERTAS.filter((a) => plano(`${a.clave} ${a.titulo} ${a.texto}`).includes(q)));
   }
   if (recurso === "normas") {
+    if (id === "resumen") {
+      const estados = {};
+      for (const n of NORMAS) estados[n.estado] = (estados[n.estado] ?? 0) + 1;
+      return { total: NORMAS.length, estados };
+    }
     const estado = url.searchParams.get("estado");
     return lista("normas", NORMAS.filter((n) => plano(n.titulo).includes(q) && (!estado || n.estado === estado)));
   }

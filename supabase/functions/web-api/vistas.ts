@@ -57,8 +57,34 @@ export function tieneRespaldo(h: Fila): boolean {
 /** "pendiente" no se guarda: es lo que vale una observación sin marcar. */
 export const ESTADOS_OBSERVACION = ["pendiente", "levantada", "por_confirmar", "no_aplica"];
 
+/** Regulan otros establecimientos o actividades: lo que piden no suele tocarle a una botica.
+ * Misma lista que NORMAS_NO_APLICAN_BOTICA en scripts/poes_integracion.py. */
+const NORMAS_AJENAS: Record<string, string> = {
+  "RM-1053-2020": "farmacovigilancia de droguerías, laboratorios y almacenes",
+  "DS-21-2018": "laboratorios que fabrican productos",
+  "RM-779-2019": "inspección de laboratorios que fabrican productos",
+  "DS-17-2018": "laboratorios de control de calidad",
+  "RM-506-2019": "inspección de laboratorios de control de calidad",
+  "RM-203-2024": "mezclas parenterales en hospitales",
+  "DS-21-2017": "ensayos clínicos",
+  "DS-5-2019": "cannabis medicinal, solo con licencia",
+  "DS-26-2019": "una obligación sobre genéricos cuya base legal ya venció",
+};
+
+/** El análisis corta los textos muy largos y termina en puntos suspensivos. */
+export const textoCortado = (valor: string | null) => /(…|\.\.\.)\s*$/.test(valor ?? "");
+
+/** Última página del procedimiento de la observación: ahí se agrega el texto nuevo. */
+function ultimaPagina(h: Fila, procedimientos: Fila[]): number | null {
+  const p = procedimientos.find((x) => x.numero === h.numero && x.pagina_inicio === h.pagina_inicio);
+  return p && p.paginas_fisicas > 0 ? p.pagina_inicio + p.paginas_fisicas - 1 : null;
+}
+
 /** `i` es la posición en el reporte guardado: identifica la observación aunque aquí cambie el orden. */
-export function vistaObservaciones(reporteIa: Fila | null | undefined, avance?: Fila | null) {
+export function vistaObservaciones(
+  reporteIa: Fila | null | undefined, avance?: Fila | null, procedimientos: Fila[] = [], normas: Fila[] = [],
+) {
+  const porClave = new Map(normas.map((n) => [n.document_key, n]));
   return lista(reporteIa?.hallazgos)
     .map((h) => h as Fila)
     .map((h, i) => ({
@@ -67,7 +93,10 @@ export function vistaObservaciones(reporteIa: Fila | null | undefined, avance?: 
       procedimiento: texto(h.procedimiento),
       severidad: h.severidad in ORDEN_SEVERIDAD ? h.severidad as string : "baja",
       descripcion: texto(h.descripcion) ?? "Observación sin descripción",
-      norma: texto(h.norma_ref),
+      norma: texto(h.norma_ref) && (nombrarNormas(h.norma_ref) || h.norma_ref),
+      norma_estado: porClave.get(h.norma_ref)?.estado_vigencia ?? null,
+      norma_enlace: urlSegura(porClave.get(h.norma_ref)?.source_url) ?? urlSegura(porClave.get(h.norma_ref)?.pdf_url),
+      norma_ajena: NORMAS_AJENAS[h.norma_ref] ?? null,
       articulo: texto(h.articulo),
       cita: texto(h.cita),
       pagina: Number(h.pagina ?? h.pagina_inicio) || null,
@@ -75,6 +104,10 @@ export function vistaObservaciones(reporteIa: Fila | null | undefined, avance?: 
       texto_actual: texto(h.texto_actual),
       accion: texto(h.accion),
       texto_propuesto: texto(h.texto_sugerido),
+      texto_cortado: textoCortado(texto(h.texto_sugerido)),
+      /** Texto que la persona aceptó o escribió para su manual. */
+      texto_aplicado: texto(avance?.textos?.[i]),
+      pagina_fin: ultimaPagina(h, procedimientos),
       evidencia: lista(h.evidencia).filter((e) => texto(e)),
       respaldada: tieneRespaldo(h),
     }))
@@ -121,16 +154,18 @@ export function vistaDocumento(f: Fila) {
     paginas: f.total_paginas ?? null,
     subido: f.created_at,
     revisado: f.ultima_revision_ia_en ?? null,
+    /** Se guarda con cada cambio; null si aún no se marcó nada. */
+    avance: f.resumen ?? f.avance?.resumen ?? null,
   };
 }
 
 /** `anterior`: la versión previa revisada, o el documento al que este es igual. */
-export function vistaDetalle(f: Fila, anterior: Fila | null = null) {
+export function vistaDetalle(f: Fila, anterior: Fila | null = null, normas: Fila[] = []) {
   const m: Fila = f.reporte_mecanico ?? {};
   const revisado = f.estado === "revisado";
   const comparacion = revisado && anterior && !f.igual_a ? compararVersiones(f, anterior) : null;
   const observaciones = revisado
-    ? vistaObservaciones(f.reporte_ia, f.avance).map((o) => ({ ...o, comparacion: comparacion?.marcas[o.i] ?? null }))
+    ? vistaObservaciones(f.reporte_ia, f.avance, lista(m.procedimientos) as Fila[], normas).map((o) => ({ ...o, comparacion: comparacion?.marcas[o.i] ?? null }))
     : [];
   return {
     ...vistaDocumento(f),
@@ -188,6 +223,9 @@ export function vistaNorma(f: Fila) {
     estado_texto: etiquetaVigencia(f.estado_vigencia),
     por: texto(nombrarNormas(f.vigencia_norma_fuente ?? "")),
     nota: texto(f.vigencia_observacion),
+    /** Lo que respalda el estado. */
+    prueba: texto(f.vigencia_cita),
+    prueba_enlace: urlSegura(f.vigencia_fuente_url),
     enlace: urlSegura(f.source_url) ?? urlSegura(f.pdf_url),
   };
 }

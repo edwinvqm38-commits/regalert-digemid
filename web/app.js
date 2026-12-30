@@ -1,6 +1,7 @@
 // Web de RegAlert: muestra lo que ya hay, deja levantar las observaciones de un
 // manual y envía al bot de Telegram para subir o pagar.
 import { prepararArchivo } from "./archivos.js";
+import { manualEnWord, patronDe } from "./exportar.js";
 import { aro, envase, HOJA } from "./dibujos.js";
 import { enBot, esc, externo, icono, LOGO, marca } from "./piezas.js";
 import { PLANES } from "./planes.js";
@@ -49,7 +50,6 @@ const ESTADO_OBS = {
   levantada: ["Levantada", "Levantadas"],
   no_aplica: ["No aplica", "No aplican"],
 };
-const OBSERVACIONES_POR_TANDA = 25;
 
 /** Nombre de archivo legible: sin extensión, guiones bajos ni el código largo que agregan algunas webs. */
 const titulo = (nombre) =>
@@ -65,9 +65,15 @@ const vacio = (titulo, texto, accion = "") => `<div class="vacio"><h2>${esc(titu
 const subirPoes = (texto, clase = "", corrige = "") =>
   `<label class="boton ${clase}">${icono("documentos")}<span>${esc(texto)}</span><input class="oculto" type="file" accept="application/pdf,.pdf" data-poes="${esc(corrige)}"></label>`;
 
+/** Avance de un manual revisado, para las listas. */
+const medidor = (a) =>
+  `<span class="medidor"><small>${a ? `${a.levantadas} de ${a.total} levantadas` : "Sin empezar"}</small><progress max="${a?.total || 1}" value="${a?.levantadas ?? 0}" aria-label="Observaciones levantadas"></progress></span>`;
+
 function filaDocumento(d) {
   const detalle = [d.paginas && plural(d.paginas, "página", "páginas"), `subido el ${fecha(d.subido)}`].filter(Boolean).join(", ");
-  return `<a class="fila" href="#documentos/${esc(d.id)}">${HOJA}<span><b>${esc(titulo(d.nombre))}</b><small>${esc(detalle)}</small></span>${marca(d.estado_texto, TONO_ESTADO[d.estado])}</a>`;
+  return `<a class="fila" href="#documentos/${esc(d.id)}">${HOJA}<span><b>${esc(titulo(d.nombre))}</b><small>${esc(detalle)}</small></span>${
+    d.estado === "revisado" && !d.igual_a ? medidor(d.avance) : ""
+  }${marca(d.estado_texto, TONO_ESTADO[d.estado])}</a>`;
 }
 const filaAlerta = (a, conTipo = true) =>
   `<a class="fila alta" href="#alertas/${encodeURIComponent(a.clave)}">${envase(a.tipo)}<span><b>${esc(a.titulo)}</b><small>Alerta ${esc(a.clave)}, ${fecha(a.fecha)}</small></span>${conTipo && a.tipo ? marca(a.tipo_texto, TONO_ALERTA[a.tipo]) : ""}</a>`;
@@ -88,6 +94,7 @@ async function inicio() {
   const revisados = contar("revisado");
   const tareas = Object.keys(TAREAS).flatMap((estado) => documentos.filter((d) => d.estado === estado)).slice(0, 5);
   const primera = tareas[0];
+  const enCurso = documentos.filter((d) => d.estado === "revisado" && !d.igual_a).slice(0, 3);
   const encabezado = esperan
     ? `${plural(esperan, "documento espera", "documentos esperan")} tu decisión`
     : documentos.length ? "Tus manuales están al día" : "Empieza con el manual que ya tienes";
@@ -112,18 +119,24 @@ async function inicio() {
       return `<a class="fila" href="#documentos/${esc(d.id)}"><span class="cuadro ${tono}">${icono("documentos")}</span><span><b>${accion} ${esc(titulo(d.nombre))}</b><small>${motivo}</small></span>${icono("sigue")}</a>`;
     }).join("") || vacio(documentos.length ? "Nada pendiente" : "Aún no tienes documentos", documentos.length ? "Te avisamos por Telegram cuando termine lo que está en proceso." : "Sube el PDF de tu manual aquí o envíalo al bot.")
   }</section>
-    <section class="tarjeta"><header><h2>Últimas alertas</h2><a href="#alertas">Ver todas</a></header>${
+    <div class="pila">${
+    enCurso.length
+      ? `<section class="tarjeta"><header><h2>Estado de tus POES</h2></header>${
+        enCurso.map((d) => `<a class="fila" href="#documentos/${esc(d.id)}"><span class="estado-poes"><b>${esc(titulo(d.nombre))}</b><small>Revisado el ${fecha(d.revisado)}</small>${medidor(d.avance)}</span>${icono("sigue")}</a>`).join("")
+      }</section>`
+      : ""
+  }<section class="tarjeta"><header><h2>Últimas alertas</h2><a href="#alertas">Ver todas</a></header>${
     alertas.slice(0, 5).map((a) => filaAlerta(a, false)).join("")
-  }</section></div>`;
+  }</section></div></div>`;
 }
 
 async function documentos(id) {
   if (id) return await documento(id);
   const { documentos: lista } = await pedir("/documentos");
   return cabecera("Documentos", "Sube tu manual aquí o por Telegram: lo ves y lo continúas en los dos. PDF de hasta 15 MB.", subirPoes("Subir un POES", "principal") + enBot("Subir por Telegram", "", "poes")) +
-    `<section class="tarjeta">${
+    `<div class="dos"><section class="tarjeta">${
       lista.map(filaDocumento).join("") || vacio("Aún no tienes documentos", "Sube el PDF de tu manual aquí o envíalo al bot.")
-    }</section>`;
+    }</section><section class="tarjeta"><header><h2>Cómo se pone en regla</h2></header><ol class="ruta"><li><b>Sube el PDF</b>El análisis inicial es gratis y te dice el precio.</li><li><b>Paga la revisión</b>Comparamos cada procedimiento con las normas.</li><li><b>Corrige con ayuda</b>Aceptas o ajustas el texto propuesto y subes tu sustento.</li><li><b>Descarga el corregido</b>Un Word con los cambios resaltados y su registro.</li><li><b>Vuelve a subirlo</b>Vemos qué se resolvió y qué falta.</li></ol></section></div>`;
 }
 
 const VOLVER = `<a class="volver" href="#documentos">Volver a documentos</a>`;
@@ -134,9 +147,9 @@ let doc = null;
 async function documento(id) {
   const d = await pedir(`/documentos/${encodeURIComponent(id)}`);
   const conRespaldo = d.observaciones.some((o) => o.respaldada);
-  const abierto = { d, id, origen: conRespaldo ? "respaldo" : "ia", estado: "pendiente", severidad: "", limite: OBSERVACIONES_POR_TANDA, abierta: -1 };
+  const abierto = { d, id, origen: conRespaldo ? "respaldo" : "ia", estado: "pendiente", severidad: "", agrupar: "procedimiento", abierta: -1, enPantalla: false, grupos: new Map(), paginas: new Map(), marcadas: new Set(), borradores: new Map() };
   const acciones = `<button data-hacer="abrir" data-que="archivo">Abrir mi PDF</button>` +
-    (d.informe ? `<button class="principal" data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "") +
+    (d.informe ? `<button data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "") +
     (d.estado === "revisado" ? subirPoes("Subir manual corregido", "", id) : "");
   const datos = `<section class="tarjeta"><header><h2>Datos del documento</h2></header><div class="relleno">${
     ficha([
@@ -236,81 +249,169 @@ function avisosDeEstructura(a) {
 }
 
 const delOrigen = () => doc.d.observaciones.filter((o) => o.respaldada === (doc.origen === "respaldo"));
-const observacionesVisibles = () =>
-  delOrigen().filter((o) => (!doc.estado || o.estado === doc.estado) && (!doc.severidad || o.severidad === doc.severidad));
+/** "ajena" no es un estado: son las pendientes cuya norma regula otros establecimientos. */
+const pasaEstado = (o) => !doc.estado || (doc.estado === "ajena" ? o.norma_ajena && o.estado === "pendiente" : o.estado === doc.estado);
+const observacionesVisibles = () => delOrigen().filter((o) => pasaEstado(o) && (!doc.severidad || o.severidad === doc.severidad));
 const buscarObservacion = (i) => doc.d.observaciones.find((o) => o.i === i);
+const nombreGrupo = (o) =>
+  ({ procedimiento: o.procedimiento ?? "Todo el manual", norma: o.norma ?? "Sin norma citada", severidad: `Prioridad ${SEVERIDAD[o.severidad][0].toLowerCase()}` })[doc.agrupar];
+
+const juntar = (lista, clave) => lista.reduce((mapa, o) => mapa.set(clave(o), [...(mapa.get(clave(o)) ?? []), o]), new Map());
+
+const primeraPagina = (lista) => Math.min(...lista.map((o) => o.pagina ?? 1e6));
+
+/** Visibles, juntas por procedimiento, norma o prioridad. Es también el orden de «siguiente». */
+function grupos() {
+  const lista = [...juntar(observacionesVisibles(), nombreGrupo)];
+  return doc.agrupar === "procedimiento" ? lista.sort(([a, x], [b, y]) => primeraPagina(x) - primeraPagina(y) || a.localeCompare(b, "es", { numeric: true })) : lista;
+}
+const enOrden = () => grupos().flatMap(([, lista]) => lista);
+const pantallaAncha = matchMedia("(min-width: 1081px)");
 
 function pintarObservaciones() {
   const caja = $("#observaciones");
   if (!caja) return;
-  const todas = doc.d.observaciones;
-  if (!todas.length) {
+  if (!doc.d.observaciones.length) {
     caja.innerHTML = `<section class="tarjeta">${vacio("Sin observaciones", "La revisión no encontró observaciones en las partes que pudo leer.")}</section>`;
     return;
   }
-  const grupo = delOrigen();
-  const cuantas = (estado) => grupo.filter((o) => o.estado === estado).length;
-  const filtro = (valor, texto, n) =>
-    `<button class="filtro" data-hacer="filtrar" data-valor="${valor}" aria-pressed="${doc.estado === valor}">${texto} <b>${n}</b></button>`;
-  const opcion = (valor, texto, actual) => `<option value="${valor}" ${valor === actual ? "selected" : ""}>${texto}</option>`;
-  const respaldadas = todas.filter((o) => o.respaldada).length;
-  const visibles = observacionesVisibles();
-  const mostradas = visibles.slice(0, doc.limite);
-  const porHacer = grupo.length - cuantas("no_aplica");
-  const listas = cuantas("levantada");
-  caja.innerHTML = `<section class="avance"><div><h2>${
-    porHacer && listas === porHacer ? "Levantaste todas las observaciones" : `${listas} de ${plural(porHacer, "observación levantada", "observaciones levantadas")}`
-  }</h2><progress max="${porHacer || 1}" value="${listas}" aria-label="Observaciones levantadas"></progress></div>${
-    cuantas("pendiente") ? `<button class="principal" data-hacer="siguiente">${listas ? "Seguir con la siguiente" : "Empezar por la primera"}</button>` : ""
-  }</section>
-    <div class="estados" role="group" aria-label="Filtrar por estado">${
-    Object.entries(ESTADO_OBS).map(([k, [, varias]]) => filtro(k, varias, cuantas(k))).join("")
-  }${filtro("", "Todas", grupo.length)}</div>
-    <div class="herramientas"><select id="origen" aria-label="Respaldo">${
-    opcion("respaldo", `Con respaldo de la norma (${respaldadas})`, doc.origen) + opcion("ia", `Sugerencias de la IA (${todas.length - respaldadas})`, doc.origen)
-  }</select><select id="severidad" aria-label="Prioridad">${
-    opcion("", "Todas las prioridades", doc.severidad) + Object.entries(SEVERIDAD).map(([k, [t]]) => opcion(k, `Prioridad ${t.toLowerCase()}`, doc.severidad)).join("")
-  }</select></div>
-    <div class="revision"><div><section class="tarjeta tareas"><div class="titulos" aria-hidden="true"><span>Prioridad</span><span>Observación</span><span>Estado</span></div>${
-    mostradas.map(observacion).join("") || vacio("Nada con este filtro", "Prueba con otro estado, otra prioridad o el otro grupo.")
-  }</section>${
-    visibles.length > mostradas.length ? `<div class="paginas"><small>${mostradas.length} de ${visibles.length}</small><button data-hacer="mas">Mostrar más</button></div>` : ""
-  }</div>${mesa()}</div>`;
-  cargarPagina();
+  const antes = $(".grupos")?.scrollTop ?? 0;
+  caja.innerHTML = tablero() + filtros() + `<div class="taller">${listaObservaciones()}<section class="tarjeta arreglo ${doc.enPantalla ? "encima" : ""}" tabindex="-1" aria-label="Observación abierta"></section></div>`;
+  $(".grupos").scrollTop = antes;
+  pintarArreglo();
 }
 
-function observacion(o) {
-  const [nombre, tono, plazo] = SEVERIDAD[o.severidad];
-  const abierta = o.i === doc.abierta;
-  const archivos = sustentosDe(o.i).length;
-  const cambio = { nueva: "nueva en esta versión", sigue: "ya estaba en la versión anterior", reaparece: "la marcaste como levantada y sigue apareciendo" }[o.comparacion];
-  const lugar = [o.procedimiento, o.pagina && `página ${o.pagina}`, archivos && plural(archivos, "archivo de sustento", "archivos de sustento"), cambio].filter(Boolean).join(", ");
-  const norma = [o.norma, o.articulo].filter(Boolean).join(", ");
-  const detalle = !abierta ? "" : `<div class="detalle">${
-    ficha([
-      ["Qué hacer", o.accion && esc(o.accion)],
-      ["Norma", norma && esc(norma)],
-      ["Lo que dice la norma", o.cita && `<q>${esc(o.cita)}</q>`],
-      ["Lo que dice tu manual", (o.texto_actual || o.en_manual) && esc(o.texto_actual || o.en_manual)],
-      ["Texto propuesto", o.texto_propuesto && `<div class="propuesto"><p>${esc(o.texto_propuesto)}</p><button data-hacer="copiar">Copiar texto</button></div>`],
-      ["Evidencia que debes tener", o.evidencia.length && `<ul>${o.evidencia.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`],
-      ["Plazo sugerido", plazo],
-    ])
-  }${o.pagina ? mesa() : ""}${sustento(o.i)}${
-    o.estado === "levantada" ? "" : `<button class="principal" data-hacer="levantar">Marcar levantada y seguir</button>`
-  }</div>`;
-  return `<div class="obs ${abierta ? "abierta" : ""}">${marca(nombre, tono)}<button data-hacer="observacion" data-i="${o.i}" aria-expanded="${abierta}">${esc(o.descripcion)}<small>${esc(lugar)}</small></button><select class="${o.estado}" data-estado="${o.i}" aria-label="Estado de: ${esc(o.descripcion)}">${
-    Object.entries(ESTADO_OBS).map(([k, [t]]) => `<option value="${k}" ${k === o.estado ? "selected" : ""}>${t}</option>`).join("")
-  }</select>${detalle}</div>`;
+function tablero() {
+  const cuentan = delOrigen().filter((o) => o.estado !== "no_aplica");
+  const listas = cuentan.filter((o) => o.estado === "levantada").length;
+  const procedimientos = [...juntar(cuentan, (o) => o.procedimiento).values()];
+  const alDia = procedimientos.filter((g) => g.every((o) => o.estado === "levantada")).length;
+  const faltan = cuentan.length - listas;
+  const barra = (valor, max, nombre, tono = "") => `<progress class="${tono}" max="${max || 1}" value="${valor}" aria-label="${nombre}"></progress>`;
+  return `<section class="tarjeta tablero"><div><h2>${
+    cuentan.length && !faltan ? "Levantaste todas las observaciones" : `${listas} de ${plural(cuentan.length, "observación levantada", "observaciones levantadas")}`
+  }</h2>${barra(listas, cuentan.length, "Observaciones levantadas")}<small>${
+    procedimientos.length ? `${alDia} de ${plural(procedimientos.length, "parte del manual al día", "partes del manual al día")}` : ""
+  }</small></div><div class="prioridades">${
+    Object.entries(SEVERIDAD).map(([k, [nombre, tono]]) => {
+      const suyas = cuentan.filter((o) => o.severidad === k);
+      const hechas = suyas.filter((o) => o.estado === "levantada").length;
+      return suyas.length ? `<div><span>Prioridad ${nombre.toLowerCase()}</span><b>${hechas} de ${suyas.length}</b>${barra(hechas, suyas.length, `Prioridad ${nombre.toLowerCase()}`, tono)}</div>` : "";
+    }).join("")
+  }</div><div class="acciones">${
+    delOrigen().some((o) => o.estado === "pendiente") ? `<button class="principal" data-hacer="siguiente">${listas ? "Seguir con la siguiente" : "Empezar por la primera"}</button>` : ""
+  }<button data-hacer="exportar">${icono("bajar")}${faltan ? "Descargar borrador en Word" : "Descargar manual corregido"}</button></div></section>`;
+}
+
+function filtros() {
+  const todas = doc.d.observaciones;
+  const grupo = delOrigen();
+  const cuantas = (estado) => grupo.filter((o) => o.estado === estado).length;
+  const ajenas = grupo.filter((o) => o.norma_ajena && o.estado === "pendiente").length;
+  const respaldadas = todas.filter((o) => o.respaldada).length;
+  const filtro = (valor, texto, n) => `<button class="filtro" data-hacer="filtrar" data-valor="${valor}" aria-pressed="${doc.estado === valor}">${texto} <b>${n}</b></button>`;
+  const opcion = (valor, texto, actual) => `<option value="${valor}" ${valor === actual ? "selected" : ""}>${texto}</option>`;
+  return `<div class="estados" role="group" aria-label="Filtrar por estado">${
+    Object.entries(ESTADO_OBS).map(([k, [, varias]]) => filtro(k, varias, cuantas(k))).join("")
+  }${filtro("", "Todas", grupo.length)}${ajenas || doc.estado === "ajena" ? filtro("ajena", "Norma por comprobar", ajenas) : ""}</div>
+    <div class="herramientas"><select data-vista="agrupar" aria-label="Agrupar">${
+    opcion("procedimiento", "Agrupar por procedimiento", doc.agrupar) + opcion("norma", "Agrupar por norma", doc.agrupar) + opcion("severidad", "Agrupar por prioridad", doc.agrupar)
+  }</select><select data-vista="severidad" aria-label="Prioridad">${
+    opcion("", "Todas las prioridades", doc.severidad) + Object.entries(SEVERIDAD).map(([k, [t]]) => opcion(k, `Prioridad ${t.toLowerCase()}`, doc.severidad)).join("")
+  }</select><select data-vista="origen" aria-label="Respaldo">${
+    opcion("respaldo", `Con respaldo de la norma (${respaldadas})`, doc.origen) + opcion("ia", `Sugerencias de la IA (${todas.length - respaldadas})`, doc.origen)
+  }</select></div>${
+    doc.estado === "ajena" ? `<div class="nota ambar"><p>Estas observaciones citan normas que regulan laboratorios, hospitales u otras actividades. Es probable que no le toquen a una botica. Confírmalo con tu Director Técnico y márcalas como «No aplica».</p></div>` : ""
+  }`;
+}
+
+const CASILLA = (marcada, datos, nombre) => `<label class="casilla"><input type="checkbox" ${marcada ? "checked" : ""} ${datos} aria-label="${esc(nombre)}"></label>`;
+
+function listaObservaciones() {
+  const todos = grupos();
+  const item = (o) => {
+    const [prioridad, tono] = SEVERIDAD[o.severidad];
+    const datos = [`Prioridad ${prioridad.toLowerCase()}`, o.pagina && `página ${o.pagina}`, sustentosDe(o.i).length && "con sustento", CAMBIOS[o.comparacion]].filter(Boolean).join(", ");
+    return `<div class="obs ${o.i === doc.abierta ? "abierta" : ""}">${CASILLA(doc.marcadas.has(o.i), `data-marcar="${o.i}"`, `Elegir: ${o.descripcion}`)}<button data-hacer="observacion" data-i="${o.i}" ${o.i === doc.abierta ? 'aria-current="true"' : ""}><i class="punto ${tono}"></i><span><b>${esc(o.descripcion)}</b><small>${esc(datos)}</small></span>${
+      o.estado === "pendiente" ? "" : marca(ESTADO_OBS[o.estado][0], TONO_OBS[o.estado])
+    }</button></div>`;
+  };
+  const grupo = ([nombre, lista], n) => {
+    const abierto = doc.grupos.get(nombre) ?? (lista.some((o) => o.i === doc.abierta) || (doc.abierta < 0 && !n));
+    const elegidas = lista.filter((o) => doc.marcadas.has(o.i)).length;
+    return `<div class="grupo"><div class="titulo">${CASILLA(elegidas === lista.length, `data-marcar-grupo="${esc(nombre)}"`, `Elegir todo: ${nombre}`)}<button data-hacer="grupo" data-grupo="${esc(nombre)}" aria-expanded="${abierto}"><span>${esc(nombre)}</span><b>${lista.length}</b>${icono("sigue")}</button></div>${abierto ? lista.map(item).join("") : ""}</div>`;
+  };
+  const n = doc.marcadas.size;
+  return `<section class="tarjeta lista-obs"><div class="grupos" tabindex="-1">${
+    todos.map(grupo).join("") || vacio("Nada con este filtro", "Prueba con otro estado, otra prioridad o el otro grupo.")
+  }</div>${
+    n
+      ? `<div class="bloque"><b>${plural(n, "elegida", "elegidas")}</b><button class="principal" data-hacer="bloque" data-a="propuestos">Usar textos propuestos</button><button data-hacer="bloque" data-a="levantada">Levantadas</button><button data-hacer="bloque" data-a="no_aplica">No aplican</button><button data-hacer="bloque" data-a="">Quitar selección</button></div>`
+      : `<p class="pista">Marca varias casillas para resolverlas juntas.</p>`
+  }</section>`;
+}
+
+const CAMBIOS = { nueva: "nueva en esta versión", sigue: "ya estaba en la versión anterior", reaparece: "la marcaste levantada y sigue apareciendo" };
+const TONO_OBS = { levantada: "verde", por_confirmar: "ambar", no_aplica: "" };
+
+/** Lo escrito y aún sin guardar tiene prioridad; luego lo aceptado y, si no, lo propuesto. */
+const textoDe = (o) => doc.borradores.get(o.i) ?? o.texto_aplicado ?? o.texto_propuesto ?? "";
+
+/** Panel de trabajo: qué cambiar en el manual, qué tener en la botica y por qué. */
+function pintarArreglo() {
+  const caja = $(".arreglo");
+  if (!caja) return;
+  const o = buscarObservacion(doc.abierta);
+  if (!o) {
+    caja.innerHTML = vacio("Elige una observación", "Aquí verás qué cambiar en tu manual, qué tener en la botica y la norma que lo pide.");
+    return;
+  }
+  const [prioridad, tono, plazo] = SEVERIDAD[o.severidad];
+  const orden = enOrden();
+  const lugar = orden.findIndex((x) => x.i === o.i);
+  const mover = (paso, nombre, clase) => {
+    const otra = orden[lugar + paso];
+    return `<button class="redondo ${clase}" aria-label="${nombre}" ${lugar >= 0 && otra ? `data-hacer="observacion" data-i="${otra.i}"` : "disabled"}>${icono("sigue")}</button>`;
+  };
+  const reemplaza = Boolean(o.texto_actual);
+  const escrito = textoDe(o);
+  const cerrada = o.estado !== "pendiente";
+  const final = o.pagina_fin ?? o.pagina;
+  const avisoNorma = o.norma_ajena
+    ? `<div class="nota ambar"><p><b>Comprueba esta norma.</b> Trata de ${esc(o.norma_ajena)}. Es probable que no le toque a una botica.</p></div>`
+    : ["derogada", "proyecto", "suspendida"].includes(o.norma_estado)
+      ? `<div class="nota ambar"><p><b>Comprueba esta norma.</b> En nuestra base figura como ${ESTADOS_NORMA[o.norma_estado].toLowerCase()}.</p></div>`
+      : "";
+  caja.innerHTML = `<header><button class="cerrar" data-hacer="cerrar-arreglo">Volver a la lista</button><small>${lugar >= 0 ? `${lugar + 1} de ${orden.length}` : ""}</small>${mover(-1, "Anterior", "atras")}${mover(1, "Siguiente", "")}</header>
+  <div class="cuerpo"><div class="hacer"><div class="marcas">${marca(`Prioridad ${prioridad.toLowerCase()}`, tono)}${cerrada ? marca(ESTADO_OBS[o.estado][0], TONO_OBS[o.estado]) : ""}<small>${esc([o.procedimiento, plazo.toLowerCase()].filter(Boolean).join(", "))}</small></div>
+    <h2>${esc(o.descripcion)}</h2>${o.accion ? `<p>${esc(o.accion)}</p>` : ""}${avisoNorma}
+    <section><h3>${reemplaza ? "Cambia este texto en tu manual" : "Agrega este texto a tu manual"}</h3>${
+      reemplaza ? `<small>Dice</small><p class="dice">${esc(o.texto_actual)}</p>` : ""
+    }<label for="texto">${reemplaza ? "Debe decir" : `Va al final ${final ? `de la página ${final}` : "del manual"}`}</label><textarea id="texto" rows="5" maxlength="4000">${esc(escrito)}</textarea>${
+      o.texto_cortado && escrito === o.texto_propuesto ? `<small class="alerta-corta">El texto propuesto quedó cortado al final. Complétalo antes de usarlo.</small>` : `<small>Puedes ajustarlo a cómo trabaja tu botica.</small>`
+    }</section>
+    <section><h3>Ten esto en la botica</h3>${
+      o.evidencia.length ? `<ul>${o.evidencia.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : "<p>Con corregir el texto basta. No se pidió otra evidencia.</p>"
+    }${sustento(o.i)}</section>
+    <section><h3>Por qué lo pide la norma</h3>${o.cita ? `<p><q>${esc(o.cita)}</q></p>` : ""}<p class="fuente">${
+      o.norma ? `<b>${esc([o.norma, o.articulo].filter(Boolean).join(", "))}</b> ${marca(ESTADOS_NORMA[o.norma_estado] ?? "Sin verificar", TONO_NORMA[o.norma_estado])} ${o.norma_enlace ? `<a href="${esc(o.norma_enlace)}" target="_blank" rel="noopener">Abrir la norma</a>` : ""}` : "Es una sugerencia de la IA. No cita una norma."
+    }</p></section></div>
+    <div class="mesa"><div><span>Tu manual</span><span class="numero"></span></div><div class="hoja" tabindex="0" aria-label="Texto de la página"></div></div></div>
+  <footer>${
+    cerrada
+      ? `<button class="principal" data-hacer="siguiente">Seguir con la siguiente</button><button data-hacer="resolver" data-a="texto">Guardar el texto</button><button data-hacer="resolver" data-a="pendiente">Volver a pendiente</button>`
+      : `<button class="principal" data-hacer="resolver" data-a="texto">Usar este texto y seguir</button><button data-hacer="resolver" data-a="levantada">Ya está resuelto</button><button data-hacer="resolver" data-a="por_confirmar">Por confirmar</button><button data-hacer="resolver" data-a="no_aplica">No aplica</button>`
+  }</footer>`;
+  cargarPagina();
 }
 
 const sustentosDe = (i) => doc.d.sustentos.filter((s) => s.observacion === i);
 const sustento = (i) =>
-  `<div class="sustento"><h3>Tu sustento</h3>${
+  `<div class="sustento">${
     sustentosDe(i).map((s) =>
       `<div>${icono("clip")}<span>${esc(s.nombre)}<small>Subido el ${fecha(s.subido)}</small></span><button data-hacer="abrir" data-que="sustentos/${esc(s.id)}">Abrir</button><button data-hacer="quitar-sustento" data-id="${esc(s.id)}" aria-label="Quitar ${esc(s.nombre)}">Quitar</button></div>`
     ).join("")
-  }<label class="boton">${icono("clip")}<span>Subir PDF o foto</span><input class="oculto" type="file" accept="application/pdf,image/*" multiple data-sustento="${i}"></label><small>Hasta 5 archivos de 10 MB. Que la hoja salga completa, derecha y con buena luz. Tapa los datos de pacientes.</small></div>`;
+  }<label class="boton">${icono("clip")}<span>Subir sustento en PDF o foto</span><input class="oculto" type="file" accept="application/pdf,image/*" multiple data-sustento="${i}"></label><small>Es opcional. Hasta 5 archivos de 10 MB, con la hoja completa y buena luz. Tapa los datos de pacientes.</small></div>`;
 
 /** Documento al que se llegó por subir un PDF que ya estaba. */
 let recienRepetido = "";
@@ -356,40 +457,135 @@ async function subirSustentos(campo) {
 
 /** Los cambios se guardan de uno en uno, en orden: dos toques seguidos no se pisan. */
 let guardando = Promise.resolve();
-function guardarEstado(i, estado) {
+function guardarEstado(indices, estado, otros = {}) {
   const { id, d } = doc;
-  const o = buscarObservacion(i);
-  // Lo último que confirmó el servidor: si falla, se vuelve a eso y no a otro cambio sin guardar.
-  o.guardado ??= o.estado;
-  o.estado = estado;
-  const envio = guardando.then(() => pedir(`/documentos/${encodeURIComponent(id)}/avance`, { observacion: i, estado }))
-    .then(() => (o.guardado = estado));
+  const suyas = indices.map(buscarObservacion);
+  for (const o of suyas) {
+    // Lo último que confirmó el servidor: si falla, se vuelve a eso y no a otro cambio sin guardar.
+    o.guardado ??= { estado: o.estado, texto_aplicado: o.texto_aplicado };
+    o.estado = estado;
+    if (otros.texto) o.texto_aplicado = otros.texto;
+  }
+  const pedido = indices.length === 1 ? { observacion: indices[0], estado, ...otros } : { observaciones: indices, estado, ...otros };
+  const envio = guardando.then(() => pedir(`/documentos/${encodeURIComponent(id)}/avance`, pedido)).then(({ cambios }) => {
+    for (const c of cambios) {
+      const o = d.observaciones.find((x) => x.i === c.observacion);
+      o.guardado = { estado: c.estado, texto_aplicado: c.texto };
+      if (o.estado === c.estado) o.texto_aplicado = c.texto;
+    }
+    return cambios.length;
+  });
   guardando = envio.catch(() => {});
   return envio.catch((error) => {
-    if (o.estado === estado) o.estado = o.guardado;
+    for (const o of suyas) Object.assign(o, o.guardado);
     if (doc?.d === d) pintarObservaciones();
     throw error;
   });
 }
 
+/** Cambia un filtro o la agrupación. En pantalla ancha queda abierta la primera. */
+function cambiarVista(cambios) {
+  Object.assign(doc, cambios);
+  doc.marcadas.clear();
+  doc.grupos.clear();
+  doc.abierta = pantallaAncha.matches ? enOrden()[0]?.i ?? -1 : -1;
+  pintarObservaciones();
+}
+
 function abrirObservacion(i) {
   doc.abierta = i;
+  doc.grupos.delete(nombreGrupo(buscarObservacion(i)));
+  doc.enPantalla = !pantallaAncha.matches;
+  document.body.classList.toggle("fija", doc.enPantalla);
   pintarObservaciones();
-  const boton = $(`[data-i="${i}"]`);
-  boton?.focus({ preventScroll: true });
-  boton?.closest(".obs").scrollIntoView({ block: "start" });
+  $(".arreglo").focus({ preventScroll: true });
+  $(".arreglo").scrollTop = 0;
+  $(".obs.abierta")?.scrollIntoView({ block: "nearest" });
+}
+function cerrarArreglo() {
+  const i = doc.abierta;
+  doc.enPantalla = false;
+  document.body.classList.remove("fija");
+  pintarObservaciones();
+  $(`.obs [data-i="${i}"]`)?.focus();
 }
 
-/** Abre la primera pendiente que sigue en la lista, o cierra si ya no quedan. */
-function abrirSiguiente() {
-  Object.assign(doc, { estado: "pendiente", limite: OBSERVACIONES_POR_TANDA });
-  if (!observacionesVisibles().length) doc.severidad = "";
-  const [o] = observacionesVisibles();
-  o ? abrirObservacion(o.i) : (doc.abierta = -1, pintarObservaciones());
+/** Abre la pendiente que sigue a `desde` en la lista, o cierra si ya no quedan. */
+function abrirSiguiente(orden = [], desde = -1) {
+  if (doc.estado !== "ajena") doc.estado = "pendiente";
+  const pendientes = (lista) => lista.find((o) => o.estado === "pendiente" && o.i !== desde);
+  const lugar = orden.findIndex((o) => o.i === desde);
+  let o = pendientes(orden.slice(lugar + 1)) ?? pendientes(enOrden());
+  if (!o && (doc.severidad || doc.estado === "ajena")) {
+    Object.assign(doc, { severidad: "", estado: "pendiente" });
+    o = pendientes(enOrden());
+  }
+  if (o) return abrirObservacion(o.i);
+  doc.abierta = -1;
+  cerrarArreglo();
 }
 
-const mesa = () =>
-  `<div class="mesa"><div><span>Tu manual</span><span class="numero"></span></div><div class="hoja" tabindex="0" aria-label="Texto de la página">Elige una observación para ver la página de tu manual.</div></div>`;
+async function resolver(a) {
+  const i = doc.abierta;
+  const orden = enOrden();
+  const texto = $("#texto").value.trim();
+  if (a === "texto") {
+    if (!texto) throw Object.assign(new Error("Escribe el texto corregido."), { estado: 0 });
+    if (/(…|\.\.\.)$/.test(texto)) throw Object.assign(new Error("El texto termina cortado. Complétalo antes de usarlo."), { estado: 0 });
+  }
+  const estado = a === "texto" ? "levantada" : a;
+  const guardado = guardarEstado([i], estado, a === "texto" || (a === "por_confirmar" && texto) ? { texto } : a === "levantada" ? { sin_texto: true } : {});
+  a === "pendiente" ? pintarObservaciones() : abrirSiguiente(orden, i);
+  await guardado;
+  doc?.borradores.delete(i);
+  avisar(a === "texto" ? "Texto guardado para tu manual corregido" : `Guardado: ${ESTADO_OBS[estado][0].toLowerCase()}`);
+}
+
+async function resolverEnBloque(a) {
+  const indices = [...doc.marcadas];
+  if (a) {
+    const n = plural(indices.length, "observación", "observaciones");
+    const pregunta = {
+      propuestos: `¿Usar el texto propuesto en ${n}? Quedarán «Por confirmar» para que el Director Técnico las revise.`,
+      levantada: `¿Marcar ${n} como levantadas, sin cambiar el texto del manual?`,
+      no_aplica: `¿Marcar ${n} como «No aplica»?`,
+    }[a];
+    if (!confirm(pregunta)) return;
+  }
+  doc.marcadas.clear();
+  if (!a) return pintarObservaciones();
+  const { d } = doc;
+  const guardado = guardarEstado(indices, a === "propuestos" ? "por_confirmar" : a, a === "propuestos" ? { propuestos: true } : a === "levantada" ? { sin_texto: true } : {});
+  const cambiadas = await guardado;
+  // Las de texto cortado no cambian en el servidor: vuelven a como estaban.
+  for (const i of indices) {
+    const o = d.observaciones.find((x) => x.i === i);
+    Object.assign(o, o.guardado);
+  }
+  if (doc?.d !== d) return;
+  if (buscarObservacion(doc.abierta)?.estado !== "pendiente") doc.abierta = pantallaAncha.matches ? enOrden()[0]?.i ?? -1 : -1;
+  pintarObservaciones();
+  const quedan = indices.length - cambiadas;
+  avisar(`${plural(cambiadas, "observación guardada", "observaciones guardadas")}${quedan ? `. ${quedan} sin texto completo: ábrelas una por una` : ""}`);
+}
+
+async function exportar(boton) {
+  const { d, id } = doc;
+  boton.disabled = true;
+  try {
+    const [{ paginas }, { perfil }] = await Promise.all([pedir(`/documentos/${encodeURIComponent(id)}/texto`), pedir("/cuenta")]);
+    const nombre = titulo(d.nombre);
+    const word = manualEnWord({ nombre, perfil, observaciones: d.observaciones, sustentos: d.sustentos, paginas, hoy: fecha(new Date().toISOString()) });
+    const enlace = document.createElement("a");
+    enlace.href = URL.createObjectURL(word);
+    enlace.download = `${nombre} corregido.docx`;
+    enlace.click();
+    setTimeout(() => URL.revokeObjectURL(enlace.href), 60000);
+    avisar("Descargamos tu manual en Word");
+  } finally {
+    boton.disabled = false;
+  }
+}
 
 async function cargarPagina() {
   const o = buscarObservacion(doc.abierta);
@@ -399,12 +595,13 @@ async function cargarPagina() {
     document.querySelectorAll(".mesa .numero").forEach((n) => (n.textContent = o.pagina ? `Página ${o.pagina}` : ""));
   };
   if (!o.pagina) return poner("Esta observación es sobre todo el manual, no sobre una página.");
-  poner("Cargando la página…");
+  if (!doc.paginas.has(o.pagina)) poner("Cargando la página…");
   const abierta = doc.abierta;
   const actual = doc;
   let html;
   try {
-    const { texto } = await pedir(`/documentos/${encodeURIComponent(doc.id)}/paginas/${o.pagina}`);
+    const texto = doc.paginas.get(o.pagina) ?? (await pedir(`/documentos/${encodeURIComponent(doc.id)}/paginas/${o.pagina}`)).texto;
+    actual.paginas.set(o.pagina, texto);
     html = resaltar(texto, o.texto_actual || o.en_manual) || "Esta página no tiene texto que se pueda leer.";
   } catch (error) {
     if (error.estado === 401) return fallo(error);
@@ -418,8 +615,8 @@ async function cargarPagina() {
 
 /** Marca el fragmento dentro de la página aunque cambien los saltos de línea. */
 function resaltar(texto, fragmento) {
-  const palabras = (fragmento ?? "").trim().split(/\s+/).filter(Boolean).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const hallado = palabras.length > 1 ? texto.match(new RegExp(palabras.join("\\s+"), "i")) : null;
+  const patron = patronDe(fragmento, "i");
+  const hallado = patron && texto.match(patron);
   if (!hallado) return esc(texto);
   const fin = hallado.index + hallado[0].length;
   return `${esc(texto.slice(0, hallado.index))}<mark>${esc(hallado[0])}</mark>${esc(texto.slice(fin))}`;
@@ -440,20 +637,25 @@ async function alertas(clave, filtros) {
   const r = await pedir(`/alertas?${new URLSearchParams(filtros)}`);
   return cabecera("Alertas", `${plural(r.total, "alerta de DIGEMID", "alertas de DIGEMID")}${filtros.q ? ` para «${esc(filtros.q)}»` : ""}. La más reciente va primero.`) +
     `<div class="herramientas">${buscador("Busca un producto o número", filtros.q)}</div>
-    <section class="tarjeta">${r.alertas.map((a) => filaAlerta(a)).join("") || vacio("Sin resultados", "Prueba con otra palabra o con el número de la alerta. Para confirmar un lote, revisa siempre el PDF oficial.")}</section>${paginador("alertas", filtros, r)}`;
+    <div class="dos"><div><section class="tarjeta">${r.alertas.map((a) => filaAlerta(a)).join("") || vacio("Sin resultados", "Prueba con otra palabra o con el número de la alerta. Para confirmar un lote, revisa siempre el PDF oficial.")}</section>${paginador("alertas", filtros, r)}</div>${PASOS_ALERTA}</div>`;
 }
 
+const PASOS_ALERTA = `<section class="tarjeta"><header><h2>Qué hacer en tu botica</h2></header><ol class="ruta"><li><b>Compara</b>Busca el producto y el lote del PDF oficial en tu almacén y anaqueles.</li><li><b>Separa</b>Si lo tienes, retíralo de la venta y rotúlalo para que nadie lo dispense.</li><li><b>Sigue la alerta</b>Haz lo que indica el PDF oficial y coordina con tu proveedor.</li><li><b>Deja registro</b>Anota la fecha, quién revisó y el resultado, aunque no tengas el lote.</li></ol></section>`;
+
 async function alerta(clave) {
-  const a = await pedir(`/alertas/${encodeURIComponent(clave)}`);
+  const [a, recientes] = await Promise.all([pedir(`/alertas/${encodeURIComponent(clave)}`), pedir("/alertas")]);
+  const otras = recientes.alertas.filter((x) => x.clave !== a.clave && x.tipo === a.tipo).slice(0, 4);
   // Une las líneas cortadas del PDF y separa los puntos numerados.
   const parrafos = a.texto.split(/\n\s*(?=\d{1,2}\.\s)/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
   return `<a class="volver" href="#alertas">Volver a alertas</a><section class="panel aviso"><div><h1>${esc(a.titulo)}</h1><p>Alerta ${esc(a.clave)}, ${fecha(a.fecha)}${a.tipo ? `. ${esc(a.tipo_texto)}` : ""}</p></div>${envase(a.tipo)}<div class="acciones">${
     externo(a.pdf, "Abrir el PDF oficial", "claro")
   }${externo(a.ficha, "Ver en DIGEMID", "velo")}</div></section>
     <div class="nota ambar"><p>Compara el producto y el lote con el PDF oficial. El texto de abajo se leyó automáticamente y puede tener errores.</p></div>
-    <section class="tarjeta"><header><h2>Texto de la alerta</h2></header><div class="relleno lectura">${
+    <div class="dos"><section class="tarjeta"><header><h2>Texto de la alerta</h2></header><div class="relleno lectura">${
       parrafos.map((p) => `<p>${esc(p)}</p>`).join("") || "<p>Esta alerta aún no tiene texto. Abre el PDF oficial.</p>"
-    }</div></section>`;
+    }</div></section><div class="pila">${PASOS_ALERTA}${
+      otras.length ? `<section class="tarjeta"><header><h2>${a.tipo ? "Otras del mismo tipo" : "Otras alertas"}</h2><a href="#alertas">Ver todas</a></header>${otras.map((x) => filaAlerta(x, false)).join("")}</section>` : ""
+    }</div></div>`;
 }
 
 const ESTADOS_NORMA = {
@@ -462,17 +664,59 @@ const ESTADOS_NORMA = {
 };
 
 async function normas(_, filtros) {
-  const r = await pedir(`/normas?${new URLSearchParams(filtros)}`);
+  const [r, resumen, c] = await Promise.all([pedir(`/normas?${new URLSearchParams(filtros)}`), pedir("/normas/resumen"), pedir("/cuenta")]);
   const fila = (n) =>
     `<div class="fila"><span class="cuadro ${TONO_NORMA[n.estado] ?? ""}">${icono("normas")}</span><span><b>${esc(n.titulo)}</b><small>${
       [n.fecha ? fecha(n.fecha) : n.anio, n.por && `${ESTADOS_NORMA[n.estado]} por ${n.por}`].filter(Boolean).map(esc).join(". ")
-    }</small>${n.nota ? `<small>${esc(n.nota)}</small>` : ""}</span>${marca(ESTADOS_NORMA[n.estado] ?? n.estado_texto, TONO_NORMA[n.estado])}${externo(n.enlace, "Abrir")}</div>`;
-  return cabecera("Normas", `${plural(r.total, "norma", "normas")} en la base de RegAlert. «Sin verificar» quiere decir que aún no confirmamos si sigue vigente.`) +
+    }</small>${n.nota ? `<small>${esc(n.nota)}</small>` : ""}${
+      n.prueba ? `<details><summary>Ver qué respalda este estado</summary><q>${esc(n.prueba)}</q>${n.prueba_enlace ? ` <a href="${esc(n.prueba_enlace)}" target="_blank" rel="noopener">Abrir la fuente</a>` : ""}</details>` : ""
+    }</span>${marca(ESTADOS_NORMA[n.estado] ?? n.estado_texto, TONO_NORMA[n.estado])}${externo(n.enlace, "Abrir")}</div>`;
+  const estados = Object.entries(ESTADOS_NORMA).filter(([k]) => resumen.estados[k]).map(([k, t]) =>
+    `<a href="#normas?estado=${k}" ${filtros.estado === k ? 'aria-current="true"' : ""}><span>${t}</span><b>${resumen.estados[k]}</b><progress max="${resumen.total}" value="${resumen.estados[k]}" class="${TONO_NORMA[k] ?? ""}" aria-hidden="true"></progress></a>`
+  ).join("");
+  return cabecera("Normas", `${plural(r.total, "norma", "normas")}${filtros.q || filtros.estado ? " con este filtro" : " en la base de RegAlert"}.`, c.administrador ? `<a class="boton principal" href="#base">${icono("base")}Ver qué falta en la base</a>` : "") +
     `<div class="herramientas">${buscador("Busca por número, como 014-2011", filtros.q)}<select id="estado" aria-label="Estado de la norma"><option value="">Todos los estados</option>${
       Object.entries(ESTADOS_NORMA).map(([k, t]) => `<option value="${k}" ${filtros.estado === k ? "selected" : ""}>${t}</option>`).join("")
     }</select></div>
-    <section class="tarjeta">${r.normas.map(fila).join("") || vacio("Sin resultados", "Prueba con otra palabra o con el número de la norma.")}</section>${paginador("normas", filtros, r)}`;
+    <div class="dos"><div><section class="tarjeta">${r.normas.map(fila).join("") || vacio("Sin resultados", "Prueba con otra palabra o con el número de la norma.")}</section>${paginador("normas", filtros, r)}</div>
+    <section class="tarjeta"><header><h2>Estado de la base</h2>${filtros.estado ? `<a href="#normas">Ver todas</a>` : ""}</header><div class="barras">${estados}</div><div class="relleno"><small>«Sin verificar» quiere decir que aún no confirmamos si sigue vigente. Antes de citarla, revisa la fuente oficial.</small></div></section></div>`;
 }
+
+/** Solo administradores: qué hay cargado y qué falta para usarla como fuente. */
+async function base() {
+  const b = await pedir("/base-legal");
+  const pct = (n, total) => (total ? Math.floor((n / total) * 100) : 0);
+  const cifras = [
+    [b.total, "Normas registradas"], [`${pct(b.con_pdf, b.total)} %`, `Con PDF guardado (${b.con_pdf})`],
+    [`${pct(b.con_texto, b.total)} %`, `Con texto completo (${b.con_texto})`], [`${pct(b.comprobadas, b.total)} %`, `Con estado comprobado (${b.comprobadas})`],
+  ];
+  const celda = (n, total) => `<td><span class="${n === total ? "" : "falta"}">${n}</span></td>`;
+  const pendientes = (nombre, explica, lista, texto) =>
+    `<section class="tarjeta"><header><h2>${nombre}</h2>${marca(lista.length, lista.length ? "ambar" : "verde")}</header>${
+      lista.length ? `<div class="relleno"><p>${explica}</p><ul class="simple">${lista.map(texto).join("")}</ul></div>` : `<div class="relleno"><p>Nada pendiente.</p></div>`
+    }</section>`;
+  const conEnlace = (n) => `<li>${n.enlace ? `<a href="${esc(n.enlace)}" target="_blank" rel="noopener">${esc(n.titulo)}</a>` : esc(n.titulo)}</li>`;
+  const porVerificar = b.total - b.comprobadas;
+  return `<a class="volver" href="#normas">Volver a normas</a>` + cabecera("Base legal", `Solo lo ven los administradores.${b.ultima_comprobacion ? ` Última comprobación de vigencia: ${fecha(b.ultima_comprobacion)}.` : ""}`) +
+    `<div class="cifras fijas">${cifras.map(([n, t]) => `<div><b>${n}</b><small>${t}</small></div>`).join("")}</div>
+    <div class="dos"><section class="tarjeta"><header><h2>Por tipo de norma</h2></header><div class="deslizable"><table class="datos"><thead><tr><th>Tipo</th><th>Registradas</th><th>Con PDF</th><th>Con texto</th><th>Comprobadas</th></tr></thead><tbody>${
+      b.tipos.map((t) => `<tr><th>${esc(t.tipo)}</th><td>${t.total}</td>${celda(t.con_pdf, t.total)}${celda(t.con_texto, t.total)}${celda(t.comprobadas, t.total)}</tr>`).join("")
+    }</tbody></table></div></section>
+    <div class="pila"><section class="tarjeta"><header><h2>Vigencia por comprobar</h2>${marca(porVerificar, porVerificar ? "ambar" : "verde")}</header><div class="relleno"><p>Hasta comprobarlas, no deben presentarse como vigentes.</p><a class="boton" href="#normas?estado=sin_verificar">Ver la lista</a></div></section>${
+      pendientes("Faltan cargar", "Las citan otras normas o los manuales y aún no están en la base.", b.faltantes, (f) => `<li>${esc(f.titulo)}${f.veces ? ` <small>citada ${plural(f.veces, "vez", "veces")}</small>` : ""}</li>`)
+    }${pendientes("Sin PDF guardado", "Están registradas, pero no tenemos su documento.", b.sin_pdf, conEnlace)}${
+      pendientes("Con texto incompleto", "Tienen PDF, pero no se pudo leer entero. Las respuestas pueden omitir partes.", b.sin_texto, conEnlace)
+    }</div></div>`;
+}
+
+const CAMPOS_PERFIL = [
+  ["botica", "Nombre de la botica o farmacia", 'maxlength="120" autocomplete="organization"'],
+  ["ruc", "RUC", 'inputmode="numeric" maxlength="11" pattern="[0-9]{11}" title="11 números"'],
+  ["direccion", "Dirección", 'maxlength="160" autocomplete="street-address"'],
+  ["distrito", "Distrito", 'maxlength="80"'],
+  ["director_tecnico", "Director Técnico", 'maxlength="120"'],
+  ["colegiatura", "N.º de colegiatura (CQFP)", 'inputmode="numeric" maxlength="12" pattern="[0-9]{3,12}" title="Solo números"'],
+];
 
 async function cuenta() {
   const c = await pedir("/cuenta");
@@ -481,22 +725,25 @@ async function cuenta() {
       c.plan === nombre ? marca("Tu plan actual", "azul") : enBot("Pedir en Telegram")
     }</section>`
   ).join("");
-  const plan = c.plan ? `Plan ${c.plan}` : "Sin plan activo";
-  const vence = c.plan_vence ? `, vence el ${fecha(c.plan_vence)}` : "";
-  return cabecera("Mi cuenta", `${c.nombre ? `${esc(c.nombre)}. ` : ""}${esc(plan)}${vence}.`) +
-    `<div class="planes">${planes}</div><section class="tarjeta"><header><h2>Pagos</h2></header>${
-      c.pagos.map((p) => `<div class="fila"><span><b>${esc(p.concepto)}</b><small>${fecha(p.fecha)}${p.operacion ? `, operación ${esc(p.operacion)}` : ""}</small></span>${marca(p.estado === "confirmado" ? "Confirmado" : p.estado === "rechazado" ? "Rechazado" : "Por verificar", p.estado === "confirmado" ? "verde" : "ambar")}<strong>${soles(p.monto)}</strong></div>`).join("") ||
+  const llenos = CAMPOS_PERFIL.filter(([k]) => c.perfil[k]).length;
+  const vence = c.plan_vence ? `Vence el ${fecha(c.plan_vence)}` : "Elige uno abajo";
+  return cabecera("Mi cuenta", `${c.nombre ? `${esc(c.nombre)}. ` : ""}Los datos de tu botica salen en el manual corregido.`) +
+    `<div class="dos"><section class="tarjeta"><header><h2>Datos de tu botica</h2>${marca(`${llenos} de ${CAMPOS_PERFIL.length} completos`, llenos === CAMPOS_PERFIL.length ? "verde" : "ambar")}</header><form id="perfil" class="relleno">${
+      CAMPOS_PERFIL.map(([k, t, otros]) => `<label>${t}<input name="${k}" value="${esc(c.perfil[k])}" ${otros}></label>`).join("")
+    }<button class="principal">Guardar datos</button></form></section>
+    <div class="pila"><section class="tarjeta"><header><h2>Tu plan</h2></header><div class="fila"><span class="cuadro azul">${icono("cuenta")}</span><span><b>${c.plan ? `Plan ${esc(c.plan)}` : "Sin plan activo"}</b><small>${vence}</small></span></div></section>
+    <section class="tarjeta"><header><h2>Seguridad</h2></header><div class="fila"><span class="cuadro azul">${icono("telegram")}</span><span><b>Unida a tu Telegram${c.telefono ? `, teléfono ${esc(c.telefono)}` : ""}</b><small>Solo entra quien recibe el código en ese chat.</small></span></div>${
+      c.google ? `<div class="fila"><span class="cuadro azul">${icono("candado")}</span><span><b>También entras con Google</b><small>No guardamos tu correo.</small></span><button data-hacer="quitar-google">Quitar</button></div>` : ""
+    }<div class="relleno"><ul class="lista"><li>${icono("ok")}<span>Cada código sirve una vez y vence en 10 minutos.</span></li><li>${icono("ok")}<span>La sesión se cierra sola a las 8 horas.</span></li><li>${icono("ok")}<span>El bot te avisa cada vez que alguien entra.</span></li><li>${icono("ok")}<span>Activa la verificación en dos pasos en los ajustes de Telegram.</span></li></ul><button data-hacer="cerrar-sesiones">${icono("salir")}Cerrar en todos los equipos</button></div></section></div></div>
+    <h2 class="corte">Planes</h2><div class="planes">${planes}</div><section class="tarjeta"><header><h2>Pagos</h2></header>${
+      c.pagos.map((p) => `<div class="fila"><span><b>${esc(p.concepto)}</b><small>${fecha(p.fecha)}${p.operacion ? `, operación ${esc(p.operacion)}` : ""}</small></span>${marca(p.estado === "confirmado" ? "Confirmado" : p.estado === "rechazado" ? "Rechazado" : "Por verificar", p.estado === "confirmado" ? "verde" : p.estado === "rechazado" ? "rojo" : "ambar")}<strong>${soles(p.monto)}</strong></div>`).join("") ||
       vacio("Sin pagos", "Cuando pagues un plan o una revisión, aparecerá aquí.")
-    }</section>${
-      c.google
-        ? `<section class="tarjeta"><header><h2>Google</h2></header><div class="fila"><span><b>Entras también con tu cuenta de Google</b><small>Solo guardamos su identificador, no tu correo.</small></span><button data-hacer="quitar-google">Quitar</button></div></section>`
-        : ""
-    }`;
+    }</section>`;
 }
 
 // --- Navegación ---
 
-const PAGINAS = { inicio, documentos, alertas, normas, cuenta };
+const PAGINAS = { inicio, documentos, alertas, normas, cuenta, base };
 
 function leerRuta() {
   const [camino, consulta = ""] = location.hash.slice(1).split("?");
@@ -513,9 +760,9 @@ async function pintar() {
   const mio = ++turno;
   if (!$("#app")) pintarMarco();
   document.querySelectorAll("nav a, .barra a").forEach((a) =>
-    a.getAttribute("href") === `#${nombre}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")
+    a.getAttribute("href") === `#${nombre === "base" ? "normas" : nombre}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")
   );
-  document.title = `${MENU.find(([k]) => k === nombre)[1]} | RegAlert`;
+  document.title = `${nombre === "base" ? "Base legal" : MENU.find(([k]) => k === nombre)[1]} | RegAlert`;
   const main = $("main");
   const buscando = document.activeElement?.id === "buscar";
   main.setAttribute("aria-busy", "true");
@@ -528,6 +775,8 @@ async function pintar() {
     const cursor = $("#buscar")?.selectionStart;
     const escrito = $("#buscar")?.value;
     main.innerHTML = pagina.html ?? pagina;
+    document.body.classList.remove("fija");
+    if (doc?.d.observaciones.length && pantallaAncha.matches) doc.abierta = enOrden()[0]?.i ?? -1;
     if (doc) pintarObservaciones();
     if (buscando && $("#buscar")) {
       $("#buscar").value = escrito;
@@ -626,28 +875,21 @@ const ACCIONES = {
   ir: (b) => document.getElementById(b.dataset.a).scrollIntoView(),
   reintentar: pintar,
   filtrar: (b) => {
-    Object.assign(doc, { estado: b.dataset.valor, limite: OBSERVACIONES_POR_TANDA, abierta: -1 });
-    pintarObservaciones();
+    cambiarVista({ estado: b.dataset.valor });
     $(`[data-valor="${b.dataset.valor}"]`)?.focus({ preventScroll: true });
   },
-  mas: () => {
-    doc.limite += OBSERVACIONES_POR_TANDA;
+  observacion: (b) => abrirObservacion(Number(b.dataset.i)),
+  grupo: (b) => {
+    const nombre = b.dataset.grupo;
+    doc.grupos.set(nombre, b.getAttribute("aria-expanded") === "false");
     pintarObservaciones();
+    document.querySelector(`[data-grupo="${CSS.escape(nombre)}"]`)?.focus({ preventScroll: true });
   },
-  observacion: (b) => {
-    const i = Number(b.dataset.i);
-    if (doc.abierta !== i) return abrirObservacion(i);
-    doc.abierta = -1;
-    pintarObservaciones();
-    $(`[data-i="${i}"]`)?.focus({ preventScroll: true });
-  },
-  siguiente: abrirSiguiente,
-  levantar: async () => {
-    const guardado = guardarEstado(doc.abierta, "levantada");
-    abrirSiguiente();
-    await guardado;
-    avisar("Marcada como levantada");
-  },
+  siguiente: () => abrirSiguiente(enOrden(), doc.abierta),
+  "cerrar-arreglo": cerrarArreglo,
+  resolver: (b) => resolver(b.dataset.a),
+  bloque: (b) => resolverEnBloque(b.dataset.a),
+  exportar,
   "quitar-sustento": async (b) => {
     if (!confirm("¿Quitar este archivo? Se borrará de RegAlert.")) return;
     const { d, id } = doc;
@@ -660,13 +902,16 @@ const ACCIONES = {
       if (doc?.d === d) pintarObservaciones();
     }
   },
+  "cerrar-sesiones": async () => {
+    if (!confirm("¿Cerrar RegAlert en todos los equipos? También saldrás de este.")) return;
+    await pedir("/cuenta/cerrar-sesiones", {});
+    cerrarSesion();
+    location.hash = "entrar";
+    avisar("Cerramos todas tus sesiones");
+  },
   "copiar-yape": async () => {
     await navigator.clipboard.writeText(doc.d.yape.numero.replace(/\s/g, ""));
     avisar("Número copiado");
-  },
-  copiar: async () => {
-    await navigator.clipboard.writeText(buscarObservacion(doc.abierta).texto_propuesto);
-    avisar("Texto copiado");
   },
   // La pestaña se abre antes de pedir el enlace; si no, el navegador la bloquea.
   abrir: async (b) => {
@@ -698,6 +943,14 @@ document.addEventListener("submit", async (evento) => {
   evento.preventDefault();
   const boton = evento.target.querySelector("button");
   boton.disabled = true;
+  if (evento.target.id === "perfil") {
+    await intentar(async () => {
+      await pedir("/cuenta/perfil", Object.fromEntries(new FormData(evento.target)));
+      avisar("Datos guardados");
+    });
+    boton.disabled = false;
+    return;
+  }
   if (evento.target.id === "pago") {
     await intentar(async () => {
       await pedir(`/documentos/${encodeURIComponent(doc.id)}/pago`, { operacion: evento.target.operacion.value });
@@ -724,6 +977,7 @@ const irConFiltros = (cambios) => {
 };
 let relojBusqueda;
 document.addEventListener("input", ({ target }) => {
+  if (target.id === "texto") doc.borradores.set(doc.abierta, target.value);
   if (target.id !== "buscar") return;
   clearTimeout(relojBusqueda);
   relojBusqueda = setTimeout(() => target.isConnected && irConFiltros({ q: target.value.trim() }), 350);
@@ -732,19 +986,19 @@ document.addEventListener("change", ({ target }) => {
   if (target.id === "estado") irConFiltros({ estado: target.value });
   if (target.dataset.poes !== undefined && target.files.length) intentar(() => subirDocumento(target));
   if (target.dataset.sustento && target.files.length) intentar(() => subirSustentos(target));
-  if (target.dataset.estado) {
-    intentar(async () => {
-      const guardado = guardarEstado(Number(target.dataset.estado), target.value);
-      if (!observacionesVisibles().some((o) => o.i === doc.abierta)) doc.abierta = -1;
-      pintarObservaciones();
-      await guardado;
-      avisar(`Guardado: ${ESTADO_OBS[target.value][0].toLowerCase()}`);
-    });
-  }
-  if (target.id === "severidad" || target.id === "origen") {
-    Object.assign(doc, { [target.id]: target.value, limite: OBSERVACIONES_POR_TANDA, abierta: -1 });
+  if (target.dataset.vista) cambiarVista({ [target.dataset.vista]: target.value });
+  if (target.dataset.marcar || target.dataset.marcarGrupo) {
+    const elegidas = target.dataset.marcar
+      ? [Number(target.dataset.marcar)]
+      : grupos().find(([n]) => n === target.dataset.marcarGrupo)[1].map((o) => o.i);
+    elegidas.forEach((i) => target.checked ? doc.marcadas.add(i) : doc.marcadas.delete(i));
+    const donde = target.dataset.marcar ? `[data-marcar="${target.dataset.marcar}"]` : `[data-marcar-grupo="${CSS.escape(target.dataset.marcarGrupo)}"]`;
     pintarObservaciones();
+    $(donde)?.focus({ preventScroll: true });
   }
+});
+document.addEventListener("keydown", ({ key }) => {
+  if (key === "Escape" && doc?.enPantalla) cerrarArreglo();
 });
 addEventListener("hashchange", pintar);
 // El documento muestra el análisis, el pago o la revisión sin tener que recargar:

@@ -13,6 +13,7 @@ import {
   VENTANA_HORAS,
 } from "../telegram-bot/suscripcion.ts";
 import { PLANES, RECARGA } from "../../../web/planes.js";
+import { rucValido } from "./perfil.ts";
 import { asuntoAlerta, limpiarBusqueda, urlSegura, vistaAlerta, vistaDetalle } from "./vistas.ts";
 
 const ORIGEN = "https://web.example";
@@ -59,6 +60,12 @@ function datos(cambios: Partial<Datos> = {}): Datos {
     guardarSustento: () => Promise.resolve(),
     quitarSustento: () => Promise.resolve(),
     textoPagina: (c, id, n) => Promise.resolve(propio(c, id) && n === 2 ? "texto de la página" : null),
+    textoCompleto: (c, id) => Promise.resolve(propio(c, id) ? ["uno", "dos"] : null),
+    perfil: () => Promise.resolve(null),
+    guardarPerfil: () => Promise.resolve(),
+    vigencias: () => Promise.resolve([]),
+    baseLegal: () => Promise.resolve([]),
+    normasFaltantes: () => Promise.resolve([]),
     enlaceArchivo: (ruta) => Promise.resolve(`https://firmado.example/${ruta}`),
     alertas: () => Promise.resolve({ filas: [], total: 0 }),
     alerta: () => Promise.resolve(null),
@@ -69,7 +76,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
 
 const dep = (cambios: Partial<Dependencias> = {}): Dependencias => ({
   secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, administradores: [],
-  yape: { numero: "900000000", titular: "Titular" }, avisarAdministradores: () => Promise.resolve(), ...cambios,
+  yape: { numero: "900000000", titular: "Titular" }, avisarAdministradores: () => Promise.resolve(), avisarPersona: () => Promise.resolve(), ...cambios,
 });
 
 async function pedir(ruta: string, chat: string | null, d = dep(), init: RequestInit = {}) {
@@ -82,7 +89,7 @@ async function pedir(ruta: string, chat: string | null, d = dep(), init: Request
 Deno.test("sin sesión, con sesión alterada o de otra clave no se entrega nada", async () => {
   assert.equal((await pedir("/documentos", null)).estado, 401);
   const buena = await crearSesion("100", SECRETO);
-  assert.equal(await leerSesion(`Bearer ${buena}`, SECRETO), "100");
+  assert.equal((await leerSesion(`Bearer ${buena}`, SECRETO))?.sujeto, "100");
   assert.equal(await leerSesion(`Bearer ${buena.slice(0, -4)}AAAA`, SECRETO), null);
   assert.equal(await leerSesion(`Bearer ${await crearSesion("100", "z".repeat(40))}`, SECRETO), null);
 });
@@ -141,9 +148,11 @@ Deno.test("el estado de una observación se guarda por su posición y solo en el
     }), { method: "POST", body: JSON.stringify({ observacion, estado }) });
 
   assert.equal((await marcar("100", 1, "levantada")).estado, 200);
-  assert.deepEqual(guardados.pop(), ["100", DOC, { lev: ["A-01"], web: { 0: "no_aplica", 1: "levantada" } }]);
+  assert.deepEqual(guardados.pop(), [
+    "100", DOC, { lev: ["A-01"], web: { 0: "no_aplica", 1: "levantada" }, textos: {}, resumen: { total: 1, levantadas: 1 } },
+  ]);
   assert.equal((await marcar("100", 0, "pendiente")).estado, 200);
-  assert.deepEqual(guardados.pop(), ["100", DOC, { lev: ["A-01"], web: {} }]);
+  assert.deepEqual(guardados.pop(), ["100", DOC, { lev: ["A-01"], web: {}, textos: {}, resumen: { total: 1, levantadas: 0 } }]);
 
   assert.equal((await marcar("200", 1, "levantada")).estado, 404);
   assert.equal((await marcar("100", 1, "levantada", { estado: "confirmado_ia" })).estado, 404);
@@ -308,7 +317,7 @@ Deno.test("dos equipos a la vez no se borran el avance", async () => {
   });
   const cambio = { method: "POST", body: JSON.stringify({ observacion: 1, estado: "levantada" }) };
   assert.equal((await pedir(`/documentos/${DOC}/avance`, "100", d, cambio)).estado, 200);
-  assert.deepEqual(avance, { web: { 0: "no_aplica", 1: "levantada" } });
+  assert.deepEqual(avance.web, { 0: "no_aplica", 1: "levantada" });
   const siempre = dep({ datos: datos({ guardarAvance: () => Promise.resolve(false) }) });
   assert.equal((await pedir(`/documentos/${DOC}/avance`, "100", siempre, cambio)).estado, 409);
 });
@@ -432,7 +441,7 @@ Deno.test("el código del bot abre una sesión y sirve una sola vez", async () =
   const { d } = await conCodigos({ [CODIGO]: "100" });
   const { estado, cuerpo } = await pedir("/sesion", null, d, ENTRAR({ codigo: "abcd-2345 " }));
   assert.equal(estado, 200);
-  assert.equal(await leerSesion(`Bearer ${cuerpo.token}`, SECRETO), "100");
+  assert.equal((await leerSesion(`Bearer ${cuerpo.token}`, SECRETO))?.sujeto, "100");
   assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO }))).estado, 403);
 });
 
@@ -463,7 +472,7 @@ Deno.test("Google entra solo después de vincularse con un código del bot", asy
 
   assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO, vinculo: primera.cuerpo.vinculo }))).estado, 200);
   assert.equal(google.get("g-1"), "100");
-  assert.equal(await leerSesion(`Bearer ${(await conGoogle()).cuerpo.token}`, SECRETO), "100");
+  assert.equal((await leerSesion(`Bearer ${(await conGoogle()).cuerpo.token}`, SECRETO))?.sujeto, "100");
 
   assert.equal((await pedir("/google", null, d, { method: "DELETE", headers: { Origin: ORIGEN } })).estado, 401);
   const headers = { Origin: ORIGEN, Authorization: `Bearer ${await crearSesion("100", SECRETO)}` };
@@ -555,4 +564,123 @@ Deno.test("la web ofrece los mismos planes, precios y límites que el bot", asyn
     assert.ok(bot.includes(`${plan.nombre} (S/${plan.precio})`), `El precio de ${plan.nombre} no coincide con el bot`);
   }
   assert.deepEqual(RECARGA, { consultas: RECARGA_CONSULTAS, precio: RECARGA_PRECIO });
+});
+
+Deno.test("el texto corregido se guarda, y en bloque solo entran los propuestos completos", async () => {
+  let avance: Record<string, Record<string, unknown>> = {};
+  const hallazgos = [
+    { descripcion: "uno", cita: "x", texto_sugerido: "Texto completo." },
+    { descripcion: "dos", cita: "x", texto_sugerido: "Texto que quedó…" },
+    { descripcion: "tres", cita: "x" },
+  ];
+  const marcar = async (cuerpo: unknown) =>
+    await pedir(`/documentos/${DOC}/avance`, "100", dep({
+      datos: datos({
+        documento: () => Promise.resolve({ ...FILA, reporte_ia: { hallazgos }, avance }),
+        guardarAvance: (_c, _i, nuevo) => (avance = nuevo, Promise.resolve(true)),
+      }),
+    }), { method: "POST", body: JSON.stringify(cuerpo) });
+
+  assert.equal((await marcar({ observacion: 1, estado: "levantada", texto: " Escrito por mí. " })).estado, 200);
+  assert.deepEqual([avance.web, avance.textos, avance.resumen], [{ 1: "levantada" }, { 1: "Escrito por mí." }, { total: 3, levantadas: 1 }]);
+  const { cuerpo } = await marcar({ observaciones: [0, 1, 2], estado: "por_confirmar", propuestos: true });
+  assert.deepEqual(cuerpo.cambios, [{ observacion: 0, estado: "por_confirmar", texto: "Texto completo." }]);
+  assert.deepEqual(avance.textos, { 0: "Texto completo.", 1: "Escrito por mí." });
+  await marcar({ observaciones: [0, 1], estado: "no_aplica" });
+  assert.deepEqual([avance.web, avance.textos], [{ 0: "no_aplica", 1: "no_aplica" }, {}]);
+  for (const malo of [{ observaciones: [0, 1], estado: "levantada", texto: "a" }, { observacion: 0, estado: "levantada", texto: "" },
+    { observaciones: [], estado: "levantada" }, { observacion: 0, estado: "levantada", texto: "a".repeat(4001) }]) {
+    assert.equal((await marcar(malo)).estado, 400);
+  }
+  assert.equal((await marcar({ observaciones: [0, 9], estado: "levantada" })).estado, 404);
+});
+
+Deno.test("la observación avisa si la norma es de otros establecimientos y dónde termina su procedimiento", () => {
+  const h = { descripcion: "x", numero: 2, pagina_inicio: 4, norma_ref: "DS-21-2018", texto_sugerido: "corta…" };
+  const [o] = vistaDetalle(
+    { ...FILA, reporte_ia: { hallazgos: [h] }, reporte_mecanico: { procedimientos: [{ numero: 2, pagina_inicio: 4, paginas_fisicas: 3 }] } },
+    null, [{ document_key: "DS-21-2018", estado_vigencia: "modificada", source_url: "javascript:1", pdf_url: "https://x.pe/a.pdf" }],
+  ).observaciones;
+  assert.deepEqual(
+    [o.norma, o.norma_estado, o.norma_enlace, o.norma_ajena, o.pagina_fin, o.texto_cortado],
+    ["DS 21-2018", "modificada", "https://x.pe/a.pdf", "laboratorios que fabrican productos", 6, true],
+  );
+});
+
+Deno.test("el texto completo del manual solo lo recibe su cuenta", async () => {
+  assert.deepEqual((await pedir(`/documentos/${DOC}/texto`, "100")).cuerpo, { paginas: ["uno", "dos"] });
+  assert.equal((await pedir(`/documentos/${DOC}/texto`, "200")).estado, 404);
+});
+
+Deno.test("los datos del establecimiento se validan y se guardan en la cuenta de la sesión", async () => {
+  const guardados: unknown[] = [];
+  const guardar = (cuerpo: unknown) =>
+    pedir("/cuenta/perfil", "100", dep({ datos: datos({ guardarPerfil: (c, p) => (guardados.push([c, p]), Promise.resolve()) }) }), {
+      method: "POST", body: JSON.stringify(cuerpo),
+    });
+  assert.equal(rucValido("20100070970"), true);
+  assert.equal(rucValido("20100070971"), false);
+  assert.equal((await guardar({ botica: "  Botica\n Sol ", ruc: "20100070970", telegram_chat_id: "200" })).estado, 200);
+  assert.deepEqual(guardados.pop(), [
+    "100", { botica: "Botica Sol", ruc: "20100070970", direccion: null, distrito: null, director_tecnico: null, colegiatura: null },
+  ]);
+  for (const malo of [{ ruc: "123" }, { botica: "a".repeat(121) }, { colegiatura: "abc" }]) assert.equal((await guardar(malo)).estado, 400);
+  assert.deepEqual(guardados, []);
+});
+
+Deno.test("cerrar todas las sesiones anula las anteriores y no las nuevas", async () => {
+  let desde: string | null = null;
+  const d = () => dep({
+    datos: datos({ perfil: () => Promise.resolve({ sesiones_desde: desde }), guardarPerfil: (_c, p) => (desde = p.sesiones_desde, Promise.resolve()) }),
+  });
+  assert.equal((await pedir("/cuenta/cerrar-sesiones", "100", d(), { method: "POST" })).estado, 200);
+  assert.ok(desde);
+  desde = new Date(Date.now() + 5000).toISOString();
+  assert.equal((await pedir("/cuenta", "100", d())).estado, 401);
+  desde = new Date(Date.now() - 5000).toISOString();
+  assert.equal((await pedir("/cuenta", "100", d())).estado, 200);
+});
+
+Deno.test("la base legal completa solo la ve un administrador", async () => {
+  const filas = [
+    { titulo: "a", tipo_norma: "DS", estado_vigencia: "vigente", file_storage_path: "x", process_status: "text_extracted", vigencia_comprobada_en: "2026-12-01" },
+    { titulo: "b", tipo_norma: "Decreto Supremo", estado_vigencia: null, file_storage_path: "x", process_status: "text_extraction_partial" },
+    { titulo: "c", tipo_norma: "FE", estado_vigencia: "sin_verificar", file_storage_path: null },
+  ];
+  const faltantes = [{ etiqueta: "RM 1-2020", estado: "pendiente", veces_citada: 2 }, { etiqueta: "RM 2-2020", estado: "cargada" }];
+  const con = (administradores: string[]) =>
+    dep({ administradores, datos: datos({ baseLegal: () => Promise.resolve(filas), normasFaltantes: () => Promise.resolve(faltantes) }) });
+  assert.equal((await pedir("/base-legal", "100", con([]))).estado, 404);
+  const { cuerpo } = await pedir("/base-legal", "100", con(["100"]));
+  assert.deepEqual([cuerpo.total, cuerpo.con_pdf, cuerpo.con_texto, cuerpo.comprobadas], [3, 2, 1, 1]);
+  assert.deepEqual(cuerpo.tipos.map((t: { tipo: string; total: number }) => [t.tipo, t.total]), [["Decretos supremos", 2], ["Otros documentos", 1]]);
+  assert.deepEqual(cuerpo.faltantes, [{ titulo: "RM 1-2020", veces: 2 }]);
+  assert.deepEqual((await pedir("/normas/resumen", "100", con([]))).cuerpo, { total: 3, estados: { vigente: 1, sin_verificar: 2 } });
+});
+
+Deno.test("cada entrada avisa por Telegram a la dueña o el dueño de la cuenta", async () => {
+  const avisos: string[] = [];
+  const codigo = generarCodigoWeb();
+  const d = dep({ datos: datos({ usarCodigo: () => Promise.resolve("100") }), avisarPersona: (c) => (avisos.push(c), Promise.resolve()) });
+  assert.equal((await pedir("/sesion", null, d, { method: "POST", body: JSON.stringify({ codigo }) })).estado, 200);
+  assert.deepEqual(avisos, ["100"]);
+});
+
+Deno.test("el manual corregido solo cambia la página de la observación y no da por cerrado lo pendiente", async () => {
+  const { aplicarCambios, documentoXml } = await import("../../../web/exportar.js");
+  const base = { i: 0, pagina: 2, pagina_fin: 2, texto_actual: "Registrar fecha y firma.", texto_aplicado: "Registrar fecha, hora y firma.",
+    estado: "levantada", respaldada: false, evidencia: [], procedimiento: "Limpieza" };
+  const paginas = ["Recepción. Registrar fecha y firma.", "Limpieza. Registrar fecha\ny firma.", "Fin"];
+  const { hojas, donde, agregados } = aplicarCambios(paginas, [base]);
+  const texto = (n: number) => hojas[n].map((t: { texto: string }) => t.texto).join("");
+  assert.equal(texto(0), paginas[0]);
+  assert.equal(texto(1), "Limpieza. Registrar fecha, hora y firma.");
+  assert.match(donde.get(0), /página 2\. La misma frase sigue en la página 1/);
+  assert.equal(agregados.size, 0);
+  assert.equal(aplicarCambios(paginas, [{ ...base, pagina: 3, pagina_fin: 3 }]).agregados.get(3)?.length, 1);
+
+  const documento = (estado: string) =>
+    documentoXml({ nombre: "M", perfil: {}, observaciones: [{ ...base, estado }], sustentos: [], paginas, hoy: "hoy" });
+  assert.match(documento("pendiente"), /Borrador: falta 1 observación/);
+  assert.match(documento("levantada"), /todas las observaciones cerradas/);
 });

@@ -575,3 +575,5 @@ main > .tarjeta + .tarjeta { margin-top: 18px; }
   .herramientas > .fecha { flex: 1 1 45%; }
   .herramientas .fecha input { flex: 1; min-width: 0; }
 }
+.pagos td[data-t="Monto"], .pagos td[data-t="Operación"] { white-space: nowrap; }
+@media (max-width: 1180px) { .pagos td > .marca { justify-self: start; } .pagos td > a + small { margin-top: -4px; } }

@@ -13,7 +13,8 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 
 ## Seguridad
 
-- Telegram confirma la identidad (OpenID Connect con PKCE). La sesión dura 8 horas y vive solo en la pestaña.
+- El bot entrega en el chat privado un código de 8 caracteres (`/web`). Vence en 10 minutos, sirve una vez y en la base solo queda su huella. La sesión dura 8 horas y vive solo en la pestaña.
+- Google es un atajo opcional. La primera vez pide también el código del bot, para saber de quién son los documentos. Solo se guarda el identificador que da Google, sin correo ni nombre.
 - El chat sale de la sesión firmada, nunca de lo que envía el navegador, y todas las consultas de POES y pagos se filtran por él.
 - Solo entran cuentas personales activas en `digemid_bot_usuarios`. Se comprueba en cada pedido.
 - Los archivos se abren con enlaces que vencen en 5 minutos.
@@ -21,22 +22,21 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 
 ## Activación
 
-Fusionar a `main` no activa la web. Sí vuelve a desplegar el bot sin cambios (así funciona
-el workflow actual) y las revisiones nuevas empiezan a guardar su PDF en el bucket.
+Fusionar a `main` despliega el bot, que empieza a responder `/web`. La función `web-api` se despliega aparte.
 
-Para activar la web, en este orden:
+1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql` y `supabase/sql/2026_12_30_entrada_web.sql`.
+2. Fusionar el PR, para que el bot entregue códigos.
+3. Ejecutar el workflow manual "Deploy web-api".
+4. En `web/config.js`, cambiar `entrada` a `true`. Cloudflare Pages publica la carpeta `web` sin compilar.
+5. Entrar y revisar documentos, archivos, alertas y normas.
 
-1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`. Sin esta columna, abrir un documento falla.
-2. En Cloudflare Pages, conectar este repositorio con la carpeta `web` como salida y sin comando de compilación. Anotar la dirección.
-3. En @BotFather, abrir Login Widget del bot, agregar en Allowed URLs la dirección del sitio y la de regreso, `https://<sitio>/entrar`, escrita igual (si falta, Telegram responde `redirect_uri required`), y copiar el Client ID y el Client Secret.
-4. En Supabase, guardar el secreto `TELEGRAM_LOGIN_CLIENT_SECRET`. Es la única clave nueva. No va en el código ni en un chat.
-5. Completar los datos públicos: `supabase/functions/web-api/ajustes.ts` (Client ID y dirección del sitio) y `web/config.js` (Client ID y usuario del bot).
-6. Desplegar la función `web-api`. Con el PR fusionado, sirve el workflow manual "Deploy web-api".
-7. Entrar y revisar documentos, archivos, alertas y normas.
+No hay secretos nuevos: la clave de las sesiones se deriva de la clave de servicio que Supabase ya entrega a la función.
 
-Al inicio `EN_PRUEBA` está en `true` y solo entran las cuentas de `ADMIN_CHAT_IDS`, el mismo secreto que usa el bot. Para abrirla a todos los usuarios, cambiarlo a `false` y volver a desplegar.
+**Google (opcional).** En Google Cloud, crear un Client ID de tipo "Aplicación web" con origen `https://<sitio>` y redirección `https://<sitio>/entrar`, y publicar la pantalla de consentimiento. Poner el Client ID en `CLIENTE_GOOGLE` (`web-api/ajustes.ts`) y en `clienteGoogle` (`web/config.js`). No se usa el Client Secret.
 
-Para cerrar todas las sesiones, renovar el Client Secret en @BotFather y guardarlo en Supabase. Para apagar la web, borrar ese secreto: la función responde 503 y el bot sigue igual.
+**Prueba.** Con `EN_PRUEBA` en `true` solo entran las cuentas de `ADMIN_CHAT_IDS`, y el bot solo les da código a ellas. Para abrirla a todos, cambiarlo a `false`, pasar `/web` a los comandos de usuario y volver a desplegar el bot y la función.
+
+Para apagar la web, borrar la función `web-api`: el bot sigue igual.
 
 ## Pruebas
 

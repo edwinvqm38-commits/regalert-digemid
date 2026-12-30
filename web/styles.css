@@ -306,7 +306,10 @@ details p { padding-bottom: 12px; color: var(--soft); }
   .cifras b { font-size: 32px; }
   .fila { flex-wrap: wrap; padding-inline: 16px; }
   .fila > span:nth-child(2):not(.marca) { flex: 1 1 calc(100% - 100px); }
+  .fila > span:first-child:not(.cuadro, .envase) { flex: 1 1 180px; }
   .fila > .marca { margin-left: 56px; }
+  .fila > span:first-child + .marca { margin-left: 0; }
+  .portada-tope .velo { display: none; }
   .alta > .marca { margin-left: 78px; }
   .filtro { flex: 1 1 auto; }
   .herramientas > select { flex: 1 1 100%; }
@@ -321,6 +324,21 @@ details p { padding-bottom: 12px; color: var(--soft); }
   .opcion { padding: 18px; }
   .pasos b { font-size: 48px; }
 }
+main > .tarjeta + .tarjeta { margin-top: 18px; }
+.ingreso { min-height: 100vh; display: grid; grid-template-rows: auto 1fr; background: linear-gradient(170deg, var(--cobalto) 45%, var(--noche)); }
+.ingreso main { display: grid; place-items: center; padding-block: 24px 64px; }
+.ingreso section { display: grid; gap: 16px; width: min(460px, 100%); padding: clamp(22px, 5vw, 36px); border-radius: 24px; background: var(--bg); box-shadow: 0 34px 70px -12px #060b3399; }
+.ingreso h1, .ingreso p { margin: 0; }
+.ingreso h1 { font-size: 32px; letter-spacing: -.03em; line-height: 1.1; }
+.ingreso section > p, .ingreso li > span, .ingreso small { color: var(--soft); }
+.ingreso ol { display: grid; gap: 22px; margin: 6px 0 0; padding: 0; list-style: none; counter-reset: paso; }
+.ingreso li { position: relative; display: grid; gap: 8px; padding-left: 44px; counter-increment: paso; }
+.ingreso li::before { content: counter(paso); position: absolute; left: 0; top: -3px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 99px; background: var(--sel); color: var(--blue); font-weight: 700; }
+.ingreso form { display: flex; gap: 8px; }
+.ingreso input { flex: 1; min-width: 0; font-size: 20px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.separa { display: flex; align-items: center; gap: 12px; }
+.separa::before, .separa::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
   .escena .ventana { animation: subir .7s ease-out both; }

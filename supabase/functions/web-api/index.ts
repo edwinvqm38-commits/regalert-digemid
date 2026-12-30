@@ -1,13 +1,14 @@
 /** Función web-api: une las rutas con Supabase. Separada del bot a propósito,
  * para que un fallo de la web no afecte a Telegram. */
 import { createClient } from "@supabase/supabase-js";
-import { CLIENTE_TELEGRAM, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
+import { CLIENTE_GOOGLE, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
 import { derivarSecretoSesion } from "./auth.ts";
 import { atender, type Datos } from "./handler.ts";
 
+const claveServicio = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL") ?? "",
-  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
+  claveServicio,
   { auth: { persistSession: false } },
 );
 
@@ -25,6 +26,33 @@ function exigir<T>(respuesta: { data: T; error: any }): T {
 }
 
 const datos: Datos = {
+  async usarCodigo(huella) {
+    const fila = exigir(
+      await supabase.from("digemid_web_codigos").delete().eq("codigo_hash", huella)
+        .gt("expira_en", new Date().toISOString()).select("telegram_chat_id").maybeSingle(),
+    );
+    return fila?.telegram_chat_id ?? null;
+  },
+  async chatDeGoogle(googleId) {
+    const fila = exigir(
+      await supabase.from("digemid_web_google").select("telegram_chat_id").eq("google_sub", googleId).maybeSingle(),
+    );
+    return fila?.telegram_chat_id ?? null;
+  },
+  async vincularGoogle(googleId, chatId) {
+    // Una cuenta de Google por cuenta del bot: la nueva reemplaza a la anterior.
+    await datos.quitarGoogle(chatId);
+    exigir(await supabase.from("digemid_web_google").upsert({ google_sub: googleId, telegram_chat_id: chatId }));
+  },
+  async quitarGoogle(chatId) {
+    exigir(await supabase.from("digemid_web_google").delete().eq("telegram_chat_id", chatId));
+  },
+  async tieneGoogle(chatId) {
+    const fila = exigir(
+      await supabase.from("digemid_web_google").select("telegram_chat_id").eq("telegram_chat_id", chatId).maybeSingle(),
+    );
+    return fila !== null;
+  },
   // telegram_user_id igual al chat: solo cuentas personales, nunca un grupo.
   async usuario(chatId) {
     return exigir(
@@ -113,15 +141,11 @@ const datos: Datos = {
   },
 };
 
-const clientSecret = Deno.env.get("TELEGRAM_LOGIN_CLIENT_SECRET") ?? "";
 const administradores = (Deno.env.get("ADMIN_CHAT_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean);
 
 const dependencias = {
-  auth: {
-    clientId: CLIENTE_TELEGRAM,
-    clientSecret,
-    secretoSesion: await derivarSecretoSesion(clientSecret),
-  },
+  secretoSesion: await derivarSecretoSesion(claveServicio),
+  clienteGoogle: CLIENTE_GOOGLE,
   origenes: ORIGENES,
   soloCuentas: EN_PRUEBA ? administradores : null,
   datos,

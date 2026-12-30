@@ -3,8 +3,20 @@
 import { aro, envase, HOJA } from "./dibujos.js";
 import { enBot, esc, externo, icono, LOGO, marca } from "./piezas.js";
 import { PLANES } from "./planes.js";
-import { chatDelPlan, portada, RECORRIDO } from "./portada.js";
-import { abrirDemo, cerrarSesion, configurada, enDemo, entrar, haySesion, pedir, volverDeTelegram } from "./sesion.js";
+import { chatDelPlan, ingreso, portada, RECORRIDO } from "./portada.js";
+import {
+  abrirDemo,
+  cerrarSesion,
+  configurada,
+  enDemo,
+  entrarConCodigo,
+  faltaVincular,
+  haySesion,
+  irAGoogle,
+  pedir,
+  quitarGoogle,
+  volverDeGoogle,
+} from "./sesion.js";
 
 const $ = (selector) => document.querySelector(selector);
 const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
@@ -308,7 +320,11 @@ async function cuenta() {
     `<div class="planes">${planes}</div><section class="tarjeta"><header><h2>Pagos</h2></header>${
       c.pagos.map((p) => `<div class="fila"><span><b>${esc(p.concepto)}</b><small>${fecha(p.fecha)}${p.operacion ? `, operación ${esc(p.operacion)}` : ""}</small></span>${marca(p.estado === "confirmado" ? "Confirmado" : p.estado === "rechazado" ? "Rechazado" : "Por verificar", p.estado === "confirmado" ? "verde" : "ambar")}<strong>${soles(p.monto)}</strong></div>`).join("") ||
       vacio("Sin pagos", "Cuando pagues un plan o una revisión, aparecerá aquí.")
-    }</section>`;
+    }</section>${
+      c.google
+        ? `<section class="tarjeta"><header><h2>Google</h2></header><div class="fila"><span><b>Entras también con tu cuenta de Google</b><small>Solo guardamos su identificador, no tu correo.</small></span><button data-hacer="quitar-google">Quitar</button></div></section>`
+        : ""
+    }`;
 }
 
 // --- Navegación ---
@@ -325,7 +341,7 @@ function leerRuta() {
 let turno = 0;
 
 async function pintar() {
-  if (!haySesion()) return pintarEntrada();
+  if (!haySesion()) return configurada() && /^#entrar\b/.test(location.hash) ? pintarIngreso() : pintarEntrada();
   const { nombre, parte, filtros } = leerRuta();
   const mio = ++turno;
   if (!$("#app")) pintarMarco();
@@ -362,7 +378,7 @@ async function pintar() {
 function fallo(error) {
   if (error.estado === 401) {
     cerrarSesion();
-    return pintarEntrada(error.message);
+    return configurada() ? pintarIngreso(error.message) : pintarEntrada(error.message);
   }
   if (error.estado === undefined) console.error(error);
   const texto = error.estado === undefined ? "Algo falló al mostrar esta página." : error.message;
@@ -374,16 +390,26 @@ function pintarMarco() {
   const demo = enDemo()
     ? `<div class="demo"><span>Demostración con una botica inventada</span><button data-hacer="salir">Volver a la portada</button></div>`
     : "";
-  $("#raiz").innerHTML = `${demo}<div id="app"><aside><div>${LOGO}${enBot("Subir un POES", "claro")}<nav aria-label="Principal">${
+  $("#raiz").innerHTML = `${demo}<div id="app"><aside><div>${LOGO}${enBot("Abrir el bot", "claro")}<nav aria-label="Principal">${
     MENU.map(enlace).join("")
   }</nav><button class="salir" data-hacer="salir">${icono("salir")}Salir</button></div></aside>
-    <div><div class="movil">${LOGO}<button data-hacer="salir" aria-label="Salir">${icono("salir")}</button></div><main tabindex="-1"></main></div>
+    <div><div class="movil">${LOGO}${enBot("Abrir el bot")}<button data-hacer="salir" aria-label="Salir">${icono("salir")}</button></div><main tabindex="-1"></main></div>
     <div class="barra" role="navigation" aria-label="Accesos">${MENU.map(enlace).join("")}</div></div>`;
 }
 
 function pintarEntrada(mensaje = "") {
   document.title = "RegAlert: tu manual y las alertas de DIGEMID";
   $("#raiz").innerHTML = portada(mensaje, configurada());
+}
+
+/** El enlace del bot trae el código ya escrito; la persona solo confirma. */
+function pintarIngreso(mensaje = "") {
+  document.title = "Entrar | RegAlert";
+  const codigo = leerRuta().filtros.codigo ?? $("#codigo")?.value ?? "";
+  history.replaceState(null, "", "/#entrar");
+  $("#raiz").innerHTML = ingreso(mensaje, codigo, faltaVincular());
+  scrollTo(0, 0);
+  if (codigo) $("#ingreso button").focus();
 }
 
 let relojAviso;
@@ -394,9 +420,12 @@ function avisar(texto) {
 }
 
 const ACCIONES = {
-  entrar: (b) => {
-    b.disabled = true;
-    return entrar();
+  entrar: () => (location.hash = "entrar"),
+  google: irAGoogle,
+  "quitar-google": async () => {
+    await quitarGoogle();
+    await pintar();
+    avisar("Quitamos tu cuenta de Google");
   },
   salir: () => {
     cerrarSesion();
@@ -464,6 +493,18 @@ document.addEventListener("click", async (evento) => {
     error.estado === 401 ? fallo(error) : avisar(error.estado === undefined ? "No se pudo completar. Intenta de nuevo." : error.message);
   }
 });
+document.addEventListener("submit", async (evento) => {
+  evento.preventDefault();
+  const boton = evento.target.querySelector("button");
+  boton.disabled = true;
+  try {
+    await entrarConCodigo(evento.target.codigo.value);
+    history.replaceState(null, "", "/#inicio");
+    await pintar();
+  } catch (error) {
+    pintarIngreso(error.message);
+  }
+});
 const irConFiltros = (cambios) => {
   const { nombre, filtros } = leerRuta();
   const nuevos = Object.entries({ ...filtros, ...cambios, pagina: "" }).filter(([, v]) => v);
@@ -486,8 +527,8 @@ document.addEventListener("change", ({ target }) => {
 addEventListener("hashchange", pintar);
 
 try {
-  await volverDeTelegram();
+  await volverDeGoogle();
   await pintar();
 } catch (error) {
-  pintarEntrada(error.message);
+  configurada() ? pintarIngreso(error.message) : pintarEntrada(error.message);
 }

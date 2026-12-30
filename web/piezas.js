@@ -20,7 +20,8 @@ const TRAZOS = {
 export const icono = (nombre) => `<svg class="icono" viewBox="0 0 24 24" aria-hidden="true"><path d="${TRAZOS[nombre]}"/></svg>`;
 export const LOGO = `<a class="logo" href="#inicio">${ESCUDO}<span>RegAlert</span></a>`;
 export const marca = (texto, tono = "") => `<span class="marca ${tono}">${esc(texto)}</span>`;
-export const enBot = (texto, clase = "") =>
-  CONFIG.bot ? `<a class="boton ${clase}" href="${esc(BOT)}" target="_blank" rel="noopener">${icono("telegram")}${esc(texto)}</a>` : "";
+/** inicio: parámetro con el que se abre el bot; "web" pide el código de entrada. */
+export const enBot = (texto, clase = "", inicio = "") =>
+  CONFIG.bot ? `<a class="boton ${clase}" href="${esc(BOT + (inicio && `?start=${inicio}`))}" target="_blank" rel="noopener">${icono("telegram")}${esc(texto)}</a>` : "";
 export const externo = (url, texto, clase = "") =>
   url ? `<a class="boton ${clase}" href="${esc(url)}" target="_blank" rel="noopener">${esc(texto)}</a>` : "";

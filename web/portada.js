@@ -66,16 +66,16 @@ const PREGUNTAS = [
 export function portada(mensaje, lista) {
   const boton = (hacer, texto, clase, dibujo = "") => `<button class="${clase}" data-hacer="${hacer}">${dibujo ? icono(dibujo) : ""}${texto}</button>`;
   const probar = (clase) => boton("demo", "Probar la demostración", clase);
-  const entrar = (clase) => lista ? boton("entrar", "Entrar con Telegram", clase, "telegram") : "";
+  const entrar = (clase) => lista ? boton("entrar", "Entrar a mi cuenta", clase) : "";
   const ir = (texto, a) => `<button class="enlace" data-hacer="ir" data-a="${a}">${texto}</button>`;
   const si = (vale) => vale ? `<span class="si">${icono("ok")}<span class="oculto">Sí</span></span>` : `<span class="oculto">No</span>`;
 
   return `<div class="sitio">
-  <header class="tope">${LOGO_INICIO}${ir("Cómo funciona", "pasos")}${ir("Qué ves", "ver")}${ir("Planes", "planes")}${ir("Preguntas", "preguntas")}${lista ? boton("entrar", "Entrar", "claro") : boton("demo", "Ver demo", "claro")}</header>
+  <header class="tope portada-tope">${LOGO_INICIO}${ir("Cómo funciona", "pasos")}${ir("Qué ves", "ver")}${ir("Planes", "planes")}${ir("Preguntas", "preguntas")}${enBot("Abrir el bot", "velo")}${lista ? boton("entrar", "Entrar", "claro") : boton("demo", "Ver demo", "claro")}</header>
   <main tabindex="-1" class="portada"><div><h1>Tu botica, lista para la inspección</h1><p>Revisa tu manual con la norma al lado y ten a mano las alertas y normas de DIGEMID. En la web y en Telegram, con una sola cuenta.</p>${
     mensaje ? `<div class="nota ambar" role="alert"><p>${esc(mensaje)}</p></div>` : ""
-  }<div class="acciones">${entrar("claro")}${probar(lista ? "velo" : "claro")}</div><small>${
-    lista ? "Usas la misma cuenta del bot. Sin otra contraseña." : "La demostración se abre sin registrarte. La entrada con Telegram se abrirá pronto."
+  }<div class="acciones">${entrar("claro")}${enBot("Abrir el bot", lista ? "velo" : "claro")}${probar("velo")}</div><small>${
+    lista ? "El bot te da un código y entras. Sin contraseñas." : "La demostración se abre sin registrarte. La entrada a tu cuenta se abrirá pronto."
   }</small></div>
   <div class="escena"><div class="ventana"><div class="puntos" aria-hidden="true"><i></i><i></i><i></i></div><img src="imagenes/panel.webp" width="1920" height="1200" alt="Panel de RegAlert con los documentos pendientes y las últimas alertas" fetchpriority="high"></div><div class="celular"><img src="imagenes/revision-celular.webp" width="780" height="1500" alt="Una observación del manual vista en el celular"></div><div class="aviso-flota">${envase("falsificado")}<span><b>Producto falsificado</b><small>Alerta 146-2026</small></span></div></div></main>
   <section class="franja" id="pasos"><h2>Del PDF en tu celular a un manual corregido</h2><div class="pasos">${
@@ -94,9 +94,22 @@ export function portada(mensaje, lista) {
     ).join("")
   }</div>${telefono(chatDelPlan(PLANES[0]), "chat-plan")}</div><p class="gratis">${marca("Recarga", "azul")} ${RECARGA.consultas} consultas más por S/ ${RECARGA.precio}, para cualquier plan activo. Se usan solo cuando se acaba tu cupo.</p><p class="gratis">${marca("Gratis", "verde")} Las alertas de DIGEMID, las normas nuevas y el análisis inicial de tu manual. La revisión con IA de un manual se cotiza aparte, según sus páginas.</p></section>
   <section class="franja clara par"><div><h2>Tus documentos son solo tuyos</h2><p>Un manual describe cómo trabaja tu negocio. Por eso la web se construyó cerrada desde el inicio.</p></div><ul class="lista seguros">${
-    ["Entras con Telegram: no guardamos contraseñas", "Cada cuenta ve únicamente lo que envió", "Los archivos se abren con enlaces que vencen en 5 minutos", "La sesión se cierra sola a las 8 horas"].map((x) => `<li>${icono("candado")}<span>${x}</span></li>`).join("")
+    ["Entras con un código del bot: no guardamos contraseñas", "Cada cuenta ve únicamente lo que envió", "Los archivos se abren con enlaces que vencen en 5 minutos", "La sesión se cierra sola a las 8 horas"].map((x) => `<li>${icono("candado")}<span>${x}</span></li>`).join("")
   }</ul></section>
   <section class="franja" id="preguntas"><h2>Preguntas frecuentes</h2>${PREGUNTAS.map(([p, x]) => `<details><summary>${p}</summary><p>${x}</p></details>`).join("")}</section>
-  <section class="portada cierre"><div><h2>Empieza con el manual que ya tienes</h2><div class="acciones">${entrar("claro")}${probar(lista ? "velo" : "claro")}</div></div>${PORTADA}</section>
+  <section class="portada cierre"><div><h2>Empieza con el manual que ya tienes</h2><div class="acciones">${entrar("claro")}${enBot("Abrir el bot", lista ? "velo" : "claro")}</div></div>${PORTADA}</section>
   <footer>${LOGO_INICIO}<p>Apoyo documentario para boticas y farmacias del Perú. Servicio independiente, sin vínculo con DIGEMID.</p>${CONFIG.bot ? enBot("Abrir el bot", "velo") : ""}</footer></div>`;
+}
+
+/** Página para entrar. vincular: Google ya respondió y falta el código del bot. */
+export function ingreso(mensaje, codigo, vincular) {
+  const google = CONFIG.clienteGoogle && !vincular
+    ? `<p class="separa">o</p><button data-hacer="google">Continuar con Google</button><small>La primera vez te pediremos también el código del bot, para saber cuáles son tus documentos.</small>`
+    : "";
+  return `<div class="sitio ingreso"><header class="tope">${LOGO_INICIO}${enBot("Abrir el bot", "velo")}</header>
+  <main tabindex="-1"><section><h1>${vincular ? "Falta un paso" : "Entra a tu cuenta"}</h1><p>${
+    vincular ? "Escribe un código del bot para unir tu Google con tu cuenta de RegAlert. Es solo esta vez." : "Usa la misma cuenta con la que hablas con el bot."
+  }</p>${mensaje ? `<div class="nota ambar" role="alert"><p>${esc(mensaje)}</p></div>` : ""}
+  <ol><li><b>Pide tu código</b><span>Se abre Telegram. Toca <b>Iniciar</b> y el bot te lo envía.</span>${enBot("Pedir código en Telegram", codigo ? "" : "principal", "web")}</li>
+  <li><b>Escríbelo aquí</b><form id="ingreso"><label class="oculto" for="codigo">Código de 8 letras y números</label><input id="codigo" name="codigo" value="${esc(codigo)}" placeholder="ABCD-EFGH" maxlength="12" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required><button class="${codigo ? "principal" : ""}">Entrar</button></form></li></ol>${google}</section></main></div>`;
 }

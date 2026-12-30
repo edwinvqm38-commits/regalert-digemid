@@ -1,22 +1,20 @@
-// Entrada con Telegram: código de un solo uso con PKCE. La sesión se guarda solo
-// en esta pestaña y dura 8 horas.
+// Entrada con un código que da el bot, o con Google una vez vinculado. La sesión
+// se guarda solo en esta pestaña y dura 8 horas.
 import { CONFIG } from "./config.js";
 
 const TOKEN = "regalert.token";
-const INTENTO = "regalert.intento";
+const INTENTO = "regalert.google";
+const VINCULO = "regalert.vinculo";
 const DEMO = "regalert.demo";
 
-const base64url = (bytes) =>
-  btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-const azar = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
-
-export const configurada = () => Boolean(CONFIG.api && CONFIG.clienteTelegram);
+export const configurada = () => Boolean(CONFIG.api && CONFIG.entrada);
 export const enDemo = () => sessionStorage.getItem(DEMO) !== null;
 export const abrirDemo = () => sessionStorage.setItem(DEMO, "1");
 export const haySesion = () => enDemo() || sessionStorage.getItem(TOKEN) !== null;
+/** Google ya confirmó a la persona y falta el código del bot para vincularla. */
+export const faltaVincular = () => sessionStorage.getItem(VINCULO) !== null;
 export function cerrarSesion() {
-  sessionStorage.removeItem(TOKEN);
-  sessionStorage.removeItem(DEMO);
+  for (const clave of [TOKEN, VINCULO, DEMO]) sessionStorage.removeItem(clave);
 }
 
 export class ErrorApi extends Error {
@@ -48,41 +46,61 @@ export async function pedir(ruta) {
   return await llamar(ruta, { headers: { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` } });
 }
 
-/** Telegram devuelve a /entrar. Esa dirección debe estar en @BotFather tal cual. */
-export async function entrar() {
-  const intento = { estado: azar(), verificador: azar() };
+const enviar = (ruta, cuerpo) =>
+  llamar(ruta, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) });
+
+function guardarSesion(token) {
+  cerrarSesion();
+  sessionStorage.setItem(TOKEN, token);
+}
+
+export async function entrarConCodigo(codigo) {
+  const vinculo = sessionStorage.getItem(VINCULO) ?? undefined;
+  try {
+    guardarSesion((await enviar("/sesion", { codigo, vinculo })).token);
+  } catch (error) {
+    // 400: venció lo que había confirmado Google. Se sigue solo con el código.
+    if (error.estado === 400) sessionStorage.removeItem(VINCULO);
+    throw error;
+  }
+}
+
+/** Google devuelve a /entrar con la identidad firmada; no se piden más permisos. */
+export function irAGoogle() {
+  const intento = { estado: crypto.randomUUID(), nonce: crypto.randomUUID() };
   sessionStorage.setItem(INTENTO, JSON.stringify(intento));
-  const resumen = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(intento.verificador));
   location.assign(
-    "https://oauth.telegram.org/auth?" + new URLSearchParams({
-      client_id: CONFIG.clienteTelegram,
+    "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
+      client_id: CONFIG.clienteGoogle,
       redirect_uri: `${location.origin}/entrar`,
-      response_type: "code",
-      scope: "openid profile",
+      response_type: "id_token",
+      scope: "openid",
       state: intento.estado,
-      code_challenge: base64url(new Uint8Array(resumen)),
-      code_challenge_method: "S256",
+      nonce: intento.nonce,
+      prompt: "select_account",
     }),
   );
 }
 
-/** Termina la entrada al volver de Telegram. Devuelve true si había algo que terminar. */
-export async function volverDeTelegram() {
-  const parametros = new URLSearchParams(location.search);
-  if (!parametros.has("code") && !parametros.has("error")) return false;
+/** Termina la entrada al volver de Google. No hace nada si no se viene de ahí. */
+export async function volverDeGoogle() {
+  if (location.pathname !== "/entrar") return;
+  const datos = new URLSearchParams(location.hash.slice(1));
   const intento = JSON.parse(sessionStorage.getItem(INTENTO) ?? "null");
   sessionStorage.removeItem(INTENTO);
-  history.replaceState(null, "", "/");
-  if (parametros.has("error")) throw new ErrorApi(0, "No se completó la entrada con Telegram.");
-  if (!intento || parametros.get("state") !== intento.estado) {
+  history.replaceState(null, "", "/#entrar");
+  if (!datos.has("id_token") && !datos.has("error")) return;
+  if (datos.has("error")) throw new ErrorApi(0, "No se completó la entrada con Google.");
+  if (!intento || datos.get("state") !== intento.estado) {
     throw new ErrorApi(0, "La entrada no coincide con este navegador. Intenta de nuevo.");
   }
-  sessionStorage.removeItem(DEMO);
-  const { token } = await llamar("/sesion", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ codigo: parametros.get("code"), verificador: intento.verificador }),
-  });
-  sessionStorage.setItem(TOKEN, token);
-  return true;
+  const { token, vinculo } = await enviar("/google", { id_token: datos.get("id_token"), nonce: intento.nonce });
+  if (token) {
+    guardarSesion(token);
+    history.replaceState(null, "", "/#inicio");
+  } else sessionStorage.setItem(VINCULO, vinculo);
+}
+
+export async function quitarGoogle() {
+  await llamar("/google", { method: "DELETE", headers: { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` } });
 }

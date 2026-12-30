@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
-import { canjearCodigo, crearSesion, derivarSecretoSesion, EMISOR_TELEGRAM, idDeTelegram, leerSesion } from "./auth.ts";
+import { crearSesion, crearVinculo, derivarSecretoSesion, idDeGoogle, leerSesion } from "./auth.ts";
+import { generarCodigoWeb, huellaCodigoWeb, mostrarCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
 import { atender, type Datos, type Dependencias } from "./handler.ts";
 import {
   NIVEL_LIMITES_DIARIOS,
@@ -15,7 +16,7 @@ import { asuntoAlerta, limpiarBusqueda, urlSegura, vistaAlerta, vistaDetalle } f
 
 const ORIGEN = "https://web.example";
 const BASE = "https://x.supabase.co/functions/v1/web-api";
-const AUTH = { clientId: "777", clientSecret: "secreto-cliente", secretoSesion: "s".repeat(40) };
+const SECRETO = "s".repeat(40);
 const DOC = "11111111-1111-4111-8111-111111111111";
 const FILA = {
   id: DOC, file_name: "manual.pdf", estado: "revisado", storage_path: "100/a.pdf", informe_path: "100/informe.pdf",
@@ -34,6 +35,11 @@ const FILA = {
 function datos(cambios: Partial<Datos> = {}): Datos {
   const propio = (chat: string, id: string) => chat === "100" && id === DOC;
   return {
+    usarCodigo: () => Promise.resolve(null),
+    chatDeGoogle: () => Promise.resolve(null),
+    vincularGoogle: () => Promise.resolve(),
+    quitarGoogle: () => Promise.resolve(),
+    tieneGoogle: () => Promise.resolve(false),
     usuario: (c) => Promise.resolve(["100", "200"].includes(c) ? { nombre: "Ana" } : null),
     suscripcion: () => Promise.resolve({ nivel: "basico", estado: "activo", fecha_fin: "2026-01-10" }),
     pagos: () =>
@@ -54,28 +60,28 @@ function datos(cambios: Partial<Datos> = {}): Datos {
 }
 
 const dep = (cambios: Partial<Dependencias> = {}): Dependencias => ({
-  auth: AUTH, origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, ...cambios,
+  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, ...cambios,
 });
 
 async function pedir(ruta: string, chat: string | null, d = dep(), init: RequestInit = {}) {
   const headers = new Headers({ Origin: ORIGEN });
-  if (chat) headers.set("Authorization", `Bearer ${await crearSesion(chat, AUTH.secretoSesion)}`);
+  if (chat) headers.set("Authorization", `Bearer ${await crearSesion(chat, SECRETO)}`);
   const r = await atender(new Request(BASE + ruta, { headers, ...init }), d);
   return { estado: r.status, cuerpo: await r.json().catch(() => null), r };
 }
 
 Deno.test("sin sesión, con sesión alterada o de otra clave no se entrega nada", async () => {
   assert.equal((await pedir("/documentos", null)).estado, 401);
-  const buena = await crearSesion("100", AUTH.secretoSesion);
-  assert.equal(await leerSesion(`Bearer ${buena}`, AUTH.secretoSesion), "100");
-  assert.equal(await leerSesion(`Bearer ${buena.slice(0, -4)}AAAA`, AUTH.secretoSesion), null);
-  assert.equal(await leerSesion(`Bearer ${await crearSesion("100", "z".repeat(40))}`, AUTH.secretoSesion), null);
+  const buena = await crearSesion("100", SECRETO);
+  assert.equal(await leerSesion(`Bearer ${buena}`, SECRETO), "100");
+  assert.equal(await leerSesion(`Bearer ${buena.slice(0, -4)}AAAA`, SECRETO), null);
+  assert.equal(await leerSesion(`Bearer ${await crearSesion("100", "z".repeat(40))}`, SECRETO), null);
 });
 
 Deno.test("una sesión vencida no sirve", async () => {
   const vencida = await new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setSubject("100").setIssuer("regalert-web")
-    .setExpirationTime(Math.floor(Date.now() / 1000) - 5).sign(new TextEncoder().encode(AUTH.secretoSesion));
-  assert.equal(await leerSesion(`Bearer ${vencida}`, AUTH.secretoSesion), null);
+    .setExpirationTime(Math.floor(Date.now() / 1000) - 5).sign(new TextEncoder().encode(SECRETO));
+  assert.equal(await leerSesion(`Bearer ${vencida}`, SECRETO), null);
 });
 
 Deno.test("nadie ve el documento, la página ni el archivo de otra persona", async () => {
@@ -121,8 +127,8 @@ Deno.test("solo lectura: no acepta cambios", async () => {
 });
 
 Deno.test("sin configurar o con un secreto corto, no atiende", async () => {
-  assert.equal((await pedir("/cuenta", "100", dep({ auth: { ...AUTH, secretoSesion: "corto" } }))).estado, 503);
-  assert.equal((await pedir("/cuenta", "100", dep({ auth: { ...AUTH, clientSecret: "" } }))).estado, 503);
+  assert.equal((await pedir("/cuenta", "100", dep({ secretoSesion: "corto" }))).estado, 503);
+  assert.equal((await pedir("/cuenta", "100", dep({ secretoSesion: "" }))).estado, 503);
 });
 
 Deno.test("la cuenta muestra el plan solo mientras está vigente", async () => {
@@ -148,36 +154,96 @@ Deno.test("un fallo de la base no expone el detalle", async () => {
 const ENTRAR = (cuerpo: unknown): RequestInit => ({
   method: "POST", headers: { Origin: ORIGEN }, body: JSON.stringify(cuerpo),
 });
-const PEDIDO = { codigo: "abc", verificador: "v".repeat(43) };
+const CODIGO = "ABCD2345";
 
-Deno.test("la entrada devuelve una sesión que funciona y usa la dirección de la propia web", async () => {
-  let direccion = "";
+/** Base con códigos y vínculos de verdad en memoria; cada código sirve una vez. */
+async function conCodigos(duenos: Record<string, string>, cambios: Partial<Dependencias> = {}) {
+  const codigos = new Map<string, string>();
+  for (const [codigo, chat] of Object.entries(duenos)) codigos.set(await huellaCodigoWeb(codigo), chat);
+  const google = new Map<string, string>();
   const d = dep({
-    canjear: (_c, x) => (direccion = x.redirectUri, Promise.resolve("t")),
-    verificar: () => Promise.resolve("100"),
+    verificarGoogle: (token) => Promise.resolve(token === "malo" ? null : token),
+    datos: datos({
+      usarCodigo: (huella) => {
+        const chat = codigos.get(huella) ?? null;
+        codigos.delete(huella);
+        return Promise.resolve(chat);
+      },
+      chatDeGoogle: (id) => Promise.resolve(google.get(id) ?? null),
+      vincularGoogle: (id, chat) => (google.set(id, chat), Promise.resolve()),
+      quitarGoogle: (chat) => {
+        for (const [id, c] of google) if (c === chat) google.delete(id);
+        return Promise.resolve();
+      },
+    }),
+    ...cambios,
   });
-  const { estado, cuerpo } = await pedir("/sesion", null, d, ENTRAR(PEDIDO));
+  return { d, google };
+}
+
+Deno.test("el código del bot abre una sesión y sirve una sola vez", async () => {
+  const { d } = await conCodigos({ [CODIGO]: "100" });
+  const { estado, cuerpo } = await pedir("/sesion", null, d, ENTRAR({ codigo: "abcd-2345 " }));
   assert.equal(estado, 200);
-  assert.equal(direccion, `${ORIGEN}/entrar`);
-  assert.equal(await leerSesion(`Bearer ${cuerpo.token}`, AUTH.secretoSesion), "100");
+  assert.equal(await leerSesion(`Bearer ${cuerpo.token}`, SECRETO), "100");
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO }))).estado, 403);
 });
 
-Deno.test("quien no usa el bot no entra, y un pedido incompleto se rechaza", async () => {
-  const d = dep({ canjear: () => Promise.resolve("t"), verificar: () => Promise.resolve("999") });
-  assert.equal((await pedir("/sesion", null, d, ENTRAR(PEDIDO))).estado, 403);
-  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: "abc" }))).estado, 400);
+Deno.test("un código falso, incompleto o de una cuenta de baja no entra", async () => {
+  const { d } = await conCodigos({ [CODIGO]: "999" });
+  for (const codigo of ["ZZZZ9999", "ABCD", "", null, 12345678, CODIGO]) {
+    assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo }))).estado, 403, String(codigo));
+  }
+  assert.equal((await pedir("/sesion", null, d, { ...ENTRAR({}), body: "no es json" })).estado, 400);
+});
+
+Deno.test("los códigos son impredecibles, legibles y se aceptan como los escriba la persona", () => {
+  const varios = Array.from({ length: 500 }, generarCodigoWeb);
+  assert.equal(new Set(varios).size, 500);
+  for (const codigo of varios) {
+    assert.match(codigo, /^[A-HJKMNP-Z2-9]{8}$/);
+    assert.equal(normalizarCodigoWeb(` ${mostrarCodigoWeb(codigo).toLowerCase()} `), codigo);
+  }
+  assert.equal(normalizarCodigoWeb("ABCD-234O"), null);
+});
+
+Deno.test("Google entra solo después de vincularse con un código del bot", async () => {
+  const { d, google } = await conCodigos({ [CODIGO]: "100" });
+  const conGoogle = () => pedir("/google", null, d, ENTRAR({ id_token: "g-1", nonce: "n" }));
+  const primera = await conGoogle();
+  assert.deepEqual(Object.keys(primera.cuerpo), ["vinculo"]);
+  assert.equal(await leerSesion(`Bearer ${primera.cuerpo.vinculo}`, SECRETO), null, "el vínculo no es una sesión");
+
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO, vinculo: primera.cuerpo.vinculo }))).estado, 200);
+  assert.equal(google.get("g-1"), "100");
+  assert.equal(await leerSesion(`Bearer ${(await conGoogle()).cuerpo.token}`, SECRETO), "100");
+
+  assert.equal((await pedir("/google", null, d, { method: "DELETE", headers: { Origin: ORIGEN } })).estado, 401);
+  const headers = { Origin: ORIGEN, Authorization: `Bearer ${await crearSesion("100", SECRETO)}` };
+  assert.equal((await pedir("/google", null, d, { method: "DELETE", headers })).estado, 200);
+  assert.equal(google.size, 0);
+});
+
+Deno.test("un vínculo alterado no gasta el código, y Google apagado o rechazado no entra", async () => {
+  const { d } = await conCodigos({ [CODIGO]: "100" });
+  const ajeno = await crearVinculo("g-1", "z".repeat(40));
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO, vinculo: ajeno }))).estado, 400);
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO }))).estado, 200);
+  assert.equal((await pedir("/google", null, d, ENTRAR({ id_token: "malo", nonce: "n" }))).estado, 403);
+  assert.equal((await pedir("/google", null, { ...d, clienteGoogle: "" }, ENTRAR({ id_token: "g-1" }))).estado, 404);
 });
 
 Deno.test("durante la prueba solo entran las cuentas indicadas, y sin lista no entra nadie", async () => {
-  const entrada = { canjear: () => Promise.resolve("t"), verificar: () => Promise.resolve("200") };
-  const prueba = dep({ ...entrada, soloCuentas: ["100"] });
-  assert.equal((await pedir("/sesion", null, prueba, ENTRAR(PEDIDO))).estado, 403);
-  assert.equal((await pedir("/documentos", "200", prueba)).estado, 401);
-  assert.equal((await pedir("/documentos", "100", prueba)).estado, 200);
+  const { d, google } = await conCodigos({ [CODIGO]: "200" }, { soloCuentas: ["100"] });
+  google.set("g-2", "200");
+  assert.equal((await pedir("/sesion", null, d, ENTRAR({ codigo: CODIGO }))).estado, 403);
+  assert.equal((await pedir("/google", null, d, ENTRAR({ id_token: "g-2", nonce: "n" }))).estado, 403);
+  assert.equal((await pedir("/documentos", "200", d)).estado, 401);
+  assert.equal((await pedir("/documentos", "100", d)).estado, 200);
   assert.equal((await pedir("/documentos", "100", dep({ soloCuentas: [] }))).estado, 401);
 });
 
-Deno.test("la clave de sesión depende del secreto de Telegram y no lo revela", async () => {
+Deno.test("la clave de sesión depende de la clave de servicio y no la revela", async () => {
   const clave = await derivarSecretoSesion("secreto-a");
   assert.equal(clave.length, 64);
   assert.notEqual(clave, await derivarSecretoSesion("secreto-b"));
@@ -185,37 +251,24 @@ Deno.test("la clave de sesión depende del secreto de Telegram y no lo revela", 
   assert.equal(await derivarSecretoSesion(""), "");
 });
 
-Deno.test("la firma de Telegram se comprueba de verdad", async () => {
+Deno.test("la firma de Google se comprueba de verdad", async () => {
   const [buena, ajena] = await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]);
-  const jwk = { ...(await exportJWK(buena.publicKey)), kid: "k", alg: "RS256" };
-  const claves = createLocalJWKSet({ keys: [jwk] });
-  const firmar = (c: { aud?: string; iss?: string; id?: unknown; ajena?: boolean; iat?: number } = {}) => {
+  const claves = createLocalJWKSet({ keys: [{ ...(await exportJWK(buena.publicKey)), kid: "k", alg: "RS256" }] });
+  const firmar = (c: { aud?: string; iss?: string; nonce?: string; ajena?: boolean; iat?: number } = {}) => {
     const iat = c.iat ?? Math.floor(Date.now() / 1000);
-    return new SignJWT({ id: "id" in c ? c.id : 100 }).setProtectedHeader({ alg: "RS256", kid: "k" }).setSubject("otro")
-      .setIssuer(c.iss ?? EMISOR_TELEGRAM).setAudience(c.aud ?? "777").setIssuedAt(iat).setExpirationTime(iat + 3600)
-      .sign(c.ajena ? ajena.privateKey : buena.privateKey);
+    return new SignJWT({ nonce: "nonce" in c ? c.nonce : "n" }).setProtectedHeader({ alg: "RS256", kid: "k" })
+      .setSubject("g-1").setIssuer(c.iss ?? "https://accounts.google.com").setAudience(c.aud ?? "777")
+      .setIssuedAt(iat).setExpirationTime(iat + 3600).sign(c.ajena ? ajena.privateKey : buena.privateKey);
   };
-  assert.equal(await idDeTelegram(await firmar(), "777", claves), "100");
+  assert.equal(await idDeGoogle(await firmar(), "777", "n", claves), "g-1");
   const malos = [
-    { ajena: true }, { aud: "888" }, { iss: "https://otro.example" }, { id: undefined }, { id: "-100" },
+    { ajena: true }, { aud: "888" }, { iss: "https://otro.example" }, { nonce: "otro" }, { nonce: undefined },
     { iat: Math.floor(Date.now() / 1000) - 1800 },
   ];
   for (const malo of malos) {
-    await assert.rejects(async () => idDeTelegram(await firmar(malo), "777", claves), JSON.stringify(malo));
+    assert.equal(await idDeGoogle(await firmar(malo), "777", "n", claves), null, JSON.stringify(malo));
   }
-});
-
-Deno.test("el canje envía PKCE y rechaza una respuesta de error", async () => {
-  let cuerpo = "";
-  const ok = ((_u: string, i: RequestInit) => {
-    cuerpo = String(i.body);
-    return Promise.resolve(Response.json({ id_token: "t" }));
-  }) as unknown as typeof fetch;
-  const x = { codigo: "c", verificador: "ver", redirectUri: "https://web.example/" };
-  assert.equal(await canjearCodigo(AUTH, x, ok), "t");
-  assert.ok(cuerpo.includes("code_verifier=ver"));
-  const mal = (() => Promise.resolve(new Response("", { status: 400 }))) as unknown as typeof fetch;
-  await assert.rejects(() => canjearCodigo(AUTH, x, mal));
+  assert.equal(await idDeGoogle(await firmar({ nonce: "" }), "777", "", claves), null, "nonce vacío");
 });
 
 Deno.test("la búsqueda no puede alterar el filtro y los enlaces raros se descartan", () => {

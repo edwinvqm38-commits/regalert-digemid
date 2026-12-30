@@ -1,16 +1,16 @@
-/** Rutas de la web de RegAlert. Etapa de consulta: solo lectura.
+/** Rutas de la web de RegAlert. Etapa de consulta: los documentos son de solo lectura.
  *
  * Cada consulta de documentos y pagos lleva el chat de la sesión, que sale del
  * token firmado y nunca de lo que envía el navegador. */
 import {
-  AccesoDenegado,
-  canjearCodigo,
-  type ConfigAuth,
-  configuracionCompleta,
   crearSesion,
-  idDeTelegram,
+  crearVinculo,
+  idDeGoogle,
+  LARGO_MINIMO_SECRETO,
   leerSesion,
+  leerVinculo,
 } from "./auth.ts";
+import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
 import { limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma } from "./vistas.ts";
 import { suscripcionVigente } from "../telegram-bot/suscripcion.ts";
 
@@ -21,6 +21,12 @@ export type Pagina = { filas: Fila[]; total: number };
 export const POR_PAGINA = 20;
 
 export interface Datos {
+  /** Chat dueño del código. Lo borra en la misma operación: sirve una sola vez. */
+  usarCodigo(huella: string): Promise<string | null>;
+  chatDeGoogle(googleId: string): Promise<string | null>;
+  vincularGoogle(googleId: string, chatId: string): Promise<void>;
+  quitarGoogle(chatId: string): Promise<void>;
+  tieneGoogle(chatId: string): Promise<boolean>;
   usuario(chatId: string): Promise<Fila | null>;
   suscripcion(chatId: string): Promise<Fila | null>;
   pagos(chatId: string): Promise<Fila[]>;
@@ -34,14 +40,15 @@ export interface Datos {
 }
 
 export type Dependencias = {
-  auth: ConfigAuth;
+  secretoSesion: string;
+  /** Client ID de Google. Vacío: esa entrada queda apagada. */
+  clienteGoogle: string;
   origenes: string[];
   datos: Datos;
   hoy: () => string;
   /** Durante la prueba, únicas cuentas que entran. null: entra cualquier usuario activo. */
   soloCuentas: string[] | null;
-  canjear?: typeof canjearCodigo;
-  verificar?: typeof idDeTelegram;
+  verificarGoogle?: typeof idDeGoogle;
 };
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -78,7 +85,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
           ? {
             "Access-Control-Allow-Origin": origen,
             "Access-Control-Allow-Headers": "authorization, content-type",
-            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
             "Access-Control-Max-Age": "3600",
           }
           : {}),
@@ -88,23 +95,30 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
 
   if (request.method === "OPTIONS") return responder(permitido ? 204 : 403, null);
   if (!permitido) return error(403, "Origen no permitido");
-  if (!configuracionCompleta(dep.auth)) return error(503, "La web aún no está configurada");
+  if (dep.secretoSesion.length < LARGO_MINIMO_SECRETO) return error(503, "La web aún no está configurada");
 
   const url = new URL(request.url);
   const ruta = url.pathname.replace(/^.*?\/web-api(?=\/|$)/, "").split("/").filter(Boolean);
 
   try {
-    if (request.method === "POST" && ruta.length === 1 && ruta[0] === "sesion") {
-      return await iniciarSesion(request, dep, origen, responder, error);
+    if (request.method === "POST" && ruta.length === 1 && (ruta[0] === "sesion" || ruta[0] === "google")) {
+      const cuerpo = await leerCuerpo(request);
+      if (!cuerpo) return error(400, "Pedido incompleto");
+      return await (ruta[0] === "sesion" ? entrarConCodigo : entrarConGoogle)(cuerpo, dep, responder, error);
     }
-    if (request.method !== "GET") return error(405, "Método no permitido");
+    const quitaGoogle = request.method === "DELETE" && ruta.length === 1 && ruta[0] === "google";
+    if (request.method !== "GET" && !quitaGoogle) return error(405, "Método no permitido");
 
-    const chatId = await leerSesion(request.headers.get("Authorization"), dep.auth.secretoSesion);
+    const chatId = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
     if (!chatId) return error(401, "Tu sesión terminó. Vuelve a entrar.");
     if (!cuentaPermitida(dep, chatId)) return error(401, AVISO_PRUEBA);
     // Se comprueba en cada pedido: una cuenta dada de baja pierde el acceso al momento.
     const usuario = await dep.datos.usuario(chatId);
     if (!usuario) return error(401, "Tu cuenta ya no está activa en el bot.");
+    if (quitaGoogle) {
+      await dep.datos.quitarGoogle(chatId);
+      return responder(200, { google: false });
+    }
 
     const [recurso, id, sub, extra] = ruta;
     const pagina = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("pagina"))) || 1, 1), 500);
@@ -112,10 +126,15 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     const q = limpiarBusqueda(url.searchParams.get("q"));
 
     if (recurso === "cuenta" && ruta.length === 1) {
-      const [suscripcion, pagos] = await Promise.all([dep.datos.suscripcion(chatId), dep.datos.pagos(chatId)]);
+      const [suscripcion, pagos, google] = await Promise.all([
+        dep.datos.suscripcion(chatId),
+        dep.datos.pagos(chatId),
+        dep.datos.tieneGoogle(chatId),
+      ]);
       const vigente = suscripcionVigente(suscripcion as never, dep.hoy());
       return responder(200, {
         nombre: usuario.nombre ?? null,
+        google,
         plan: vigente ? NOMBRES_PLAN[suscripcion!.nivel] ?? suscripcion!.nivel : null,
         plan_vence: vigente ? suscripcion!.fecha_fin : null,
         prueba: usuario.prueba_estado ?? null,
@@ -178,36 +197,46 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
   }
 }
 
-async function iniciarSesion(
-  request: Request,
-  dep: Dependencias,
-  origen: string,
-  responder: (estado: number, cuerpo: unknown) => Response,
-  error: (estado: number, mensaje: string) => Response,
-): Promise<Response> {
+async function leerCuerpo(request: Request): Promise<Fila | null> {
   const crudo = await request.text();
-  let cuerpo: Fila | null = null;
+  if (crudo.length > MAX_CUERPO) return null;
   try {
-    cuerpo = crudo.length <= MAX_CUERPO ? JSON.parse(crudo) : null;
-  } catch { /* se responde 400 abajo */ }
-  const codigo = cuerpo?.codigo, verificador = cuerpo?.verificador;
-  if (
-    typeof codigo !== "string" || !codigo || codigo.length > 2048 ||
-    typeof verificador !== "string" || !/^[\w.~-]{43,128}$/.test(verificador)
-  ) {
-    return error(400, "Pedido incompleto");
+    const cuerpo = JSON.parse(crudo);
+    return cuerpo && typeof cuerpo === "object" ? cuerpo : null;
+  } catch {
+    return null;
   }
-  try {
-    const idToken = await (dep.canjear ?? canjearCodigo)(dep.auth, { codigo, verificador, redirectUri: `${origen}/entrar` });
-    const chatId = await (dep.verificar ?? idDeTelegram)(idToken, dep.auth.clientId);
-    if (!cuentaPermitida(dep, chatId)) return error(403, AVISO_PRUEBA);
-    if (!(await dep.datos.usuario(chatId))) {
-      return error(403, "Esta cuenta de Telegram aún no usa RegAlert. Abre el bot, escribe /start y vuelve a entrar.");
-    }
-    return responder(200, { token: await crearSesion(chatId, dep.auth.secretoSesion) });
-  } catch (fallo) {
-    if (!(fallo instanceof AccesoDenegado)) throw fallo;
-    console.error("WEB_LOGIN_RECHAZADO:", fallo.message);
-    return error(401, "No pudimos confirmar tu cuenta de Telegram. Intenta entrar de nuevo.");
-  }
+}
+
+type Responder = (estado: number, cuerpo: unknown) => Response;
+type Rechazar = (estado: number, mensaje: string) => Response;
+
+async function entrarConCodigo(cuerpo: Fila, dep: Dependencias, responder: Responder, error: Rechazar): Promise<Response> {
+  // El vínculo se revisa antes: si venció, el código no se gasta.
+  const googleId = cuerpo.vinculo ? await leerVinculo(String(cuerpo.vinculo), dep.secretoSesion) : null;
+  if (cuerpo.vinculo && !googleId) return error(400, "La entrada con Google venció. Toca otra vez Continuar con Google.");
+
+  const codigo = normalizarCodigoWeb(cuerpo.codigo);
+  const chatId = codigo ? await dep.datos.usarCodigo(await huellaCodigoWeb(codigo)) : null;
+  if (!chatId) return error(403, "Ese código no es válido o ya venció. Pide otro en el bot.");
+  if (!cuentaPermitida(dep, chatId)) return error(403, AVISO_PRUEBA);
+  if (!(await dep.datos.usuario(chatId))) return error(403, "Tu cuenta ya no está activa en el bot.");
+
+  if (googleId) await dep.datos.vincularGoogle(googleId, chatId);
+  return responder(200, { token: await crearSesion(chatId, dep.secretoSesion) });
+}
+
+async function entrarConGoogle(cuerpo: Fila, dep: Dependencias, responder: Responder, error: Rechazar): Promise<Response> {
+  if (!dep.clienteGoogle) return error(404, "La entrada con Google no está activa");
+  const googleId = await (dep.verificarGoogle ?? idDeGoogle)(
+    String(cuerpo.id_token ?? ""), dep.clienteGoogle, String(cuerpo.nonce ?? ""),
+  );
+  if (!googleId) return error(403, "No pudimos confirmar tu cuenta de Google. Intenta de nuevo.");
+
+  const chatId = await dep.datos.chatDeGoogle(googleId);
+  // Primera vez: falta demostrar con un código del bot de quién son los documentos.
+  if (!chatId) return responder(200, { vinculo: await crearVinculo(googleId, dep.secretoSesion) });
+  if (!cuentaPermitida(dep, chatId)) return error(403, AVISO_PRUEBA);
+  if (!(await dep.datos.usuario(chatId))) return error(403, "Tu cuenta ya no está activa en el bot.");
+  return responder(200, { token: await crearSesion(chatId, dep.secretoSesion) });
 }

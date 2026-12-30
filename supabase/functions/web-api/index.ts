@@ -81,8 +81,14 @@ const datos: Datos = {
   async documento(chatId, id) {
     return exigir(
       await supabase.from("digemid_poes")
-        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, reporte_mecanico, reporte_ia, avance`)
+        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, procedimientos_meta, reporte_mecanico, reporte_ia, avance`)
         .eq("chat_id", chatId).eq("id", id).maybeSingle(),
+    );
+  },
+  async guardarAvance(chatId, id, avance) {
+    exigir(
+      await supabase.from("digemid_poes").update({ avance, avance_en: new Date().toISOString() })
+        .eq("chat_id", chatId).eq("id", id),
     );
   },
   async textoPagina(chatId, id, numero) {
@@ -103,11 +109,13 @@ const datos: Datos = {
     if (busqueda) {
       // El texto se busca en el PDF oficial, no en la tabla de productos y lotes,
       // que tiene datos mal leídos.
-      const paginas = exigir(
-        await supabase.from("digemid_documento_paginas").select("document_id")
-          .ilike("text_content", `%${busqueda}%`).limit(300),
+      // Se piden alertas, no páginas: así una alerta larga no ocupa el lugar de otras.
+      const halladas = exigir(
+        await supabase.from("digemid_documentos").select("id, digemid_documento_paginas!inner(page_number)")
+          .eq("source_type", "alerta").ilike("digemid_documento_paginas.text_content", `%${busqueda}%`)
+          .order("published_date", { ascending: false, nullsFirst: false }).limit(300),
       ) ?? [];
-      const ids = [...new Set(paginas.map((p) => p.document_id))];
+      const ids = halladas.map((d) => d.id);
       const porNumero = `document_key.ilike."%${busqueda}%"`;
       consulta = consulta.or(ids.length ? `${porNumero},id.in.(${ids.join(",")})` : porNumero);
     }

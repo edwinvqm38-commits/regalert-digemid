@@ -50,6 +50,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
       ]),
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
+    guardarAvance: () => Promise.resolve(),
     textoPagina: (c, id, n) => Promise.resolve(propio(c, id) && n === 2 ? "texto de la página" : null),
     enlaceArchivo: (ruta) => Promise.resolve(`https://firmado.example/${ruta}`),
     alertas: () => Promise.resolve({ filas: [], total: 0 }),
@@ -120,7 +121,49 @@ Deno.test("otros sitios no pueden usar la API", async () => {
   assert.equal(previo.headers.get("Access-Control-Allow-Origin"), ORIGEN);
 });
 
-Deno.test("solo lectura: no acepta cambios", async () => {
+Deno.test("el estado de una observación se guarda por su posición y solo en el documento propio", async () => {
+  const guardados: unknown[] = [];
+  const marcar = (chat: string, observacion: unknown, estado: unknown, fila = {}) =>
+    pedir(`/documentos/${DOC}/avance`, chat, dep({
+      datos: datos({
+        documento: (c, id) =>
+          Promise.resolve(c === "100" && id === DOC ? { ...FILA, avance: { lev: ["A-01"], web: { 0: "no_aplica" } }, ...fila } : null),
+        guardarAvance: (c, id, avance) => (guardados.push([c, id, avance]), Promise.resolve()),
+      }),
+    }), { method: "POST", body: JSON.stringify({ observacion, estado }) });
+
+  assert.equal((await marcar("100", 1, "levantada")).estado, 200);
+  assert.deepEqual(guardados.pop(), ["100", DOC, { lev: ["A-01"], web: { 0: "no_aplica", 1: "levantada" } }]);
+  assert.equal((await marcar("100", 0, "pendiente")).estado, 200);
+  assert.deepEqual(guardados.pop(), ["100", DOC, { lev: ["A-01"], web: {} }]);
+
+  assert.equal((await marcar("200", 1, "levantada")).estado, 404);
+  assert.equal((await marcar("100", 1, "levantada", { estado: "confirmado_ia" })).estado, 404);
+  for (const [i, estado] of [[2, "levantada"], [-1, "levantada"], ["1", "levantada"], ["__proto__", "levantada"], [1, "otro"]]) {
+    assert.ok([400, 404].includes((await marcar("100", i, estado)).estado), `${i} ${estado}`);
+  }
+  assert.deepEqual(guardados, []);
+
+  const vista = vistaDetalle({ ...FILA, avance: { web: { 1: "levantada" } } }).observaciones;
+  assert.deepEqual(vista.map((o) => [o.i, o.estado]), [[1, "levantada"], [0, "pendiente"]]);
+});
+
+Deno.test("solo se ofrece pagar una revisión posible y que no esté pagada", async () => {
+  const ver = async (fila: Record<string, unknown>, pagos: Record<string, unknown>[] = []) =>
+    (await pedir(`/documentos/${DOC}`, "100", dep({
+      datos: datos({
+        documento: () => Promise.resolve({ ...FILA, estado: "cotizado", ...fila }),
+        pagos: () => Promise.resolve(pagos),
+      }),
+    }))).cuerpo;
+  const listo = await ver({ procedimientos_meta: [{}] });
+  assert.deepEqual([listo.revisable, listo.pago_en_verificacion, listo.precio], [true, false, 18]);
+  assert.equal((await ver({ procedimientos_meta: [] })).revisable, false);
+  assert.equal((await ver({}, [{ nivel: `poes:${DOC}`, estado: "pendiente" }])).pago_en_verificacion, true);
+  assert.equal((await ver({}, [{ nivel: `poes:${DOC}`, estado: "rechazado" }])).pago_en_verificacion, false);
+});
+
+Deno.test("fuera del avance no acepta cambios", async () => {
   for (const method of ["POST", "PUT", "DELETE"]) {
     assert.equal((await pedir("/documentos", "100", dep(), { method, headers: { Origin: ORIGEN } })).estado, 405);
   }

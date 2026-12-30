@@ -1,7 +1,8 @@
-# Web de RegAlert (etapa de consulta)
+# Web de RegAlert
 
 La persona entra con su cuenta de Telegram y ve sus POES, las observaciones de la
-revisión, las alertas y las normas. Solo lee: para subir, pagar o cambiar algo usa el bot.
+revisión, las alertas y las normas. En un POES revisado marca cada observación como levantada,
+por confirmar o no aplica. Para subir o pagar, los botones abren el bot en ese paso.
 
 | Parte | Dónde | Qué hace |
 |---|---|---|
@@ -10,6 +11,12 @@ revisión, las alertas y las normas. Solo lee: para subir, pagar o cambiar algo 
 | Informe | `guardar_informe_pdf` en `scripts/poes_integracion.py` | Guarda el PDF de las revisiones nuevas en el bucket privado |
 
 La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manual y pagos inventados; las alertas y normas son públicas. No consulta la base. Los planes están en `web/planes.js` y una prueba falla si los nombres o precios dejan de coincidir con el bot. Las capturas de `web/imagenes/` salen de la demostración.
+
+## Pago y observaciones
+
+- «Pagar» abre el bot con `/start poes_<id>`, que pide el Yape de ese documento. Un administrador confirma el pago y la revisión aparece en la web al terminar.
+- No se ofrece ni se cobra la revisión de un análisis sin procedimientos reconocidos (`procedimientos_meta` vacío).
+- El estado de las observaciones se guarda en `digemid_poes.avance.web`, por su posición en `reporte_ia.hallazgos`. Los códigos de `/poesavance` siguen en `lev`, `conf` y `na`. La siguiente revisión del mismo manual avisa si algo marcado como levantado sigue apareciendo.
 
 ## Seguridad
 

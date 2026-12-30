@@ -177,6 +177,15 @@ class AgrupacionYComparacionTest(unittest.TestCase):
         self.assertIn("PERSISTE", doc)
         self.assertIn("La marcaste como levantada y sigue apareciendo", doc)
 
+    def test_lo_levantado_en_la_web_cuenta_en_la_siguiente_revision(self):
+        ant = {"fecha": "2026-11-01T10:00:00+00:00", "reporte_mecanico": MEC,
+               "reporte_ia": {"hallazgos": [_h(1, "Falta A en el procedimiento uno."), _h(2, "Falta B en el dos.", tipo="desactualizado")], "errores": []}}
+        actual = [_h(2, "Falta B en el dos.", tipo="desactualizado")]
+        aviso = "La marcaste como levantada y sigue apareciendo"
+        for web, esperado in (({"1": "levantada"}, True), ({"0": "levantada", "1": "por_confirmar", "9": "levantada"}, False)):
+            doc = self._doc(actual, revision_anterior={**ant, "avance": {"web": web}})
+            self.assertEqual(aviso in doc, esperado, web)
+
     def test_sin_revision_anterior_no_hay_comparacion(self):
         self.assertNotIn("Comparación con la revisión", self._doc([_h(1, "Falta A.")]))
 

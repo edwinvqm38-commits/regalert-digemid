@@ -392,6 +392,12 @@ def _comparar(filas: list[Fila], anterior: dict | None, normas: dict[str, dict])
     lev_ant: set[tuple] = set()
     for codigo in avance.get("lev", []):
         lev_ant.update(mapa.get(codigo, []))
+    # La web guarda el estado por la posicion de la observacion en `hallazgos`.
+    for posicion, estado in (avance.get("web") or {}).items():
+        if estado == "levantada" and str(posicion).isdigit() and int(posicion) < len(ia_ant.get("hallazgos", [])):
+            hallazgo = ia_ant["hallazgos"][int(posicion)]
+            if isinstance(hallazgo, dict):
+                lev_ant.add(_huella(hallazgo))
     actuales: set[tuple] = set()
     nuevas = persistentes = 0
     for f in filas:

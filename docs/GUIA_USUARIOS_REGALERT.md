@@ -78,9 +78,13 @@ Planes y precios:
 | Plan | Precio | Consultas IA/día |
 |---|---|---|
 | Prueba gratuita de IA | S/0 | 2 por día durante 5 días |
-| Básico | S/29/mes | 30 |
-| Consultoría | S/79/mes | 100 |
-| Empresarial | S/199/mes | Sin límite |
+| Básico | S/29/mes | 5 |
+| Consultoría | S/79/mes | 20 |
+| Empresarial | S/199/mes | Sin límite diario: hasta 30 cada 5 horas y 300 por semana |
+
+**Recargas:** con un plan activo puedes comprar 50 consultas extra por S/10
+con `/recargar`. Se usan solo cuando se te acaba el cupo del plan y no vencen
+mientras tu plan siga activo.
 
 ---
 
@@ -91,7 +95,8 @@ Sí, las consultas con IA solo funcionan en tu chat privado con el bot.
 
 **¿Qué pasa si se me acaban las consultas del día?**
 Solo las consultas con IA tienen cupo diario según tu plan; se renueva al
-día siguiente. Las alertas automáticas no tienen límite mientras tu prueba
+día siguiente (en Empresarial, 5 horas después de la primera consulta del
+bloque). Con un plan activo también puedes usar `/recargar`. Las alertas automáticas no tienen límite mientras tu prueba
 o plan estén activos.
 
 **¿Qué pasa cuando termina mi prueba gratuita?**

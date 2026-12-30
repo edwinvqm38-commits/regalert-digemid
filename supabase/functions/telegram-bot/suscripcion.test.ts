@@ -3,9 +3,13 @@ import test from "node:test";
 import {
   calcularFechaFinPago,
   conceptoPoes,
+  conceptoRecarga,
+  consultasDeRecarga,
+  estadoVentana,
   limiteDiarioPlan,
   normalizarCodigoOperacion,
   poesIdDeConcepto,
+  saldoRecarga,
   suscripcionVigente,
 } from "./suscripcion.ts";
 
@@ -56,8 +60,46 @@ test("concepto de pago: distingue un POES de un plan", () => {
 
 test("cupo diario: empresarial no tiene limite y los demas conservan el suyo", () => {
   assert.equal(limiteDiarioPlan("empresarial"), null);
-  assert.equal(limiteDiarioPlan("consultoria"), 100);
-  assert.equal(limiteDiarioPlan("basico"), 30);
+  assert.equal(limiteDiarioPlan("consultoria"), 20);
+  assert.equal(limiteDiarioPlan("basico"), 5);
   assert.equal(limiteDiarioPlan("gratis"), 5);
   assert.equal(limiteDiarioPlan("desconocido"), 5);
+});
+
+const AHORA = new Date("2026-12-27T20:00:00Z");
+const hace = (horas: number) => new Date(AHORA.getTime() - horas * 3600_000);
+const veces = (n: number, horas: number) => Array.from({ length: n }, () => hace(horas));
+
+test("ventana: sin consultas esta completa y sin hora de liberacion", () => {
+  assert.deepEqual(estadoVentana([], AHORA), { restantes: 30, tope: 30, motivo: "ventana", liberaEn: null });
+});
+
+test("ventana: empieza con la primera consulta y se libera 5 horas despues", () => {
+  const estado = estadoVentana([hace(3), ...veces(29, 1)], AHORA);
+  assert.equal(estado.restantes, 0);
+  assert.equal(estado.motivo, "ventana");
+  assert.equal(estado.liberaEn?.toISOString(), "2026-12-27T22:00:00.000Z");
+});
+
+test("ventana: a las 5 horas exactas vuelve el cupo completo", () => {
+  assert.equal(estadoVentana(veces(30, 5), AHORA).restantes, 30);
+  assert.equal(estadoVentana([...veces(30, 6), hace(1)], AHORA).restantes, 29);
+});
+
+test("semana: 300 en 7 dias bloquea aunque la ventana este libre", () => {
+  const dias = Array.from({ length: 10 }, (_, i) => veces(30, 160 - i * 12)).flat();
+  const estado = estadoVentana(dias, AHORA);
+  assert.equal(estado.restantes, 0);
+  assert.equal(estado.motivo, "semana");
+  assert.equal(estado.liberaEn?.toISOString(), hace(160 - 168).toISOString());
+  assert.equal(estadoVentana(veces(300, 169), AHORA).restantes, 30);
+});
+
+test("recarga: concepto y saldo", () => {
+  assert.equal(consultasDeRecarga(conceptoRecarga(50)), 50);
+  for (const otro of ["basico", "poes:1", "recarga:", "recarga:-5", "recarga:x"]) {
+    assert.equal(consultasDeRecarga(otro), null, otro);
+  }
+  assert.equal(saldoRecarga(["recarga:50", "basico", "recarga:50"], 30), 70);
+  assert.equal(saldoRecarga([], 3), 0);
 });

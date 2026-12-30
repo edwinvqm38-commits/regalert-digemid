@@ -7,6 +7,17 @@ export type SuscripcionActual = {
   fecha_fin: string | null;
 } | null;
 
+/** Precio mensual en soles de cada plan. */
+export const NIVEL_PRECIOS: Record<string, number> = {
+  gratis: 0,
+  basico: 29,
+  consultoria: 79,
+  empresarial: 199,
+};
+
+/** Dias que da cada pago mensual. */
+export const DIAS_PLAN = 30;
+
 /** Consultas con IA por dia de cada plan. null = sin limite por usuario. */
 export const NIVEL_LIMITES_DIARIOS: Record<string, number | null> = {
   gratis: 5,

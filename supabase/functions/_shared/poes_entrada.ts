@@ -41,3 +41,24 @@ export async function dispararWorkflowPoes(archivo: string, inputs?: Record<stri
     return false;
   }
 }
+
+/** SHA-256 del PDF: el mismo archivo da siempre la misma huella. */
+export async function huellaArchivo(bytes: Uint8Array): Promise<string> {
+  const huella = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
+  return [...new Uint8Array(huella)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export const COLUMNAS_REPETIDO = "id, file_name, estado, created_at, ultima_revision_ia_en, procedimientos_meta";
+
+// deno-lint-ignore no-explicit-any
+type Fila = Record<string, any>;
+
+/** De los POES con la misma huella, el que evita analizar y cobrar otra vez: primero
+ * el más avanzado. No cuenta un análisis fallido, cancelado o que no reconoció
+ * procedimientos: ahí volver a intentarlo sí sirve. */
+export function elegirRepetido(filas: Fila[]): Fila | null {
+  const orden = ["revisado", "confirmado_ia", "cotizado", "pendiente_analisis"];
+  return filas
+    .filter((f) => f.estado === "pendiente_analisis" || (orden.includes(f.estado) && f.procedimientos_meta?.length > 0))
+    .sort((a, b) => orden.indexOf(a.estado) - orden.indexOf(b.estado))[0] ?? null;
+}

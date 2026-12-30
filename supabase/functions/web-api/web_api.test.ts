@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
 import { crearSesion, crearVinculo, derivarSecretoSesion, idDeGoogle, leerSesion } from "./auth.ts";
 import { generarCodigoWeb, huellaCodigoWeb, mostrarCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
+import { elegirRepetido, huellaArchivo } from "../_shared/poes_entrada.ts";
 import { atender, type Datos, type Dependencias } from "./handler.ts";
 import {
   NIVEL_LIMITES_DIARIOS,
@@ -51,6 +52,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
     crearDocumento: () => Promise.resolve(DOC),
+    repetido: () => Promise.resolve(null),
     guardarAvance: () => Promise.resolve(true),
     sustentos: () => Promise.resolve([]),
     guardarSustento: () => Promise.resolve(),
@@ -163,7 +165,7 @@ Deno.test("un POES se sube desde la web con los mismos límites que en el bot", 
       }),
     }), { method: "POST", body });
   const pdf = new TextEncoder().encode("%PDF-1.7");
-  assert.deepEqual((await subir(pdf)).cuerpo, { id: DOC });
+  assert.deepEqual((await subir(pdf)).cuerpo, { id: DOC, repetido: false });
   assert.deepEqual(creados.pop(), ["100", "manual botíca.pdf", 8]);
 
   assert.equal((await subir(new Uint8Array([0xff, 0xd8, 0xff]))).estado, 415);
@@ -173,6 +175,69 @@ Deno.test("un POES se sube desde la web con los mismos límites que en el bot", 
   assert.deepEqual(creados, []);
   assert.equal((await subir(pdf, [hoy, hoy, "2020-01-01T00:00:00Z"])).estado, 200);
   assert.equal((await subir(pdf, [hoy, hoy, hoy], ["100"])).estado, 200, "el administrador no tiene tope");
+});
+
+Deno.test("un PDF repetido abre el que ya existe, sin crear ni gastar cupo", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7");
+  const buscadas: unknown[] = [];
+  const hoy = new Date().toISOString();
+  const { cuerpo } = await pedir("/documentos?nombre=otro.pdf", "100", dep({
+    datos: datos({
+      documentos: () => Promise.resolve([hoy, hoy, hoy].map((created_at) => ({ created_at }))),
+      repetido: (c, h) => (buscadas.push([c, h]), Promise.resolve({ id: DOC })),
+      crearDocumento: () => Promise.reject(new Error("no debe crear")),
+    }),
+  }), { method: "POST", body: pdf });
+  assert.deepEqual(cuerpo, { id: DOC, repetido: true });
+  assert.deepEqual(buscadas, [["100", await huellaArchivo(pdf)]]);
+  assert.equal(await huellaArchivo(new TextEncoder().encode("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+});
+
+Deno.test("el manual corregido se enlaza solo con una revisión propia", async () => {
+  const enlazado = async (chat: string, corrige: string, fila = {}) => {
+    let anterior: unknown;
+    await pedir(`/documentos?corrige=${corrige}`, chat, dep({
+      datos: datos({
+        documento: (c, id) => Promise.resolve(c === "100" && id === DOC ? { ...FILA, ...fila } : null),
+        crearDocumento: (...x) => (anterior = x[4], Promise.resolve(DOC)),
+      }),
+    }), { method: "POST", body: "%PDF-1.7" });
+    return anterior;
+  };
+  assert.equal(await enlazado("100", DOC), DOC);
+  assert.equal(await enlazado("200", DOC), null);
+  assert.equal(await enlazado("100", "x"), null);
+  assert.equal(await enlazado("100", DOC, { estado: "cotizado" }), null);
+});
+
+Deno.test("solo evita repetir un análisis que sirve, y prefiere el más avanzado", () => {
+  const leido = [{}];
+  assert.equal(elegirRepetido([]), null);
+  for (const estado of ["error", "cancelado"]) assert.equal(elegirRepetido([{ estado, procedimientos_meta: leido }]), null);
+  for (const estado of ["cotizado", "revisado"]) assert.equal(elegirRepetido([{ estado, procedimientos_meta: [] }]), null);
+  assert.equal(elegirRepetido([{ estado: "pendiente_analisis", procedimientos_meta: null }])?.estado, "pendiente_analisis");
+  const filas = ["cotizado", "revisado", "confirmado_ia"].map((estado) => ({ estado, procedimientos_meta: leido }));
+  assert.equal(elegirRepetido(filas)?.estado, "revisado");
+});
+
+Deno.test("una versión nueva dice qué se resolvió, qué sigue y qué es nuevo", async () => {
+  const h = (numero: number, descripcion: string) => ({ numero, norma_ref: "N", tipo: "falta", severidad: "alta", descripcion, cita: "c" });
+  const anterior = {
+    ...FILA, id: "22222222-2222-4222-8222-222222222222", file_name: "v1.pdf",
+    reporte_ia: { hallazgos: [h(1, "uno"), h(2, "dos"), h(3, "tres")] }, avance: { web: { 1: "levantada" } },
+  };
+  const nueva = { ...FILA, anterior_id: anterior.id, reporte_ia: { hallazgos: [h(4, "cuatro"), h(2, "dos"), h(3, "tres")] } };
+  const ver = async (fila: Record<string, unknown>) =>
+    (await pedir(`/documentos/${DOC}`, "100", dep({
+      datos: datos({ documento: (c, id) => Promise.resolve(c !== "100" ? null : id === DOC ? fila : anterior) }),
+    }))).cuerpo;
+  const v = await ver(nueva);
+  assert.deepEqual(v.resueltas, ["uno"]);
+  assert.deepEqual(v.observaciones.map((o: Record<string, unknown>) => [o.i, o.comparacion]), [[0, "nueva"], [1, "reaparece"], [2, "sigue"]]);
+  assert.deepEqual([v.anterior.nombre, v.anterior.total, v.anterior.pendientes], ["v1.pdf", 3, 2]);
+
+  const igual = await ver({ ...FILA, estado: "cancelado", igual_a: anterior.id });
+  assert.deepEqual([igual.estado_texto, igual.anterior.pendientes, igual.resueltas], ["Repetido", 2, null]);
 });
 
 Deno.test("dos equipos a la vez no se borran el avance", async () => {

@@ -145,7 +145,7 @@ a.fila:hover { background: var(--fill); }
 .nota.ambar { background-color: var(--ambbg); }
 .nota.azul { background-color: var(--sel); }
 .nota p { margin: 0; color: inherit; }
-.nota p + .acciones { margin-top: 12px; }
+.nota p + .acciones, .nota p + .boton { margin-top: 12px; }
 .herramientas { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .herramientas > input { flex: 1 1 230px; width: auto; }
 .herramientas > select { flex: 0 1 250px; width: auto; }
@@ -200,6 +200,12 @@ label.boton:focus-within { outline: 3px solid var(--blue); outline-offset: 2px; 
 label.boton:has(:disabled) { opacity: .6; }
 .panel label.boton:focus-within { outline-color: #fff; }
 .sustento > .boton { justify-self: start; border-color: var(--btn); color: var(--blue); }
+.version { margin-bottom: 20px; }
+.cambios { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.cambios > span { flex: 1 1 130px; padding: 12px 16px; border-radius: 12px; font-size: 14px; font-weight: 600; }
+.cambios b { display: block; font-size: 28px; line-height: 1.1; }
+.version summary { padding: 12px 0; font-size: 16px; }
+.version li { margin-bottom: 6px; }
 .pago { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 40px; align-items: center; padding: clamp(18px, 2.6vw, 28px); margin-bottom: 24px; border-color: var(--btn); }
 .pago p { margin: 8px 0 18px; }
 .pago ol { display: grid; gap: 8px; margin: 0; padding-left: 22px; }

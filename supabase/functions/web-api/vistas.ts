@@ -85,22 +85,53 @@ export function vistaObservaciones(reporteIa: Fila | null | undefined, avance?: 
     );
 }
 
+/** Cuánto falta levantar. Cuenta lo respaldado por la norma; si no hay, lo demás. */
+export function resumenAvance(reporteIa: Fila | null | undefined, avance?: Fila | null) {
+  const todas = vistaObservaciones(reporteIa, avance);
+  const respaldadas = todas.filter((o) => o.respaldada);
+  const cuentan = (respaldadas.length ? respaldadas : todas).filter((o) => o.estado !== "no_aplica");
+  const levantadas = cuentan.filter((o) => o.estado === "levantada").length;
+  return { total: cuentan.length, levantadas, pendientes: cuentan.length - levantadas };
+}
+
+/** Igual que _huella() del informe: mismo procedimiento, norma y tipo de problema. */
+const huella = (h: Fila) => JSON.stringify([h.numero ?? null, h.norma_ref ?? null, h.tipo ?? null]);
+
+/** Compara la revisión nueva con la de la versión anterior del mismo manual. */
+function compararVersiones(actual: Fila, anterior: Fila) {
+  const antes = lista(anterior.reporte_ia?.hallazgos) as Fila[];
+  const ahora = lista(actual.reporte_ia?.hallazgos) as Fila[];
+  const huellasAntes = new Set(antes.map(huella));
+  const huellasAhora = new Set(ahora.map(huella));
+  const levantadas = new Set(antes.filter((_, i) => anterior.avance?.web?.[i] === "levantada").map(huella));
+  return {
+    /** Por posición en el reporte nuevo. */
+    marcas: ahora.map((h) => !huellasAntes.has(huella(h)) ? "nueva" : levantadas.has(huella(h)) ? "reaparece" : "sigue"),
+    resueltas: antes.filter((h) => !huellasAhora.has(huella(h))).map((h) => texto(h.descripcion)).filter(Boolean),
+  };
+}
+
 export function vistaDocumento(f: Fila) {
   return {
     id: f.id,
     nombre: f.file_name,
     estado: f.estado,
-    estado_texto: ESTADOS_POES[f.estado] ?? "En proceso",
+    estado_texto: f.igual_a ? "Repetido" : ESTADOS_POES[f.estado] ?? "En proceso",
+    igual_a: f.igual_a ?? null,
     paginas: f.total_paginas ?? null,
     subido: f.created_at,
     revisado: f.ultima_revision_ia_en ?? null,
   };
 }
 
-export function vistaDetalle(f: Fila) {
+/** `anterior`: la versión previa revisada, o el documento al que este es igual. */
+export function vistaDetalle(f: Fila, anterior: Fila | null = null) {
   const m: Fila = f.reporte_mecanico ?? {};
   const revisado = f.estado === "revisado";
-  const observaciones = revisado ? vistaObservaciones(f.reporte_ia, f.avance) : [];
+  const comparacion = revisado && anterior && !f.igual_a ? compararVersiones(f, anterior) : null;
+  const observaciones = revisado
+    ? vistaObservaciones(f.reporte_ia, f.avance).map((o) => ({ ...o, comparacion: comparacion?.marcas[o.i] ?? null }))
+    : [];
   return {
     ...vistaDocumento(f),
     precio: f.estado === "cotizado" ? Number(f.cotizacion?.precio_pen) || null : null,
@@ -117,6 +148,13 @@ export function vistaDetalle(f: Fila) {
       }
       : null,
     observaciones,
+    anterior: anterior && {
+      id: anterior.id,
+      nombre: anterior.file_name,
+      revisado: anterior.ultima_revision_ia_en ?? null,
+      ...(anterior.estado === "revisado" ? resumenAvance(anterior.reporte_ia, anterior.avance) : {}),
+    },
+    resueltas: comparacion?.resueltas ?? null,
     sin_revisar: revisado ? lista(f.reporte_ia?.errores).length : 0,
     informe: Boolean(f.informe_path),
   };

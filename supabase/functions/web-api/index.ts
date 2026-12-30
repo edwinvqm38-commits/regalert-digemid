@@ -2,7 +2,7 @@
  * para que un fallo de la web no afecte a Telegram. */
 import { createClient } from "@supabase/supabase-js";
 import { CLIENTE_GOOGLE, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
-import { dispararWorkflowPoes } from "../_shared/poes_entrada.ts";
+import { COLUMNAS_REPETIDO, dispararWorkflowPoes, elegirRepetido } from "../_shared/poes_entrada.ts";
 import { derivarSecretoSesion } from "./auth.ts";
 import { atender, type Datos } from "./handler.ts";
 
@@ -16,7 +16,7 @@ const supabase = createClient(
 const BUCKET = "poes-usuarios";
 const BUCKET_SUSTENTOS = "poes-sustentos";
 const SEGUNDOS_ENLACE = 300;
-const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en";
+const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en, igual_a";
 const ALERTA = "id, document_key, title, published_date, file_url, detail_url, digemid_documento_paginas(text_content)";
 const NORMA = "document_key, titulo, anio, fecha_publicacion, estado_vigencia, vigencia_norma_fuente, " +
   "vigencia_observacion, source_url, pdf_url";
@@ -83,16 +83,24 @@ const datos: Datos = {
   async documento(chatId, id) {
     return exigir(
       await supabase.from("digemid_poes")
-        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, procedimientos_meta, reporte_mecanico, reporte_ia, avance, avance_en`)
+        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, procedimientos_meta, reporte_mecanico, reporte_ia, avance, avance_en, anterior_id`)
         .eq("chat_id", chatId).eq("id", id).maybeSingle(),
     );
   },
-  async crearDocumento(chatId, nombre, pdf) {
+  async repetido(chatId, huella) {
+    return elegirRepetido(exigir(
+      await supabase.from("digemid_poes").select(COLUMNAS_REPETIDO).eq("chat_id", chatId).eq("huella_archivo", huella),
+    ) ?? []);
+  },
+  async crearDocumento(chatId, nombre, pdf, huella, anterior) {
     const archivos = supabase.storage.from(BUCKET);
     const ruta = `${chatId}/${Date.now()}_${crypto.randomUUID()}.pdf`;
     exigir(await archivos.upload(ruta, pdf, { contentType: "application/pdf" }));
     const { data, error } = await supabase.from("digemid_poes")
-      .insert({ chat_id: chatId, file_name: nombre, storage_path: ruta, estado: "pendiente_analisis" }).select("id").single();
+      .insert({
+        chat_id: chatId, file_name: nombre, storage_path: ruta, huella_archivo: huella, anterior_id: anterior,
+        estado: "pendiente_analisis",
+      }).select("id").single();
     if (error) {
       await archivos.remove([ruta]);
       throw new Error(error.message);

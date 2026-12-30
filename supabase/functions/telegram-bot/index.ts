@@ -25,7 +25,15 @@ import {
 import { EN_PRUEBA as WEB_EN_PRUEBA, ORIGENES as ORIGENES_WEB } from "../web-api/ajustes.ts";
 import { resolverNormaPuntual } from "./norm_identity.ts";
 import { parsearAvancePoes } from "./poes_avance.ts";
-import { dispararWorkflowPoes, POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes_entrada.ts";
+import {
+  COLUMNAS_REPETIDO,
+  dispararWorkflowPoes,
+  elegirRepetido,
+  huellaArchivo,
+  POES_MAX_BYTES,
+  POES_MAX_POR_DIA,
+} from "../_shared/poes_entrada.ts";
+import { resumenAvance } from "../web-api/vistas.ts";
 import {
   construirArchivoUnico,
   construirPromptNorma,
@@ -2169,6 +2177,65 @@ async function enviarInstruccionPoes(chatId: string): Promise<Response> {
   );
 }
 
+/** Si este chat ya subio ese mismo PDF, le muestra en que quedo en vez de analizarlo
+ * y cobrarlo de nuevo. null: no es repetido y sigue el camino normal. */
+async function avisarPoesRepetido(chatId: string, huella: string): Promise<Response | null> {
+  const { data, error } = await supabase
+    .from("digemid_poes")
+    .select(COLUMNAS_REPETIDO)
+    .eq("chat_id", chatId)
+    .eq("huella_archivo", huella);
+  if (error) {
+    // Sin poder comprobarlo se analiza igual: el analisis inicial es gratis.
+    console.error("POES_REPETIDO_ERROR:", error.message);
+    return null;
+  }
+  const previo = elegirRepetido(data ?? []);
+  if (!previo) return null;
+
+  const nombre = escapeHtml(previo.file_name);
+  const verEnWeb = webDisponible(chatId) ? [[{ text: "🌐 Ver en la web", callback_data: `web:${previo.id}` }]] : [];
+  if (previo.estado === "pendiente_analisis") {
+    return await sendMessage(chatId, `⏳ Ya recibí este mismo PDF (<b>${nombre}</b>) y lo estoy analizando. Te aviso apenas termine.`);
+  }
+  if (previo.estado === "confirmado_ia") {
+    return await sendMessage(
+      chatId,
+      `⏳ Este mismo PDF (<b>${nombre}</b>) ya está en revisión con IA. No tienes que pagar otra vez.`,
+      { inline_keyboard: verEnWeb },
+    );
+  }
+  if (previo.estado === "cotizado") {
+    return await sendMessage(
+      chatId,
+      `📄 Este mismo PDF (<b>${nombre}</b>) ya está analizado, así que no lo repetí. Falta decidir la revisión con IA.`,
+      {
+        inline_keyboard: [
+          [
+            { text: "✅ Pagar y revisar con IA", callback_data: `poes:confirmar:${previo.id}` },
+            { text: "❌ Cancelar", callback_data: `poes:cancelar:${previo.id}` },
+          ],
+          ...verEnWeb,
+        ],
+      },
+    );
+  }
+
+  const { data: revision } = await supabase.from("digemid_poes").select("reporte_ia, avance").eq("id", previo.id).maybeSingle();
+  const { total, levantadas, pendientes } = resumenAvance(revision?.reporte_ia, revision?.avance);
+  return await sendMessage(
+    chatId,
+    `📄 Es el mismo PDF que ya revisé (<b>${nombre}</b>). No lo analicé ni te cobré otra vez.\n\n` +
+      (pendientes
+        ? `Llevas <b>${levantadas} de ${total}</b> observaciones levantadas; faltan <b>${pendientes}</b>.\n\n` +
+          "Cuando corrijas el manual, sube el PDF corregido y te muestro qué se resolvió."
+        : total
+        ? "Ya levantaste todas sus observaciones. Cuando tengas el PDF corregido, súbelo para comprobarlo."
+        : "Esa revisión no dejó observaciones."),
+    { inline_keyboard: verEnWeb },
+  );
+}
+
 /** Sube el PDF de un POES de usuario a Storage y deja la fila en digemid_poes
  * en estado 'pendiente_analisis', lista para que scripts/poes_analizar_pendientes.py
  * (corre cada 15 min) la analice. No se analiza aqui mismo: evita que el
@@ -2178,10 +2245,6 @@ async function registrarPoesSubido(
   fileId: string,
   fileName: string,
 ): Promise<Response> {
-  if (!(await poesCupoDisponible(chatId))) {
-    return await sendMessage(chatId, POES_MENSAJE_SIN_CUPO);
-  }
-
   let bytes: Uint8Array;
   try {
     bytes = await descargarArchivoTelegram(fileId);
@@ -2197,6 +2260,13 @@ async function registrarPoesSubido(
       chatId,
       `⚠️ Ese PDF pesa más de ${POES_MAX_BYTES / (1024 * 1024)} MB. Mándame uno más liviano.`,
     );
+  }
+  // Antes que el tope diario: mostrar lo que ya existe no gasta nada.
+  const huella = await huellaArchivo(bytes);
+  const repetido = await avisarPoesRepetido(chatId, huella);
+  if (repetido) return repetido;
+  if (!(await poesCupoDisponible(chatId))) {
+    return await sendMessage(chatId, POES_MENSAJE_SIN_CUPO);
   }
   // La clave de Storage NO usa el nombre que manda el usuario (tildes, espacios
   // o "/" la harian invalida); el nombre original queda solo en file_name.
@@ -2218,6 +2288,7 @@ async function registrarPoesSubido(
     chat_id: chatId,
     file_name: fileName || "poes.pdf",
     storage_path: storagePath,
+    huella_archivo: huella,
     estado: "pendiente_analisis",
   });
 
@@ -6511,11 +6582,17 @@ function textoSoporte(): string {
 }
 
 /** Entrega el código de un solo uso para entrar a la web. Pedir otro anula el anterior. */
-async function enviarCodigoWeb(chatId: string, userId: string | undefined, chatType: string) {
+/** Durante la prueba, la web solo se ofrece a los administradores. */
+function webDisponible(chatId: string): boolean {
+  return !WEB_EN_PRUEBA || isAdmin(chatId);
+}
+
+/** poesId: documento que se abre al entrar, si el codigo se pidio desde su mensaje. */
+async function enviarCodigoWeb(chatId: string, userId: string | undefined, chatType: string, poesId = "") {
   if (chatType !== "private") {
     return await sendMessage(chatId, "🔐 El código para entrar a la web solo se entrega en el chat privado con el bot.");
   }
-  if (WEB_EN_PRUEBA && !isAdmin(chatId)) {
+  if (!webDisponible(chatId)) {
     return await sendMessage(
       chatId,
       "🌐 La página web está en prueba y pronto se abrirá para todos. Mientras tanto, aquí tienes todo lo de siempre.",
@@ -6542,7 +6619,7 @@ async function enviarCodigoWeb(chatId: string, userId: string | undefined, chatT
       `Escríbelo en la página o toca el botón. Vence en ${MINUTOS_CODIGO_WEB} minutos y sirve una sola vez.\n\n` +
       "⚠️ No lo compartas: quien lo tenga puede ver tus documentos.",
     // Va después de # para que el código no viaje al servidor de la página.
-    { inline_keyboard: [[{ text: "🌐 Entrar a la web", url: `${ORIGENES_WEB[0]}/#entrar?codigo=${codigo}` }]] },
+    { inline_keyboard: [[{ text: "🌐 Entrar a la web", url: `${ORIGENES_WEB[0]}/#entrar?codigo=${codigo}${poesId && `&poes=${poesId}`}` }]] },
   );
 }
 
@@ -8489,6 +8566,10 @@ async function handleCallback(update: TelegramUpdate) {
     const accionLote = data.startsWith("reqlote:ok:") ? "ok" : "no";
     await confirmarLoteRequisitos(chatId, accionLote, data.slice(`reqlote:${accionLote}:`.length));
     return;
+  }
+
+  if (/^web:[0-9a-f-]{36}$/.test(data)) {
+    return await enviarCodigoWeb(chatId, callbackUserId, callback.message?.chat.type ?? "", data.slice("web:".length));
   }
 
   if (data.startsWith("poes:confirmar:") || data.startsWith("poes:cancelar:")) {

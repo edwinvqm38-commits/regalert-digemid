@@ -62,8 +62,8 @@ const ficha = (pares) =>
 const vacio = (titulo, texto, accion = "") => `<div class="vacio"><h2>${esc(titulo)}</h2><p>${esc(texto)}</p>${accion}</div>`;
 
 /** Un manual entra por cualquiera de los dos lados y se sigue en ambos. */
-const subirPoes = (texto, clase = "") =>
-  `<label class="boton ${clase}">${icono("documentos")}<span>${esc(texto)}</span><input class="oculto" type="file" accept="application/pdf,.pdf" data-poes></label>`;
+const subirPoes = (texto, clase = "", corrige = "") =>
+  `<label class="boton ${clase}">${icono("documentos")}<span>${esc(texto)}</span><input class="oculto" type="file" accept="application/pdf,.pdf" data-poes="${esc(corrige)}"></label>`;
 
 function filaDocumento(d) {
   const detalle = [d.paginas && plural(d.paginas, "página", "páginas"), `subido el ${fecha(d.subido)}`].filter(Boolean).join(", ");
@@ -136,7 +136,8 @@ async function documento(id) {
   const conRespaldo = d.observaciones.some((o) => o.respaldada);
   const abierto = { d, id, origen: conRespaldo ? "respaldo" : "ia", estado: "pendiente", severidad: "", limite: OBSERVACIONES_POR_TANDA, abierta: -1 };
   const acciones = `<button data-hacer="abrir" data-que="archivo">Abrir mi PDF</button>` +
-    (d.informe ? `<button class="principal" data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "");
+    (d.informe ? `<button class="principal" data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "") +
+    (d.estado === "revisado" ? subirPoes("Subir manual corregido", "", id) : "");
   const datos = `<section class="tarjeta"><header><h2>Datos del documento</h2></header><div class="relleno">${
     ficha([
       ["Estado", marca(d.estado_texto, TONO_ESTADO[d.estado])],
@@ -149,9 +150,15 @@ async function documento(id) {
     ])
   }</div></section>`;
   const orden = avisosDeEstructura(d.analisis);
+  const aviso = recienRepetido === id
+    ? `<div class="nota azul"><p><b>Es el mismo PDF que ya tenías.</b> No lo analizamos ni lo cobramos otra vez.${
+      d.estado === "revisado" ? " Sigue con lo que falta levantar y, cuando corrijas el manual, toca «Subir manual corregido»." : ""
+    }</p></div>`
+    : "";
+  recienRepetido = "";
 
   if (d.estado !== "revisado") {
-    const html = VOLVER + cabecera(titulo(d.nombre), "", acciones) + notaDeEstado(d) + `<div class="dos"><div class="pila">${orden}</div>${datos}</div>`;
+    const html = VOLVER + cabecera(titulo(d.nombre), "", acciones) + aviso + (d.igual_a ? "" : versionAnterior(d)) + notaDeEstado(d) + `<div class="dos"><div class="pila">${orden}</div>${datos}</div>`;
     return { html, abierto };
   }
   const informe = d.informe ? "" : `<div class="nota azul"><p>El informe en PDF de esta revisión está en tu chat de Telegram.</p></div>`;
@@ -159,11 +166,34 @@ async function documento(id) {
     ? `<div class="nota ambar"><p>${plural(d.sin_revisar, "parte del manual no se pudo revisar", "partes del manual no se pudieron revisar")}. Que no tenga observaciones no significa que esté conforme.</p></div>`
     : "";
   const html = VOLVER + cabecera(titulo(d.nombre), "Revisión asistida por IA. El Director Técnico confirma cada observación antes de aplicarla.", acciones) +
-    informe + sinRevisar + `<div id="observaciones"></div><div class="dos seccion"><div class="pila">${orden}</div>${datos}</div>`;
+    aviso + versionAnterior(d) + informe + sinRevisar + `<div id="observaciones"></div><div class="dos seccion"><div class="pila">${orden}</div>${datos}</div>`;
   return { html, abierto };
 }
 
+const enlaceDocumento = (a) => `<a href="#documentos/${esc(a.id)}">${esc(titulo(a.nombre))}</a>`;
+
+/** Qué pasó con lo observado en la versión anterior del mismo manual. */
+function versionAnterior(d) {
+  const a = d.anterior;
+  if (!a) return "";
+  if (!d.resueltas) {
+    return `<div class="nota"><p>Es una versión nueva de ${enlaceDocumento(a)}, revisado el ${fecha(a.revisado)}${
+      a.pendientes ? `, donde ${a.pendientes === 1 ? "queda" : "quedan"} ${plural(a.pendientes, "observación", "observaciones")} sin marcar como ${a.pendientes === 1 ? "levantada" : "levantadas"}` : ""
+    }.</p></div>`;
+  }
+  const cuantas = (...tipos) => d.observaciones.filter((o) => tipos.includes(o.comparacion)).length;
+  return `<section class="tarjeta version"><header><h2>Cambios frente a la versión anterior</h2></header><div class="relleno"><p>Comparado con ${enlaceDocumento(a)}, revisado el ${fecha(a.revisado)}.</p><div class="cambios"><span class="verde"><b>${d.resueltas.length}</b>ya no aparecen</span><span class="ambar"><b>${cuantas("sigue", "reaparece")}</b>siguen</span><span class="azul"><b>${cuantas("nueva")}</b>nuevas</span></div>${
+    d.resueltas.length ? `<details><summary>Ver las que ya no aparecen</summary><ul>${d.resueltas.map((r) => `<li>${esc(r)}</li>`).join("")}</ul></details>` : ""
+  }</div></section>`;
+}
+
 function notaDeEstado(d) {
+  if (d.igual_a) {
+    const a = d.anterior;
+    return `<div class="nota azul"><p><b>Tiene el mismo contenido que un manual que ya tenías.</b> No lo analizamos ni lo cobramos otra vez.${
+      a?.pendientes ? ` En ese manual ${a.pendientes === 1 ? "falta" : "faltan"} ${plural(a.pendientes, "observación", "observaciones")} por levantar.` : ""
+    }</p>${a ? `<a class="boton principal" href="#documentos/${esc(a.id)}">Ir a ${esc(titulo(a.nombre))}</a>` : ""}</div>`;
+  }
   if (d.estado === "cotizado" && d.revisable && !d.pago_en_verificacion) return pagoDeRevision(d);
   const textos = {
     pendiente_analisis: ["azul", "Estamos leyendo tu documento. Suele tardar unos minutos. El resultado aparecerá aquí y en tu chat de Telegram."],
@@ -244,7 +274,8 @@ function observacion(o) {
   const [nombre, tono, plazo] = SEVERIDAD[o.severidad];
   const abierta = o.i === doc.abierta;
   const archivos = sustentosDe(o.i).length;
-  const lugar = [o.procedimiento, o.pagina && `página ${o.pagina}`, archivos && plural(archivos, "archivo de sustento", "archivos de sustento")].filter(Boolean).join(", ");
+  const cambio = { nueva: "nueva en esta versión", sigue: "ya estaba en la versión anterior", reaparece: "la marcaste como levantada y sigue apareciendo" }[o.comparacion];
+  const lugar = [o.procedimiento, o.pagina && `página ${o.pagina}`, archivos && plural(archivos, "archivo de sustento", "archivos de sustento"), cambio].filter(Boolean).join(", ");
   const norma = [o.norma, o.articulo].filter(Boolean).join(", ");
   const detalle = !abierta ? "" : `<div class="detalle">${
     ficha([
@@ -272,6 +303,9 @@ const sustento = (i) =>
     ).join("")
   }<label class="boton">${icono("clip")}<span>Subir PDF o foto</span><input class="oculto" type="file" accept="application/pdf,image/*" multiple data-sustento="${i}"></label><small>Hasta 5 archivos de 10 MB. Que la hoja salga completa, derecha y con buena luz. Tapa los datos de pacientes.</small></div>`;
 
+/** Documento al que se llegó por subir un PDF que ya estaba. */
+let recienRepetido = "";
+
 async function subirDocumento(campo) {
   const [pdf] = campo.files;
   const texto = campo.previousElementSibling;
@@ -280,10 +314,11 @@ async function subirDocumento(campo) {
     if (pdf.size > 15 * 1024 * 1024) throw Object.assign(new Error("El PDF pesa más de 15 MB. Sube uno más liviano."), { estado: 0 });
     campo.disabled = true;
     texto.textContent = "Subiendo…";
-    const { id } = await cambiarArchivo("POST", `/documentos?${new URLSearchParams({ nombre: pdf.name })}`, pdf);
+    const { id, repetido } = await cambiarArchivo("POST", `/documentos?${new URLSearchParams({ nombre: pdf.name, corrige: campo.dataset.poes })}`, pdf);
+    recienRepetido = repetido ? id : "";
     // Si la persona ya abrió otra página, no se la quita de enfrente.
-    if (campo.isConnected) location.hash = `documentos/${id}`;
-    avisar("Recibimos tu manual");
+    if (campo.isConnected) location.hash === `#documentos/${id}` ? pintar() : (location.hash = `documentos/${id}`);
+    avisar(repetido ? "Ya tenías este manual" : "Recibimos tu manual");
   } finally {
     campo.disabled = false;
     campo.value = "";
@@ -502,6 +537,7 @@ async function pintar() {
 
 function fallo(error) {
   if (error.estado === 401) {
+    if (doc) destino = `documentos/${doc.id}`;
     cerrarSesion();
     return configurada() ? pintarIngreso(error.message) : pintarEntrada(error.message);
   }
@@ -527,10 +563,16 @@ function pintarEntrada(mensaje = "") {
   $("#raiz").innerHTML = portada(mensaje, configurada());
 }
 
+/** Página que se abre al entrar. */
+let destino = "inicio";
+
 /** El enlace del bot trae el código ya escrito; la persona solo confirma. */
 function pintarIngreso(mensaje = "") {
   document.title = "Entrar | RegAlert";
-  const codigo = leerRuta().filtros.codigo ?? $("#codigo")?.value ?? "";
+  const { filtros } = leerRuta();
+  const codigo = filtros.codigo ?? $("#codigo")?.value ?? "";
+  // Desde un mensaje del bot se entra directo a ese documento.
+  if (/^[0-9a-f-]{36}$/.test(filtros.poes ?? "")) destino = `documentos/${filtros.poes}`;
   history.replaceState(null, "", "/#entrar");
   $("#raiz").innerHTML = ingreso(mensaje, codigo, faltaVincular());
   scrollTo(0, 0);
@@ -645,7 +687,8 @@ document.addEventListener("submit", async (evento) => {
   boton.disabled = true;
   try {
     await entrarConCodigo(evento.target.codigo.value);
-    history.replaceState(null, "", "/#inicio");
+    history.replaceState(null, "", `/#${destino}`);
+    destino = "inicio";
     await pintar();
   } catch (error) {
     pintarIngreso(error.message);

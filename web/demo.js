@@ -34,7 +34,7 @@ OBSERVACIONES.forEach((o, i) => Object.assign(o, { i, estado: { 2: "por_confirma
 const hace = (dias) => new Date(Date.now() - dias * 864e5).toISOString();
 const documento = (id, nombre, estado, estado_texto, paginas, dias, otros = {}) => ({
   id, nombre, estado, estado_texto, paginas, subido: hace(dias), revisado: null, precio: null, analisis: null,
-  observaciones: [], sin_revisar: 0, revisable: null, pago_en_verificacion: false, sustentos: [], informe: false, ...otros,
+  observaciones: [], sin_revisar: 0, revisable: null, pago_en_verificacion: false, sustentos: [], igual_a: null, anterior: null, resueltas: null, informe: false, ...otros,
 });
 const analisis = (procedimientos, otros = {}) => ({ lectura_pct: 100, procedimientos, incompletos: [], indice: [], vigencia_vencida: [], avisos: [], ...otros });
 

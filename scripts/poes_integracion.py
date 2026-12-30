@@ -9,6 +9,7 @@ reales, para no repetirlas en cada script que usa POES.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -331,13 +332,55 @@ def base_nombre_poes(file_name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", base)
 
 
+def huella_de_texto(paginas: list[str]) -> str | None:
+    """SHA-256 del texto sin espacios. Mismo calculo que 2026_12_30_poes_repetidos.sql.
+    None si no hay texto: dos escaneos ilegibles no son el mismo manual."""
+    junto = "".join(p or "" for p in paginas).translate(str.maketrans("", "", " \t\n\r\f\v"))
+    return hashlib.sha256(junto.encode("utf-8")).hexdigest() if junto else None
+
+
+def buscar_mismo_contenido(supabase, fila: dict, huella: str | None) -> dict | None:
+    """Otro POES de este chat con el mismo texto y un analisis que sirve. Uno sin
+    procedimientos reconocidos no cuenta: volver a analizarlo si puede ayudar."""
+    if not huella:
+        return None
+    filas = (
+        supabase.table("digemid_poes")
+        .select("id, file_name, estado, procedimientos_meta")
+        .eq("chat_id", fila["chat_id"])
+        .eq("huella_texto", huella)
+        .in_("estado", ["cotizado", "confirmado_ia", "revisado"])
+        .neq("id", fila["id"])
+        .execute()
+        .data
+        or []
+    )
+    orden = ["revisado", "confirmado_ia", "cotizado"]
+    utiles = sorted((f for f in filas if f.get("procedimientos_meta")), key=lambda f: orden.index(f["estado"]))
+    return utiles[0] if utiles else None
+
+
+def boton_web(chat_id: str, poes_id: str) -> list[list[dict]]:
+    """Fila con el boton que abre el documento en la web. Durante la prueba
+    (EN_PRUEBA en web-api/ajustes.ts) solo la ve el administrador."""
+    try:
+        ajustes = (Path(__file__).resolve().parents[1] / "supabase/functions/web-api/ajustes.ts").read_text(encoding="utf-8")
+    except OSError:  # un boton que falta nunca debe tumbar una revision pagada
+        return []
+    admin = os.getenv("TELEGRAM_ADMIN_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID")
+    if "EN_PRUEBA = false" not in ajustes and str(chat_id) != admin:
+        return []
+    return [[{"text": "🌐 Ver en la web", "callback_data": f"web:{poes_id}"}]]
+
+
 def buscar_revision_anterior(supabase, fila: dict) -> dict | None:
     """Ultima revision ya terminada del MISMO documento de este chat (mismo
     nombre de fondo), para comparar y no volver a avisar lo ya resuelto."""
     base = base_nombre_poes(fila.get("file_name") or "")
-    if not base:
+    indicada = fila.get("anterior_id")  # la persona la eligio al subir el corregido en la web
+    if not base and not indicada:
         return None
-    columnas = "id, file_name, reporte_mecanico, reporte_ia, ultima_revision_ia_en"
+    columnas = "id, file_name, reporte_mecanico, reporte_ia, ultima_revision_ia_en, procedimientos_meta"
     for sel in (columnas + ", avance", columnas):  # 'avance' puede no existir aun en la base
         try:
             filas = (
@@ -357,9 +400,12 @@ def buscar_revision_anterior(supabase, fila: dict) -> dict | None:
             logger.warning("No se pudo leer la revision anterior con columnas %r", sel)
     else:
         return None
-    for f in filas:
-        if base_nombre_poes(f.get("file_name") or "") == base:
+    for f in sorted(filas, key=lambda f: f.get("id") != indicada):
+        if f.get("procedimientos_meta") == []:
+            continue  # aquella revision no leyo ningun procedimiento: no hay con que comparar
+        if (indicada and f.get("id") == indicada) or (base and base_nombre_poes(f.get("file_name") or "") == base):
             return {
+                "id": f.get("id"),
                 "fecha": f.get("ultima_revision_ia_en"),
                 "reporte_mecanico": f.get("reporte_mecanico"),
                 "reporte_ia": f.get("reporte_ia"),

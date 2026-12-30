@@ -11,7 +11,7 @@ import {
   leerSesion,
   leerVinculo,
 } from "./auth.ts";
-import { POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes_entrada.ts";
+import { huellaArchivo, POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes_entrada.ts";
 import { limpiarNombre, MAX_ARCHIVO, MAX_POR_CUENTA, MAX_POR_OBSERVACION, tipoDeArchivo } from "./sustentos.ts";
 import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
 import { ESTADOS_OBSERVACION, limpiarBusqueda, vistaAlerta, vistaDetalle, vistaDocumento, vistaNorma, vistaSustento } from "./vistas.ts";
@@ -36,7 +36,9 @@ export interface Datos {
   documentos(chatId: string): Promise<Fila[]>;
   documento(chatId: string, id: string): Promise<Fila | null>;
   /** Guarda el PDF, lo deja por analizar y avisa al analizador. */
-  crearDocumento(chatId: string, nombre: string, pdf: Uint8Array): Promise<string>;
+  crearDocumento(chatId: string, nombre: string, pdf: Uint8Array, huella: string, anterior: string | null): Promise<string>;
+  /** Un POES de esta cuenta con el mismo archivo y un análisis que sirve. */
+  repetido(chatId: string, huella: string): Promise<Fila | null>;
   /** false si alguien guardó otro avance desde `previo` (avance_en): no se pisa. */
   guardarAvance(chatId: string, id: string, avance: Fila, previo: string | null): Promise<boolean>;
   /** Todos los de la cuenta: hacen falta para el límite de espacio. */
@@ -213,8 +215,10 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         const sustentos = fila.estado === "revisado" ? await dep.datos.sustentos(chatId) : [];
         const reportado = fila.estado === "cotizado" &&
           (await dep.datos.pagos(chatId)).some((p) => p.nivel === conceptoPoes(id.toLowerCase()) && p.estado === "pendiente");
+        const previa = fila.igual_a ?? fila.anterior_id;
+        const anterior = previa ? await dep.datos.documento(chatId, previa) : null;
         return responder(200, {
-          ...vistaDetalle(fila),
+          ...vistaDetalle(fila, anterior),
           pago_en_verificacion: reportado,
           sustentos: sustentos.filter((s) => s.poes_id === fila.id).map(vistaSustento),
         });
@@ -275,6 +279,16 @@ async function leerArchivo(request: Request, maximo: number): Promise<Uint8Array
 async function subirDocumento(
   request: Request, url: URL, dep: Dependencias, chatId: string, responder: Responder, error: Rechazar,
 ): Promise<Response> {
+  const pdf = await leerArchivo(request, POES_MAX_BYTES);
+  if (!pdf) return error(413, `El PDF pesa más de ${POES_MAX_BYTES / (1024 * 1024)} MB. Sube uno más liviano.`);
+  const tipo = tipoDeArchivo(pdf);
+  if (tipo?.extension !== "pdf") return error(415, "Tu manual debe estar en PDF.");
+
+  // Antes que el tope diario: mostrar lo que ya existe no gasta nada.
+  const huella = await huellaArchivo(pdf);
+  const repetido = await dep.datos.repetido(chatId, huella);
+  if (repetido) return responder(200, { id: repetido.id, repetido: true });
+
   if (!dep.administradores.includes(chatId)) {
     const ayer = Date.now() - 24 * 60 * 60 * 1000;
     const recientes = (await dep.datos.documentos(chatId)).filter((d) => Date.parse(d.created_at) >= ayer);
@@ -282,11 +296,12 @@ async function subirDocumento(
       return error(409, `Llegaste al máximo de ${POES_MAX_POR_DIA} POES por día. Vuelve a intentarlo mañana.`);
     }
   }
-  const pdf = await leerArchivo(request, POES_MAX_BYTES);
-  if (!pdf) return error(413, `El PDF pesa más de ${POES_MAX_BYTES / (1024 * 1024)} MB. Sube uno más liviano.`);
-  const tipo = tipoDeArchivo(pdf);
-  if (tipo?.extension !== "pdf") return error(415, "Tu manual debe estar en PDF.");
-  return responder(200, { id: await dep.datos.crearDocumento(chatId, limpiarNombre(url.searchParams.get("nombre"), tipo), pdf) });
+  const nombre = limpiarNombre(url.searchParams.get("nombre"), tipo);
+  // Versión corregida de un manual ya revisado: se compara con ese, aunque cambie el nombre.
+  const pedida = url.searchParams.get("corrige") ?? "";
+  const previa = UUID.test(pedida) ? await dep.datos.documento(chatId, pedida) : null;
+  const anterior = previa?.estado === "revisado" ? previa.id : null;
+  return responder(200, { id: await dep.datos.crearDocumento(chatId, nombre, pdf, huella, anterior), repetido: false });
 }
 
 async function subirSustento(

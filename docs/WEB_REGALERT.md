@@ -18,6 +18,8 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 - «Pagar» abre el bot con `/start poes_<id>`, que pide el Yape de ese documento. Un administrador confirma el pago y la revisión aparece en la web al terminar.
 - No se ofrece ni se cobra la revisión de un análisis sin procedimientos reconocidos (`procedimientos_meta` vacío).
 - El estado de las observaciones se guarda en `digemid_poes.avance.web`, por su posición en `reporte_ia.hallazgos`. Los códigos de `/poesavance` siguen en `lev`, `conf` y `na`. La siguiente revisión del mismo manual avisa si algo marcado como levantado sigue apareciendo.
+- Un PDF repetido no se analiza ni se cobra: se reconoce por la huella del archivo al recibirlo y por la del texto al analizarlo (`2026_12_30_poes_repetidos.sql`). Un análisis fallido o sin procedimientos sí se puede repetir.
+- Una versión nueva se enlaza con la última revisada del mismo manual (`anterior_id`), por nombre o con «Subir manual corregido», y se muestra qué se resolvió, qué sigue y qué es nuevo.
 - Cada observación admite hasta 5 archivos de sustento (PDF o foto) de 10 MB, y cada cuenta hasta 50 MB. Van al bucket privado `poes-sustentos` y a la tabla `digemid_poes_sustentos`. La web reduce las fotos y les quita la ubicación; la función comprueba el tipo por su contenido.
 
 ## Seguridad
@@ -33,7 +35,7 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 
 Fusionar a `main` despliega el bot, que empieza a responder `/web`. La función `web-api` se despliega aparte.
 
-1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`, `supabase/sql/2026_12_30_entrada_web.sql` y `supabase/sql/2026_12_30_poes_sustentos.sql`.
+1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`, `supabase/sql/2026_12_30_entrada_web.sql`, `supabase/sql/2026_12_30_poes_sustentos.sql` y `supabase/sql/2026_12_30_poes_repetidos.sql`.
 2. Fusionar el PR, para que el bot entregue códigos.
 3. Ejecutar el workflow manual "Deploy web-api".
 4. En `web/config.js`, cambiar `entrada` a `true`. Cloudflare Pages publica la carpeta `web` sin compilar.

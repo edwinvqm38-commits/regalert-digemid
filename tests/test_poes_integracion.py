@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
@@ -126,9 +127,54 @@ class RevisionAnteriorTest(unittest.TestCase):
         r = buscar_revision_anterior(self._Q(self.FILAS, fallar_con_avance=True), {"id": "9", "chat_id": "c", "file_name": "Manual POES v2.pdf"})
         self.assertIsNotNone(r)
 
+    def test_no_compara_con_una_revision_que_no_leyo_nada(self):
+        from scripts.poes_integracion import buscar_revision_anterior
+        vacia = {**self.FILAS[1], "id": "3", "procedimientos_meta": []}
+        r = buscar_revision_anterior(self._Q([vacia, self.FILAS[1]]), {"id": "9", "chat_id": "c", "file_name": "Manual POES v2.pdf"})
+        self.assertEqual(r["id"], "2")
+
+    def test_la_version_elegida_en_la_web_vale_aunque_cambie_el_nombre(self):
+        from scripts.poes_integracion import buscar_revision_anterior
+        r = buscar_revision_anterior(self._Q(self.FILAS), {"id": "9", "chat_id": "c", "file_name": "Manual POES v2.pdf", "anterior_id": "1"})
+        self.assertEqual(r["id"], "1")
+
     def test_sin_coincidencia_devuelve_none(self):
         from scripts.poes_integracion import buscar_revision_anterior
         self.assertIsNone(buscar_revision_anterior(self._Q(self.FILAS), {"id": "9", "chat_id": "c", "file_name": "Nada que ver.pdf"}))
+
+
+class MismoContenidoTest(unittest.TestCase):
+    def test_la_huella_ignora_espacios_y_cortes_de_pagina(self):
+        from scripts.poes_integracion import huella_de_texto
+        self.assertEqual(huella_de_texto(["Página 1\n uno", "dos"]), huella_de_texto(["Página  1 uno d", "os\t"]))
+        self.assertNotEqual(huella_de_texto(["uno"]), huella_de_texto(["Uno"]))
+        self.assertIsNone(huella_de_texto(["", " \n"]))
+
+    def _buscar(self, filas, huella="h"):
+        from scripts.poes_integracion import buscar_mismo_contenido
+        supabase = MagicMock()
+        cadena = supabase.table.return_value.select.return_value.eq.return_value.eq.return_value
+        cadena.in_.return_value.neq.return_value.execute.return_value.data = filas
+        return buscar_mismo_contenido(supabase, {"id": "9", "chat_id": "c"}, huella)
+
+    def test_prefiere_el_revisado_y_descarta_el_que_no_leyo_nada(self):
+        filas = [
+            {"id": "1", "estado": "revisado", "procedimientos_meta": []},
+            {"id": "2", "estado": "cotizado", "procedimientos_meta": [{}]},
+            {"id": "3", "estado": "revisado", "procedimientos_meta": [{}]},
+        ]
+        self.assertEqual(self._buscar(filas)["id"], "3")
+        self.assertIsNone(self._buscar(filas[:1]))
+        self.assertIsNone(self._buscar(filas, huella=None))
+
+    def test_el_boton_de_la_web_en_prueba_es_solo_del_administrador(self):
+        from scripts.poes_integracion import boton_web
+        with patch.dict("os.environ", {"TELEGRAM_CHAT_ID": "7", "TELEGRAM_ADMIN_CHAT_ID": ""}):
+            with patch("pathlib.Path.read_text", return_value="export const EN_PRUEBA = true;"):
+                self.assertEqual(boton_web("7", "p")[0][0]["callback_data"], "web:p")
+                self.assertEqual(boton_web("8", "p"), [])
+            with patch("pathlib.Path.read_text", return_value="export const EN_PRUEBA = false;"):
+                self.assertEqual(len(boton_web("8", "p")), 1)
 
 
 if __name__ == "__main__":

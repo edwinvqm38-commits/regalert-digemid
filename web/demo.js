@@ -1,6 +1,8 @@
 // Demostración: responde como la función real, con una botica, un manual y pagos
 // inventados. Las alertas y normas son públicas, tomadas de DIGEMID en diciembre
 // de 2026. Las citas son textuales de requisitos ya validados en RegAlert.
+import { PLANES, RECARGA } from "./planes.js";
+
 const DIGEMID = "https://www.digemid.minsa.gob.pe/";
 const MANUAL = "manual-poes-v3.pdf";
 
@@ -80,6 +82,11 @@ const PERFIL = { botica: "Botica de ejemplo", ruc: null, direccion: null, distri
 const plano = (texto) => texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const lista = (nombre, filas) => ({ [nombre]: filas, total: filas.length, pagina: 1, por_pagina: 20 });
 
+const PAGOS = [
+  { concepto: "Plan Básico", monto: 29, operacion: "000555101", estado: "confirmado", fecha: hace(12) },
+  { concepto: "Revisión de POES", monto: 18.5, operacion: "000555087", estado: "confirmado", fecha: hace(6) },
+];
+
 /** Devuelve lo mismo que daría la función real, o null si no existe. */
 export function responderDemo(ruta, cuerpo) {
   const url = new URL(ruta, "https://demo.invalid");
@@ -87,14 +94,16 @@ export function responderDemo(ruta, cuerpo) {
   const q = plano(url.searchParams.get("q") ?? "");
   if (recurso === "cuenta") {
     if (id === "perfil") return Object.assign(PERFIL, cuerpo);
+    if (id === "pago") {
+      const plan = PLANES.find((p) => p.clave === cuerpo.concepto);
+      PAGOS.unshift({ concepto: plan ? `Plan ${plan.nombre}` : `Recarga de ${RECARGA.consultas} consultas`, monto: plan?.precio ?? RECARGA.precio, operacion: cuerpo.operacion, estado: "pendiente", fecha: hace(0) });
+      return cuerpo;
+    }
     if (id) return null;
     return {
       nombre: "Botica de ejemplo", telefono: "•••000", administrador: false, perfil: PERFIL, google: false,
       plan: "Básico", plan_vence: hace(-18), prueba: null,
-      pagos: [
-        { concepto: "Plan Básico", monto: 29, operacion: "000555101", estado: "confirmado", fecha: hace(12) },
-        { concepto: "Revisión de POES", monto: 18.5, operacion: "000555087", estado: "confirmado", fecha: hace(6) },
-      ],
+      plan_clave: "basico", plan_vencido: null, vencio: null, yape: { numero: "900 000 000", titular: "Ejemplo" }, pagos: PAGOS,
     };
   }
   if (recurso === "documentos") {

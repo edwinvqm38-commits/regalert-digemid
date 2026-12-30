@@ -16,6 +16,7 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 ## Pago y observaciones
 
 - El Yape se reporta en la web (`POST /documentos/:id/pago`) o en el bot con `/start poes_<id>` y `/pague`. Los dos dejan el pago por verificar y avisan igual a los administradores (`_shared/pago_yape.ts`). Un administrador confirma el pago y la revisión aparece en la web al terminar.
+- Los planes de 30 días y la recarga se pagan en `#pagar/<plan>` (`POST /cuenta/pago`). El precio sale de `suscripcion.ts`, nunca del navegador, y no se acepta otro pago de plan mientras haya uno por verificar.
 - No se ofrece ni se cobra la revisión de un análisis sin procedimientos reconocidos (`procedimientos_meta` vacío).
 - El estado de las observaciones se guarda en `digemid_poes.avance.web`, por su posición en `reporte_ia.hallazgos`. Los códigos de `/poesavance` siguen en `lev`, `conf` y `na`. La siguiente revisión del mismo manual avisa si algo marcado como levantado sigue apareciendo.
 - Un PDF repetido no se analiza ni se cobra: se reconoce por la huella del archivo al recibirlo y por la del texto al analizarlo (`2026_12_30_poes_repetidos.sql`). Un análisis fallido o sin procedimientos sí se puede repetir.
@@ -34,13 +35,16 @@ La portada ofrece una **demostración** sin entrar (`web/demo.js`): botica, manu
 - Los archivos se abren con enlaces que vencen en 5 minutos.
 - Cada entrada avisa por Telegram. «Cerrar en todos los equipos» guarda la hora en `digemid_web_perfil.sesiones_desde` y anula las sesiones anteriores.
 - `#base` muestra qué falta en la base de normas. Solo responde a `ADMIN_CHAT_IDS`.
+- `#admin` (pagos, usuarios y planes) pide, además de la sesión, la llave de acceso del equipo: huella, rostro o PIN (WebAuthn, `llaves.ts`). Da una sesión aparte de 30 minutos que vive solo en memoria. Es un factor distinto a Telegram: quien robe ese chat no puede abrirlo.
+- El primer equipo se registra dentro de los 15 minutos de entrar con un código; los demás, desde el panel ya abierto. Cada ingreso y cada cambio avisan por Telegram y quedan en `digemid_web_admin_registro`. Si se pierden todos los equipos, borrar las filas de `digemid_web_llaves` de esa cuenta y registrar otro.
+- El panel confirma y rechaza pagos con `_shared/pagos.ts`, igual que los botones del bot.
 - La búsqueda de alertas usa el texto del PDF oficial. No usa los lotes de `digemid_alerta_productos`, que tienen errores de lectura.
 
 ## Activación
 
 Fusionar a `main` despliega el bot, que empieza a responder `/web`. La función `web-api` se despliega aparte.
 
-1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`, `supabase/sql/2026_12_30_entrada_web.sql`, `supabase/sql/2026_12_30_poes_sustentos.sql`, `supabase/sql/2026_12_30_poes_repetidos.sql` y `supabase/sql/2026_12_30_web_perfil.sql`.
+1. Aplicar `supabase/sql/2026_12_27_poes_informe_path.sql`, `supabase/sql/2026_12_30_entrada_web.sql`, `supabase/sql/2026_12_30_poes_sustentos.sql`, `supabase/sql/2026_12_30_poes_repetidos.sql`, `supabase/sql/2026_12_30_web_perfil.sql` y `supabase/sql/2026_12_30_web_admin.sql`.
 2. Fusionar el PR, para que el bot entregue códigos.
 3. Ejecutar el workflow manual "Deploy web-api".
 4. En `web/config.js`, cambiar `entrada` a `true`. Cloudflare Pages publica la carpeta `web` sin compilar.

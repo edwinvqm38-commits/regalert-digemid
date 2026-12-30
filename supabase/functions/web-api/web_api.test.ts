@@ -1,10 +1,12 @@
 import { strict as assert } from "node:assert";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
-import { crearSesion, crearVinculo, derivarSecretoSesion, idDeGoogle, leerSesion } from "./auth.ts";
+import { crearSesion, crearSesionAdmin, crearVinculo, derivarSecretoSesion, idDeGoogle, leerSesion } from "./auth.ts";
 import { generarCodigoWeb, huellaCodigoWeb, mostrarCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
 import { elegirRepetido, huellaArchivo } from "../_shared/poes_entrada.ts";
+import type { DatosAdmin } from "./admin.ts";
 import { atender, type Datos, type Dependencias } from "./handler.ts";
 import {
+  NIVEL_PRECIOS,
   NIVEL_LIMITES_DIARIOS,
   RECARGA_CONSULTAS,
   RECARGA_PRECIO,
@@ -74,8 +76,31 @@ function datos(cambios: Partial<Datos> = {}): Datos {
   };
 }
 
+const LLAVE = { id: "llave-1", clave_publica: "AAAA", contador: 0, transportes: [], nombre: "PC" };
+const admin = (cambios: Partial<DatosAdmin> = {}, resolver = () => Promise.resolve({ ok: true, mensaje: "Listo", concepto: "basico", chatId: "200", fechaFin: "2026-02-04", avisado: true })) => ({
+  datos: {
+    llaves: () => Promise.resolve([LLAVE]),
+    guardarLlave: () => Promise.resolve(),
+    usarLlave: () => Promise.resolve(),
+    quitarLlave: () => Promise.resolve(),
+    guardarReto: () => Promise.resolve(),
+    tomarReto: () => Promise.resolve(null),
+    situaciones: () => Promise.resolve({ activo: 1 }),
+    usuarios: () => Promise.resolve({ filas: [{ telegram_chat_id: "200", nombre: "Luis", situacion: "activo" }], total: 1 }),
+    ficha: (c: string) => Promise.resolve(c === "200" ? { telegram_chat_id: "200", nombre: "Luis", situacion: "activo" } : null),
+    pagosDeTodos: () => Promise.resolve({ filas: [], total: 0 }),
+    cobradoDesde: () => Promise.resolve(29),
+    registro: () => Promise.resolve([]),
+    anotar: () => Promise.resolve(),
+    ...cambios,
+  } as DatosAdmin,
+  resolverPago: resolver,
+  guardarPlan: () => Promise.resolve({ ok: true, mensaje: "Listo" }),
+  quitarPlan: () => Promise.resolve({ ok: true, mensaje: "Listo" }),
+});
+
 const dep = (cambios: Partial<Dependencias> = {}): Dependencias => ({
-  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, administradores: [],
+  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), admin: admin(), hoy: () => "2026-01-05", soloCuentas: null, administradores: [],
   yape: { numero: "900000000", titular: "Titular" }, avisarAdministradores: () => Promise.resolve(), avisarPersona: () => Promise.resolve(), ...cambios,
 });
 
@@ -689,4 +714,112 @@ Deno.test("el manual corregido solo cambia la página de la observación y no da
     documentoXml({ nombre: "M", perfil: {}, observaciones: [{ ...base, estado }], sustentos: [], paginas, hoy: "hoy" });
   assert.match(documento("pendiente"), /Borrador: falta 1 observación/);
   assert.match(documento("levantada"), /todas las observaciones cerradas/);
+});
+
+const conToken = (token: string, cuerpo?: unknown): RequestInit => ({
+  headers: { Origin: ORIGEN, Authorization: `Bearer ${token}` },
+  ...(cuerpo !== undefined && { method: "POST", body: JSON.stringify(cuerpo) }),
+});
+const PAGO = "22222222-2222-4222-8222-222222222222";
+
+Deno.test("el panel no existe para quien no administra, ni con una sesión de panel", async () => {
+  const d = dep({ administradores: ["100"] });
+  for (const ruta of ["/admin/resumen", "/admin/usuarios", "/admin/usuarios/100", "/admin/pagos"]) {
+    assert.equal((await pedir(ruta, "200", d)).estado, 404, ruta);
+    assert.equal((await pedir(ruta, null, d, conToken(await crearSesionAdmin("200", SECRETO)))).estado, 404, ruta);
+    assert.equal((await pedir(ruta, null, d)).estado, 401, ruta);
+  }
+});
+
+Deno.test("al administrador no le basta la sesión de Telegram: necesita la llave del equipo", async () => {
+  let resueltos = 0;
+  const d = dep({
+    administradores: ["100"],
+    admin: admin({}, () => {
+      resueltos++;
+      return Promise.resolve({ ok: true, mensaje: "", concepto: "basico", chatId: "200", fechaFin: "2026-02-04", avisado: false });
+    }),
+  });
+  const normal = await crearSesion("100", SECRETO);
+  assert.equal((await pedir("/admin/resumen", "100", d)).estado, 403);
+  assert.equal((await pedir(`/admin/pagos/${PAGO}`, null, d, conToken(normal, { aprobar: true }))).estado, 403);
+  assert.equal((await pedir("/admin/usuarios/200/plan", null, d, conToken(normal, { quitar: true }))).estado, 403);
+  assert.equal(resueltos, 0);
+
+  const panel = await crearSesionAdmin("100", SECRETO);
+  assert.equal((await pedir("/admin/resumen", null, d, conToken(panel))).estado, 200);
+  const r = await pedir(`/admin/pagos/${PAGO}`, null, d, conToken(panel, { aprobar: true }));
+  assert.equal(r.cuerpo.mensaje, "Confirmaste el pago de Luis: Plan Básico, hasta el 04/02/2026. No pudimos avisarle por Telegram.");
+  assert.equal(resueltos, 1);
+  // La sesión del panel no reemplaza a la normal.
+  assert.equal((await pedir("/documentos", null, d, conToken(panel))).estado, 401);
+});
+
+Deno.test("cerrar todas las sesiones también cierra el panel", async () => {
+  const d = dep({ administradores: ["100"], datos: datos({ perfil: () => Promise.resolve({ sesiones_desde: new Date(Date.now() + 5000).toISOString() }) }) });
+  assert.equal((await pedir("/admin/resumen", null, d, conToken(await crearSesionAdmin("100", SECRETO)))).estado, 401);
+});
+
+Deno.test("registrar un equipo: el primero con una entrada reciente, los demás desde el panel", async () => {
+  const pedirRegistro = (token: string, d: Dependencias) => pedir("/admin/llave/opciones", null, d, conToken(token, { registrar: true }));
+  const normal = await crearSesion("100", SECRETO);
+  const vieja = await new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setSubject("100").setIssuer("regalert-web")
+    .setIssuedAt(Math.floor(Date.now() / 1000) - 3600).setExpirationTime("1h").sign(new TextEncoder().encode(SECRETO));
+  const sinLlaves = dep({ administradores: ["100"], admin: admin({ llaves: () => Promise.resolve([]) }) });
+  const conLlave = dep({ administradores: ["100"] });
+  assert.equal((await pedirRegistro(vieja, sinLlaves)).estado, 403);
+  const primera = await pedirRegistro(normal, sinLlaves);
+  assert.equal(primera.cuerpo.registrar, true);
+  assert.equal(primera.cuerpo.opciones.authenticatorSelection.userVerification, "required");
+  assert.equal((await pedirRegistro(normal, conLlave)).estado, 403);
+  assert.equal((await pedirRegistro(await crearSesionAdmin("100", SECRETO), conLlave)).estado, 200);
+});
+
+Deno.test("sin reto vigente o con una firma falsa no se abre el panel", async () => {
+  const normal = await crearSesion("100", SECRETO);
+  const respuesta = { id: "llave-1", rawId: "llave-1", type: "public-key", response: { clientDataJSON: "e30", authenticatorData: "AA", signature: "AA" }, clientExtensionResults: {} };
+  for (const reto of [null, "reto"]) {
+    const d = dep({ administradores: ["100"], admin: admin({ tomarReto: () => Promise.resolve(reto) }) });
+    const r = await pedir("/admin/llave/entrar", null, d, conToken(normal, { respuesta }));
+    assert.equal(r.estado, 403);
+    assert.equal(r.cuerpo.token, undefined);
+  }
+});
+
+Deno.test("no se puede quitar el único equipo ni dar un plan inválido", async () => {
+  const d = dep({ administradores: ["100"] });
+  const panel = await crearSesionAdmin("100", SECRETO);
+  assert.equal((await pedir("/admin/llaves/llave-1", null, d, { ...conToken(panel), method: "DELETE" })).estado, 409);
+  for (const plan of [{ nivel: "gratis", dias: 30 }, { nivel: "constructor", dias: 30 }, { nivel: "basico", dias: 0 }, { nivel: "basico", dias: 1.5 }, { nivel: "basico", dias: 999 }]) {
+    assert.equal((await pedir("/admin/usuarios/200/plan", null, d, conToken(panel, plan))).estado, 400);
+  }
+  assert.equal((await pedir("/admin/usuarios/999/plan", null, d, conToken(panel, { nivel: "basico", dias: 30 }))).estado, 404);
+});
+
+Deno.test("el pago de un plan usa el precio del servidor y no se duplica", async () => {
+  const hechos: unknown[] = [];
+  const pagar = async (cuerpo: unknown, pagos: Record<string, unknown>[] = [], cambios: Partial<Datos> = {}) =>
+    await pedir("/cuenta/pago", null, dep({
+      datos: datos({ pagos: () => Promise.resolve(pagos), crearPago: (...datosPago) => (hechos.push(datosPago), Promise.resolve("p")), ...cambios }),
+    }), conToken(await crearSesion("100", SECRETO), cuerpo));
+  assert.equal((await pagar({ concepto: "consultoria", operacion: "000-123 456", monto: 1 })).estado, 200);
+  assert.deepEqual(hechos, [["100", "consultoria", NIVEL_PRECIOS.consultoria, "000123456"]]);
+  assert.equal((await pagar({ concepto: "recarga", operacion: "123456" })).estado, 200);
+  assert.deepEqual(hechos[1], ["100", `recarga:${RECARGA_CONSULTAS}`, RECARGA_PRECIO, "123456"]);
+
+  assert.equal((await pagar({ concepto: "basico", operacion: "123456" }, [{ nivel: "consultoria", estado: "pendiente" }])).estado, 409);
+  assert.equal((await pagar({ concepto: "recarga", operacion: "123456" }, [], { suscripcion: () => Promise.resolve(null) })).estado, 409);
+  const gratis = () => Promise.resolve({ nivel: "gratis", estado: "activo", fecha_fin: null });
+  assert.equal((await pagar({ concepto: "recarga", operacion: "123456" }, [], { suscripcion: gratis })).estado, 409);
+  assert.equal((await pedir("/cuenta", "100", dep({ datos: datos({ suscripcion: gratis }) }))).cuerpo.plan, null);
+  for (const cuerpo of [{ concepto: "gratis", operacion: "123456" }, { concepto: "poes:abc", operacion: "123456" }, { concepto: "basico", operacion: "12" }]) {
+    assert.equal((await pagar(cuerpo)).estado, 400);
+  }
+  assert.equal(hechos.length, 2);
+});
+
+Deno.test("la cuenta dice qué plan venció para poder renovarlo", async () => {
+  const vencida = dep({ hoy: () => "2026-01-11" });
+  const { cuerpo } = await pedir("/cuenta", "100", vencida);
+  assert.deepEqual([cuerpo.plan, cuerpo.plan_vencido, cuerpo.vencio], [null, "basico", "2026-01-10"]);
 });

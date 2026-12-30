@@ -107,8 +107,8 @@ export function ingreso(mensaje, codigo, vincular) {
     ? `<p class="separa">o</p><button data-hacer="google">Continuar con Google</button><small>La primera vez te pediremos también el código del bot, para saber cuáles son tus documentos.</small>`
     : "";
   return `<div class="sitio ingreso"><header class="tope">${LOGO_INICIO}${enBot("Abrir el bot", "velo")}</header>
-  <main tabindex="-1"><section><h1>${vincular ? "Falta un paso" : "Entra a tu cuenta"}</h1><p>${
-    vincular ? "Escribe un código del bot para unir tu Google con tu cuenta de RegAlert. Es solo esta vez." : "Usa la misma cuenta con la que hablas con el bot."
+  <main tabindex="-1"><section><h1>${vincular ? "Falta un paso" : "Entra o crea tu cuenta"}</h1><p>${
+    vincular ? "Escribe un código del bot para unir tu Google con tu cuenta de RegAlert. Es solo esta vez." : "Tu cuenta es tu Telegram: no necesitas invitación ni contraseña. Si es tu primera vez, se crea al pedir el código."
   }</p>${mensaje ? `<div class="nota ambar" role="alert"><p>${esc(mensaje)}</p></div>` : ""}
   <ol><li><b>Pide tu código</b><span>Se abre Telegram. Toca <b>Iniciar</b> y el bot te lo envía.</span>${enBot("Pedir código en Telegram", codigo ? "" : "principal", "web")}</li>
   <li><b>Escríbelo aquí</b><form id="ingreso"><label class="oculto" for="codigo">Código de 8 letras y números</label><input id="codigo" name="codigo" value="${esc(codigo)}" placeholder="ABCD-EFGH" maxlength="12" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required><button class="${codigo ? "principal" : ""}">Entrar</button></form></li></ol>${google}</section></main></div>`;

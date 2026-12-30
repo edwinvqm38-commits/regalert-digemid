@@ -11,6 +11,8 @@ import {
   leerSesion,
   leerVinculo,
 } from "./auth.ts";
+import { type Administracion, atenderAdmin } from "./admin.ts";
+import { conceptoPago, type Fila, leerCuerpo, NOMBRES_PLAN, type Pagina, POR_PAGINA, type Rechazar, type Responder } from "./comun.ts";
 import { huellaArchivo, POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes_entrada.ts";
 import { limpiarNombre, MAX_ARCHIVO, MAX_POR_CUENTA, MAX_POR_OBSERVACION, tipoDeArchivo } from "./sustentos.ts";
 import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
@@ -28,13 +30,15 @@ import {
 import { avisoCodigoRepetido, avisoDePago, descripcionPoes } from "../_shared/pago_yape.ts";
 import { leerPerfil, vistaPerfil } from "./perfil.ts";
 import { resumenNormas, vistaBaseLegal } from "./base_legal.ts";
-import { conceptoPoes, normalizarCodigoOperacion, suscripcionVigente } from "../telegram-bot/suscripcion.ts";
-
-// deno-lint-ignore no-explicit-any
-type Fila = Record<string, any>;
-export type Pagina = { filas: Fila[]; total: number };
-
-export const POR_PAGINA = 20;
+import {
+  conceptoPoes,
+  conceptoRecarga,
+  NIVEL_PRECIOS,
+  normalizarCodigoOperacion,
+  RECARGA_CONSULTAS,
+  RECARGA_PRECIO,
+  suscripcionVigente,
+} from "../telegram-bot/suscripcion.ts";
 
 export interface Datos {
   /** Chat dueño del código. Lo borra en la misma operación: sirve una sola vez. */
@@ -82,6 +86,7 @@ export type Dependencias = {
   clienteGoogle: string;
   origenes: string[];
   datos: Datos;
+  admin: Administracion;
   hoy: () => string;
   /** Durante la prueba, únicas cuentas que entran. null: entra cualquier usuario activo. */
   soloCuentas: string[] | null;
@@ -98,19 +103,6 @@ export type Dependencias = {
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const ESTADOS_NORMA = ["vigente", "modificada", "derogada", "derogada_parcialmente", "suspendida", "proyecto", "sin_verificar"];
-const NOMBRES_PLAN: Record<string, string> = {
-  basico: "Básico",
-  consultoria: "Consultoría",
-  empresarial: "Empresarial",
-};
-/** El pago guarda un plan, "poes:<id>" o "recarga:<consultas>". */
-function conceptoPago(nivel: string): string {
-  if (nivel.startsWith("poes:")) return "Revisión de POES";
-  if (nivel.startsWith("recarga:")) return `Recarga de ${nivel.slice("recarga:".length)} consultas`;
-  return `Plan ${NOMBRES_PLAN[nivel] ?? nivel}`;
-}
-
-const MAX_CUERPO = 12_000;
 const MAX_TEXTO = 4000;
 const MAX_EN_BLOQUE = 300;
 const AVISO_PRUEBA = "La web está en prueba y todavía no está abierta para esta cuenta. El bot sigue funcionando igual.";
@@ -153,6 +145,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       if (!cuerpo) return error(400, "Pedido incompleto");
       return await (ruta[0] === "sesion" ? entrarConCodigo : entrarConGoogle)(cuerpo, dep, responder, error);
     }
+    if (ruta[0] === "admin") return await atenderAdmin(request, url, ruta, origen, dep, responder, error);
     const quitaGoogle = request.method === "DELETE" && ruta.length === 1 && ruta[0] === "google";
     const marca = request.method === "POST" && ruta.length === 3 && ruta[0] === "documentos" && ruta[2] === "avance";
     const enSustentos = ruta[0] === "documentos" && ruta[2] === "sustentos";
@@ -161,7 +154,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     const nuevo = request.method === "POST" && ruta.length === 1 && ruta[0] === "documentos";
     const quita = request.method === "DELETE" && enSustentos && ruta.length === 4;
     const enCuenta = request.method === "POST" && ruta.length === 2 && ruta[0] === "cuenta" ? ruta[1] : "";
-    const cuentaValida = ["perfil", "cerrar-sesiones"].includes(enCuenta);
+    const cuentaValida = ["perfil", "cerrar-sesiones", "pago"].includes(enCuenta);
     if (request.method !== "GET" && !cuentaValida && !quitaGoogle && !marca && !sube && !quita && !nuevo && !paga) return error(405, "Método no permitido");
 
     const sesion = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
@@ -184,6 +177,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       await dep.datos.guardarPerfil(chatId, { sesiones_desde: new Date().toISOString() });
       return responder(200, { cerradas: true });
     }
+    if (enCuenta === "pago") return await pagarPlan(request, dep, chatId, usuario, responder, error);
     if (quitaGoogle) {
       await dep.datos.quitarGoogle(chatId);
       return responder(200, { google: false });
@@ -200,7 +194,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         dep.datos.pagos(chatId),
         dep.datos.tieneGoogle(chatId),
       ]);
-      const vigente = suscripcionVigente(suscripcion as never, dep.hoy());
+      const vigente = planPagado(suscripcion, dep.hoy());
       return responder(200, {
         nombre: usuario.nombre ?? null,
         // Solo el final: basta para reconocer la cuenta.
@@ -209,6 +203,11 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         perfil: vistaPerfil(perfil),
         google,
         plan: vigente ? NOMBRES_PLAN[suscripcion!.nivel] ?? suscripcion!.nivel : null,
+        plan_clave: vigente ? suscripcion!.nivel : null,
+        // Lo que tuvo y ya terminó, para ofrecer renovarlo.
+        plan_vencido: !vigente && Object.hasOwn(NOMBRES_PLAN, suscripcion?.nivel ?? "") ? suscripcion!.nivel : null,
+        vencio: vigente ? null : suscripcion?.fecha_fin ?? null,
+        yape: dep.yape,
         plan_vence: vigente ? suscripcion!.fecha_fin : null,
         prueba: usuario.prueba_estado ?? null,
         pagos: pagos.map((p) => ({
@@ -360,17 +359,6 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
   }
 }
 
-async function leerCuerpo(request: Request): Promise<Fila | null> {
-  const crudo = await request.text();
-  if (crudo.length > MAX_CUERPO) return null;
-  try {
-    const cuerpo = JSON.parse(crudo);
-    return cuerpo && typeof cuerpo === "object" ? cuerpo : null;
-  } catch {
-    return null;
-  }
-}
-
 const pagosDe = async (dep: Dependencias, chatId: string, fila: Fila) =>
   (await dep.datos.pagos(chatId)).filter((p) => p.nivel === conceptoPoes(fila.id));
 
@@ -392,6 +380,40 @@ async function reportarPago(
     return error(409, "Ese número de operación ya fue registrado antes. Revísalo o escríbenos por Telegram.");
   }
   const aviso = avisoDePago({ id, chatId, codigo }, usuario, `${descripcionPoes(fila.file_name, precio)}\nReportado desde la web`);
+  await dep.avisarAdministradores(aviso.texto, aviso.teclado);
+  return responder(200, { pago_en_verificacion: true });
+}
+
+/** true con un plan de pago sin vencer. El nivel "gratis" no cuenta: el bot no le usa recargas. */
+const planPagado = (suscripcion: Fila | null, hoy: string) =>
+  Object.hasOwn(NOMBRES_PLAN, suscripcion?.nivel ?? "") && suscripcionVigente(suscripcion as never, hoy);
+
+/** Un plan por 30 días o una recarga. Igual que /suscribirme y /recargar en el bot. */
+async function pagarPlan(
+  request: Request, dep: Dependencias, chatId: string, usuario: Fila, responder: Responder, error: Rechazar,
+): Promise<Response> {
+  const cuerpo = await leerCuerpo(request);
+  const que = String(cuerpo?.concepto ?? "");
+  const recarga = que === "recarga";
+  if (!recarga && !Object.hasOwn(NOMBRES_PLAN, que)) return error(400, "Elige un plan de la lista.");
+  const codigo = normalizarCodigoOperacion(String(cuerpo?.operacion ?? ""));
+  if (!codigo) return error(400, "Escribe el número de operación que te muestra Yape. Solo números, de 6 a 20 cifras.");
+  if (recarga && !planPagado(await dep.datos.suscripcion(chatId), dep.hoy())) {
+    return error(409, "Las recargas son para quienes tienen un plan activo.");
+  }
+  const concepto = recarga ? conceptoRecarga(RECARGA_CONSULTAS) : que;
+  const mismo = (nivel: string) => recarga ? nivel === concepto : Object.hasOwn(NOMBRES_PLAN, nivel);
+  if ((await dep.datos.pagos(chatId)).some((p) => p.estado === "pendiente" && mismo(p.nivel))) {
+    return error(409, "Ya recibimos un pago tuyo y lo estamos verificando. No pagues de nuevo.");
+  }
+  // El monto lo pone el servidor, nunca el navegador.
+  const monto = recarga ? RECARGA_PRECIO : NIVEL_PRECIOS[que];
+  const id = await dep.datos.crearPago(chatId, concepto, monto, codigo);
+  if (!id) {
+    await dep.avisarAdministradores(avisoCodigoRepetido(chatId, codigo));
+    return error(409, "Ese número de operación ya fue registrado antes. Revísalo o escríbenos por Telegram.");
+  }
+  const aviso = avisoDePago({ id, chatId, codigo }, usuario, `<b>${conceptoPago(concepto)}</b> (S/${monto})\nReportado desde la web`);
   await dep.avisarAdministradores(aviso.texto, aviso.teclado);
   return responder(200, { pago_en_verificacion: true });
 }
@@ -466,9 +488,6 @@ async function subirSustento(
   await dep.datos.guardarSustento(sustento, bytes, tipo.mime);
   return responder(200, vistaSustento(sustento));
 }
-
-type Responder = (estado: number, cuerpo: unknown) => Response;
-type Rechazar = (estado: number, mensaje: string) => Response;
 
 /** El aviso deja ver a la dueña o el dueño de la cuenta si entró otra persona. */
 async function abrirSesion(chatId: string, dep: Dependencias, responder: Responder): Promise<Response> {

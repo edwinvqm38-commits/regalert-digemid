@@ -5,6 +5,8 @@
 import { createRemoteJWKSet, type JWTVerifyGetKey, jwtVerify, SignJWT } from "npm:jose@5.9.6";
 
 export const DURACION_SESION_SEGUNDOS = 8 * 60 * 60;
+/** El panel mueve dinero y datos de otras personas: su sesión es corta. */
+export const DURACION_ADMIN_SEGUNDOS = 30 * 60;
 const DURACION_VINCULO_SEGUNDOS = 10 * 60;
 const EMISORES_GOOGLE = ["https://accounts.google.com", "accounts.google.com"];
 export const LARGO_MINIMO_SECRETO = 32;
@@ -46,8 +48,10 @@ export async function idDeGoogle(
   }
 }
 
-// Cada uso tiene su emisor: un vínculo pendiente nunca sirve como sesión.
+// Cada uso tiene su emisor: un vínculo pendiente nunca sirve como sesión, ni una
+// sesión normal como la del administrador.
 const EMISOR_SESION = "regalert-web";
+const EMISOR_ADMIN = "regalert-web-admin";
 const EMISOR_VINCULO = "regalert-web-google";
 
 async function firmar(emisor: string, sujeto: string, segundos: number, secreto: string): Promise<string> {
@@ -77,11 +81,16 @@ async function leer(emisor: string, token: string, secreto: string): Promise<{ s
 export const crearSesion = (chatId: string, secreto: string) =>
   firmar(EMISOR_SESION, chatId, DURACION_SESION_SEGUNDOS, secreto);
 
-/** Chat de la sesión y segundo en que se emitió, o null si falta, venció o fue alterada. */
-export async function leerSesion(autorizacion: string | null, secreto: string) {
+export const crearSesionAdmin = (chatId: string, secreto: string) =>
+  firmar(EMISOR_ADMIN, chatId, DURACION_ADMIN_SEGUNDOS, secreto);
+
+async function leerDe(emisor: string, autorizacion: string | null, secreto: string) {
   const token = autorizacion?.match(/^Bearer (\S+)$/)?.[1];
-  return token ? await leer(EMISOR_SESION, token, secreto) : null;
+  return token ? await leer(emisor, token, secreto) : null;
 }
+/** Chat de la sesión y segundo en que se emitió, o null si falta, venció o fue alterada. */
+export const leerSesion = (autorizacion: string | null, secreto: string) => leerDe(EMISOR_SESION, autorizacion, secreto);
+export const leerSesionAdmin = (autorizacion: string | null, secreto: string) => leerDe(EMISOR_ADMIN, autorizacion, secreto);
 
 export const crearVinculo = (googleId: string, secreto: string) =>
   firmar(EMISOR_VINCULO, googleId, DURACION_VINCULO_SEGUNDOS, secreto);

@@ -4,7 +4,10 @@ import { createClient } from "@supabase/supabase-js";
 import { CLIENTE_GOOGLE, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
 import { COLUMNAS_REPETIDO, dispararWorkflowPoes, elegirRepetido } from "../_shared/poes_entrada.ts";
 import { derivarSecretoSesion } from "./auth.ts";
+import { type Administracion, type DatosAdmin, SITUACIONES } from "./admin.ts";
+import { NOMBRES_PLAN } from "./comun.ts";
 import { atender, type Datos } from "./handler.ts";
+import { guardarPlan, quitarPlan, resolverPago } from "../_shared/pagos.ts";
 
 const claveServicio = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const supabase = createClient(
@@ -240,12 +243,101 @@ const datos: Datos = {
   },
 };
 
+const USUARIO = "telegram_chat_id, nombre, username, telefono, created_at, last_seen_at, botica, ruc, nivel, fecha_inicio, fecha_fin, situacion";
+const PAGO = "id, chat_id, nivel, monto_esperado, codigo_operacion, estado, creado_at, confirmado_at";
+const MINUTOS_RETO = 5;
+
+const datosAdmin: DatosAdmin = {
+  async llaves(chatId) {
+    return exigir(
+      await supabase.from("digemid_web_llaves").select("id, clave_publica, contador, transportes, nombre, creado_en, usado_en")
+        .eq("telegram_chat_id", chatId).order("creado_en"),
+    ) ?? [];
+  },
+  async guardarLlave(chatId, llave) {
+    exigir(await supabase.from("digemid_web_llaves").insert({ ...llave, telegram_chat_id: chatId }));
+  },
+  async usarLlave(chatId, id, contador) {
+    exigir(
+      await supabase.from("digemid_web_llaves").update({ contador, usado_en: new Date().toISOString() })
+        .eq("telegram_chat_id", chatId).eq("id", id),
+    );
+  },
+  async quitarLlave(chatId, id) {
+    exigir(await supabase.from("digemid_web_llaves").delete().eq("telegram_chat_id", chatId).eq("id", id));
+  },
+  async guardarReto(chatId, reto) {
+    const expira_en = new Date(Date.now() + MINUTOS_RETO * 60_000).toISOString();
+    exigir(await supabase.from("digemid_web_retos").upsert({ telegram_chat_id: chatId, reto, expira_en }));
+  },
+  async tomarReto(chatId) {
+    const fila = exigir(
+      await supabase.from("digemid_web_retos").delete().eq("telegram_chat_id", chatId).select("reto, expira_en").maybeSingle(),
+    );
+    return fila && Date.parse(fila.expira_en) > Date.now() ? fila.reto : null;
+  },
+  async situaciones() {
+    const cuentas = await Promise.all(SITUACIONES.map(async (s) => {
+      const { count, error } = await supabase.from("digemid_web_usuarios_v").select("telegram_chat_id", { count: "exact", head: true }).eq("situacion", s);
+      if (error) throw new Error(error.message);
+      return [s, count ?? 0] as const;
+    }));
+    return Object.fromEntries(cuentas);
+  },
+  async usuarios(busqueda, situacion, desde, hasta) {
+    let consulta = supabase.from("digemid_web_usuarios_v").select(USUARIO, { count: "exact" });
+    if (situacion) consulta = consulta.eq("situacion", situacion);
+    if (busqueda) {
+      consulta = consulta.or(["nombre", "username", "telefono", "botica", "ruc", "telegram_chat_id"].map((c) => `${c}.ilike."%${busqueda}%"`).join(","));
+    }
+    const { data, count, error } = await consulta
+      .order("last_seen_at", { ascending: false, nullsFirst: false }).order("telegram_chat_id").range(desde, hasta);
+    if (error) throw new Error(error.message);
+    return { filas: data ?? [], total: count ?? 0 };
+  },
+  async ficha(chatId) {
+    return exigir(await supabase.from("digemid_web_usuarios_v").select(USUARIO).eq("telegram_chat_id", chatId).maybeSingle());
+  },
+  async pagosDeTodos(estado, desde, hasta) {
+    let consulta = supabase.from("digemid_pagos_yape").select(PAGO, { count: "exact" });
+    if (estado) consulta = consulta.eq("estado", estado);
+    // Lo que espera respuesta, del más antiguo al más nuevo.
+    const { data, count, error } = await consulta.order("creado_at", { ascending: estado === "pendiente" }).order("id").range(desde, hasta);
+    if (error) throw new Error(error.message);
+    const chats = [...new Set((data ?? []).map((p) => p.chat_id))];
+    const personas = chats.length
+      ? exigir(await supabase.from("digemid_bot_usuarios").select("telegram_chat_id, nombre, telefono").in("telegram_chat_id", chats)) ?? []
+      : [];
+    const quien = new Map(personas.map((u) => [u.telegram_chat_id, { nombre: u.nombre, telefono: u.telefono }]));
+    return { filas: (data ?? []).map((p) => ({ ...p, ...quien.get(p.chat_id) })), total: count ?? 0 };
+  },
+  async cobradoDesde(fecha) {
+    let suma = 0;
+    for (let desde = 0;; desde += 1000) {
+      const parte = exigir(
+        await supabase.from("digemid_pagos_yape").select("monto_esperado").eq("estado", "confirmado").gte("confirmado_at", fecha)
+          .order("id").range(desde, desde + 999),
+      ) ?? [];
+      suma += parte.reduce((total, p) => total + Number(p.monto_esperado), 0);
+      if (parte.length < 1000) return suma;
+    }
+  },
+  async registro() {
+    return exigir(
+      await supabase.from("digemid_web_admin_registro").select("accion, creado_en").order("id", { ascending: false }).limit(15),
+    ) ?? [];
+  },
+  async anotar(chatId, accion) {
+    exigir(await supabase.from("digemid_web_admin_registro").insert({ telegram_chat_id: chatId, accion }));
+  },
+};
+
 const administradores = (Deno.env.get("ADMIN_CHAT_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean);
 
 const yapeNumero = Deno.env.get("YAPE_NUMERO") ?? "";
 
-/** Un aviso que no llega no debe impedir lo que la persona vino a hacer. */
-async function avisar(chat_id: string, texto: string, teclado?: Record<string, unknown>): Promise<void> {
+async function enviar(chat_id: string, texto: string, teclado?: Record<string, unknown>): Promise<void> {
+  let estado = 0;
   try {
     const r = await fetch(`https://api.telegram.org/bot${Deno.env.get("TELEGRAM_BOT_TOKEN") ?? ""}/sendMessage`, {
       method: "POST",
@@ -253,16 +345,57 @@ async function avisar(chat_id: string, texto: string, teclado?: Record<string, u
       body: JSON.stringify({ chat_id, text: texto, parse_mode: "HTML", reply_markup: teclado }),
       signal: AbortSignal.timeout(8000),
     });
-    if (!r.ok) console.error("WEB_AVISO_ERROR:", r.status);
-  } catch (fallo) {
-    // Sin el mensaje del error: puede traer la dirección, que lleva la clave del bot.
-    console.error("WEB_AVISO_ERROR:", fallo instanceof Error ? fallo.name : "desconocido");
+    estado = r.status;
+    if (r.ok) return;
+  } catch {
+    // Sin el error original: puede traer la dirección, que lleva la clave del bot.
   }
+  throw new Error(`Telegram no recibió el aviso (${estado})`);
 }
+
+/** Un aviso que no llega no debe impedir lo que la persona vino a hacer. */
+const avisar = (chat_id: string, texto: string, teclado?: Record<string, unknown>) =>
+  enviar(chat_id, texto, teclado).catch((fallo) => console.error("WEB_AVISO_ERROR:", fallo.message));
 
 async function avisarAdministradores(texto: string, teclado?: Record<string, unknown>): Promise<void> {
   for (const id of administradores) await avisar(id, texto, teclado);
 }
+
+const hoy = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date());
+const soporte = Deno.env.get("SOPORTE_CONTACTO");
+/** Las reglas de pago responden con el formato de Telegram; la web lo muestra como texto. */
+const sinFormato = (html: string) =>
+  html.replace(/<[^>]+>/g, "").replace(/^[^\p{L}]+/u, "").replace(/\s+/g, " ")
+    .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&").trim();
+
+const admin: Administracion = {
+  datos: datosAdmin,
+  async resolverPago(pagoId, aprobar, quien) {
+    let avisado = true;
+    const r = await resolverPago(supabase, {
+      pagoId, aprobar, admin: quien, hoy: hoy(),
+      soporte: soporte ? `escríbenos a ${soporte.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}` : "contáctanos",
+      avisarCliente: (chatId, texto) =>
+        enviar(chatId, texto).catch((fallo) => {
+          avisado = false;
+          throw fallo;
+        }),
+      iniciarRevision: () => dispararWorkflowPoes("digemid-poes-revisar-confirmados.yml"),
+    });
+    return { ok: r.ok, mensaje: sinFormato(r.mensaje), concepto: r.concepto, chatId: r.chatId, fechaFin: r.fechaFin, avisado };
+  },
+  async guardarPlan(chatId, nivel, dias) {
+    const { fechaFin, error } = await guardarPlan(supabase, { chatId, nivel, dias, hoy: hoy(), metodoPago: "panel" });
+    if (error) throw new Error(error.message);
+    await avisar(chatId, `✅ Tu plan <b>${NOMBRES_PLAN[nivel]}</b> está activo hasta el <b>${fechaFin.split("-").reverse().join("/")}</b>.`);
+    return { ok: true, mensaje: `Plan ${NOMBRES_PLAN[nivel]} activo hasta el ${fechaFin.split("-").reverse().join("/")}.` };
+  },
+  async quitarPlan(chatId) {
+    const { error } = await quitarPlan(supabase, { chatId });
+    if (error) throw new Error(error.message);
+    return { ok: true, mensaje: "Plan quitado." };
+  },
+};
 
 const dependencias = {
   secretoSesion: await derivarSecretoSesion(claveServicio),
@@ -274,7 +407,8 @@ const dependencias = {
   avisarAdministradores,
   avisarPersona: avisar,
   datos,
-  hoy: () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date()),
+  hoy,
+  admin,
 };
 
 Deno.serve((request) => atender(request, dependencias));

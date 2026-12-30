@@ -649,19 +649,9 @@ def _line_to_text(words: list[dict]) -> str:
     if not words:
         return ""
     ordered = sorted(words, key=lambda item: item["left"])
-    chunks: list[str] = []
-    last_right = None
-    for word in ordered:
-        token = word["text"]
-        if not token:
-            continue
-        if chunks and last_right is not None:
-            gap = word["left"] - last_right
-            if gap > max(8, word["height"] * 0.45):
-                chunks.append(" ")
-        chunks.append(token)
-        last_right = word["right"]
-    return normalize_text("".join(chunks))
+    # Tesseract ya entrega palabras separadas: siempre va un espacio entre ellas. Decidirlo por
+    # la distancia en pixeles pegaba palabras ("Sedebe contar enformafisica").
+    return normalize_text(" ".join(word["text"] for word in ordered if word["text"]))
 
 
 def _looks_like_index_line(words: list[dict]) -> bool:

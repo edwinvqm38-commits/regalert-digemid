@@ -548,3 +548,30 @@ main > .tarjeta + .tarjeta { margin-top: 18px; }
   #chat-plan p:nth-child(4) { animation-delay: .45s; }
   @keyframes subir { from { opacity: 0; transform: translateY(18px); } }
 }
+
+/* Pagos del panel: tabla en pantalla ancha, fichas en el celular. */
+.cifras.tres { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.herramientas > .fecha { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.herramientas .fecha input { width: auto; }
+.captura { display: grid; gap: 4px; flex: 1 1 100%; font-size: 14px; }
+.pagos { width: 100%; border-collapse: collapse; font-size: 14px; }
+.pagos th, .pagos td { padding: 12px 10px; text-align: left; vertical-align: top; }
+.pagos th { font-weight: 600; white-space: nowrap; }
+.pagos tbody tr { border-top: 1px solid var(--line); }
+.pagos small { display: block; }
+.pagos .acciones { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 1180px) {
+  .pagos thead { display: none; }
+  .pagos, .pagos tbody, .pagos tr, .pagos td { display: block; }
+  .pagos tr { padding: 10px 6px; }
+  .pagos td { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; padding: 5px 10px; }
+  .pagos td::before { content: attr(data-t); font-weight: 600; }
+  .pagos td > a + small { grid-column: 2; }
+}
+@media (max-width: 640px) {
+  .cifras.tres { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .cifras.tres a { padding: 10px; }
+  .cifras.tres b { font-size: 22px; }
+  .herramientas > .fecha { flex: 1 1 45%; }
+  .herramientas .fecha input { flex: 1; min-width: 0; }
+}

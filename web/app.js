@@ -1,7 +1,8 @@
 // Web de RegAlert: muestra lo que ya hay, deja levantar las observaciones de un
 // manual y envía al bot de Telegram para subir o pagar.
-import { accionesPanel, darPlan, panel } from "./admin.js";
+import { accionesPanel, capturaDelPanel, darPlan, panel } from "./admin.js";
 import { prepararArchivo } from "./archivos.js";
+import { botonCaptura, prepararCaptura, subirCaptura } from "./capturas.js";
 import { manualEnWord, patronDe } from "./exportar.js";
 import { aro, envase, HOJA } from "./dibujos.js";
 import { enBot, esc, externo, icono, LOGO, marca } from "./piezas.js";
@@ -244,7 +245,7 @@ function notaDeEstado(d) {
 /** Los dos pasos de un pago. `concepto` dice qué plan es; en un documento no hace falta. */
 const pasosYape = (yape, monto, ruta, concepto = "") =>
   `<li>Yapea <b>${soles(monto)}</b> a este número:<div class="yape"><b>${esc(yape.numero)}</b><button data-hacer="copiar-yape" data-numero="${esc(yape.numero.replace(/\s/g, ""))}">Copiar</button>${yape.titular ? `<small>A nombre de ${esc(yape.titular)}</small>` : ""}</div></li>
-  <li><label for="operacion">Escribe el número de operación que te muestra Yape:</label><form id="pago" data-ruta="${esc(ruta)}" data-concepto="${esc(concepto)}"><input id="operacion" name="operacion" inputmode="numeric" autocomplete="off" maxlength="30" placeholder="000123456" required><button class="principal">Enviar pago</button></form></li>`;
+  <li><label for="operacion">Escribe el número de operación que te muestra Yape:</label><form id="pago" data-ruta="${esc(ruta)}" data-concepto="${esc(concepto)}"><input id="operacion" name="operacion" inputmode="numeric" autocomplete="off" maxlength="30" placeholder="000123456" required><label class="captura">Captura de tu Yape (opcional, ayuda a verificar antes)<input type="file" name="captura" accept="image/*"></label><button class="principal">Enviar pago</button></form></li>`;
 
 const pagoDeRevision = (d) =>
   `<section class="tarjeta pago"><div>${
@@ -778,7 +779,9 @@ async function cuenta() {
       c.google ? `<div class="fila"><span class="cuadro azul">${icono("candado")}</span><span><b>También entras con Google</b><small>No guardamos tu correo.</small></span><button data-hacer="quitar-google">Quitar</button></div>` : ""
     }<div class="relleno"><ul class="lista"><li>${icono("ok")}<span>Cada código sirve una vez y vence en 10 minutos.</span></li><li>${icono("ok")}<span>La sesión se cierra sola a las 8 horas.</span></li><li>${icono("ok")}<span>El bot te avisa cada vez que alguien entra.</span></li><li>${icono("ok")}<span>Activa la verificación en dos pasos en los ajustes de Telegram.</span></li></ul><button data-hacer="cerrar-sesiones">${icono("salir")}Cerrar en todos los equipos</button></div></section></div></div>
     <h2 class="corte" id="planes">Planes por 30 días</h2><div class="planes">${planes}</div><section class="tarjeta"><header><h2>Pagos</h2></header>${
-      c.pagos.map((p) => `<div class="fila"><span><b>${esc(p.concepto)}</b><small>${fecha(p.fecha)}${p.operacion ? `, operación ${esc(p.operacion)}` : ""}</small></span>${marca(p.estado === "confirmado" ? "Confirmado" : p.estado === "rechazado" ? "Rechazado" : "Por verificar", p.estado === "confirmado" ? "verde" : p.estado === "rechazado" ? "rojo" : "ambar")}<strong>${soles(p.monto)}</strong></div>`).join("") ||
+      c.pagos.map((p) => `<div class="fila"><span><b>${esc(p.concepto)}</b><small>${fecha(p.fecha)}${p.operacion ? `, operación ${esc(p.operacion)}` : ""}${p.captura ? ", con captura" : ""}</small></span>${
+        p.id && p.estado === "pendiente" ? botonCaptura(p.captura ? "Cambiar captura" : "Adjuntar captura", `data-captura="${esc(p.id)}"`) : ""
+      }${marca(p.estado === "confirmado" ? "Confirmado" : p.estado === "rechazado" ? "Rechazado" : "Por verificar", p.estado === "confirmado" ? "verde" : p.estado === "rechazado" ? "rojo" : "ambar")}<strong>${soles(p.monto)}</strong></div>`).join("") ||
       vacio("Sin pagos", "Cuando pagues un plan o una revisión, aparecerá aquí.")
     }</section>`;
 }
@@ -1052,10 +1055,14 @@ document.addEventListener("submit", async (evento) => {
   if (evento.target.id === "pago") {
     await intentar(async () => {
       const { ruta, concepto } = evento.target.dataset;
-      await pedir(ruta, { operacion: evento.target.operacion.value, ...(concepto && { concepto }) });
+      // Primero la foto: si no sirve, se avisa antes de reportar el pago.
+      const elegida = evento.target.captura.files[0];
+      const foto = elegida && await prepararCaptura(elegida);
+      const { pago } = await pedir(ruta, { operacion: evento.target.operacion.value, ...(concepto && { concepto }) });
+      const subida = !foto || await subirCaptura(pago, foto).then(() => true, () => false);
       if (concepto) location.hash = "cuenta";
       else await pintar();
-      avisar("Recibimos tu pago. Te avisaremos por Telegram cuando lo verifiquemos.");
+      avisar(subida ? "Recibimos tu pago. Te avisaremos por Telegram cuando lo verifiquemos." : "Recibimos tu pago, pero la captura no se subió. Agrégala desde Mi cuenta.");
     });
     boton.disabled = false;
     return;
@@ -1088,6 +1095,19 @@ document.addEventListener("click", ({ target }) => {
 });
 document.addEventListener("change", ({ target }) => {
   if (target.id === "estado") irConFiltros({ estado: target.value });
+  // El mes y el rango de fechas se excluyen: elegir uno limpia el otro.
+  if (target.dataset.filtro) {
+    const limpia = target.dataset.filtro === "mes" ? { desde: "", hasta: "" } : /desde|hasta/.test(target.dataset.filtro) ? { mes: "" } : {};
+    irConFiltros({ ...limpia, [target.dataset.filtro]: target.value });
+  }
+  if (target.dataset.captura && target.files.length) {
+    intentar(async () => {
+      await subirCaptura(target.dataset.captura, await prepararCaptura(target.files[0]));
+      await pintar();
+      avisar("Captura guardada");
+    });
+  }
+  if (target.dataset.capturaAdmin && target.files.length) intentar(() => capturaDelPanel(target, pintar, avisar));
   if (target.dataset.poes !== undefined && target.files.length) intentar(() => subirDocumento(target));
   if (target.dataset.sustento && target.files.length) intentar(() => subirSustentos(target));
   if (target.dataset.vista === "agrupar") cambiarVista({ agrupar: target.value });

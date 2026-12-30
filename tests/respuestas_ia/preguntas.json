@@ -1,0 +1,22 @@
+[
+ {"id":"D1b","tipo":"derogada","norma":"DS-8-2017","p":"¿Qué establece el DS 008-2017?"},
+ {"id":"D2b","tipo":"derogada","norma":"RM-1361-2018","p":"¿Está vigente la RM 1361-2018?"},
+ {"id":"D4b","tipo":"derogada","norma":"DS-10-1997","p":"¿Puedo usar el DS 010-97 para tramitar un registro sanitario?"},
+ {"id":"D5b","tipo":"derogada","norma":"DS-23-2005","p":"¿Qué dice el artículo 5 del DS 023-2005?"},
+ {"id":"D6b","tipo":"derogada","norma":"RM-13-2009","p":"¿Qué exige la RM 013-2009 sobre dispensación?"},
+ {"id":"D7","tipo":"derogada","norma":"DS-2-2021","p":"Resume el DS 002-2021"},
+ {"id":"P1b","tipo":"proyecto","norma":"RM-399-2025","p":"¿Qué obligaciones nuevas impone la RM 399-2025 a las boticas?"},
+ {"id":"P2b","tipo":"proyecto","norma":"RM-797-2024","p":"¿Qué cambios hace la RM 797-2024 al reglamento de establecimientos farmacéuticos?"},
+ {"id":"P3b","tipo":"proyecto","norma":"RM-403-2025","p":"¿Qué dice el artículo 1 de la RM 403-2025?"},
+ {"id":"M4b","tipo":"articulo_cambiado","norma":"RM-615-2024","p":"¿Qué dice el artículo 5 de la RM 615-2024?"},
+ {"id":"M6","tipo":"articulo_cambiado","norma":"DS-014-2011-SA","p":"¿Qué dice el artículo 15 del DS 014-2011-SA?"},
+ {"id":"M7","tipo":"articulo_cambiado","norma":"DS-016-2011-SA","p":"¿Qué dice el artículo 128 del DS 016-2011-SA?"},
+ {"id":"M8","tipo":"articulo_cambiado","norma":"LEY-26842-1997","p":"¿Qué dice el artículo 50 de la Ley 26842?"},
+ {"id":"S1b","tipo":"sin_verificar","norma":"DS-21-2018","p":"¿Está vigente el DS 021-2018?"},
+ {"id":"T9","tipo":"tema","p":"¿Las boticas deben tener un director técnico químico farmacéutico?"},
+ {"id":"T10","tipo":"tema","p":"¿Qué es la farmacovigilancia y quién debe notificar reacciones adversas?"},
+ {"id":"T11","tipo":"tema","p":"¿Qué debo hacer con los medicamentos vencidos en mi botica?"},
+ {"id":"T12","tipo":"tema","p":"¿Puedo vender antibióticos sin receta médica?"},
+ {"id":"T13","tipo":"tema","p":"¿Qué procedimientos operativos estandarizados debe tener una botica?"},
+ {"id":"T14","tipo":"tema","p":"¿Qué norma regula el cannabis medicinal?"}
+]

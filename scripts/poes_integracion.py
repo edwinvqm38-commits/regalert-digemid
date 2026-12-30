@@ -140,9 +140,19 @@ def verificar_enlaces(urls: list[str], max_hilos: int = 8) -> dict[str, bool]:
         return dict(zip(unicas, pool.map(_enlace_abre, unicas)))
 
 
-# Normas que el buscador general no debe traer al revisar un POES de botica: regulan otros
-# establecimientos (RM-1053-2020: farmacovigilancia de droguerias, laboratorios y almacenes).
-NORMAS_NO_APLICAN_BOTICA = frozenset({"RM-1053-2020"})
+# Normas que el buscador general no debe traer al revisar un POES de botica: segun su propio
+# ambito de aplicacion regulan otros establecimientos o actividades.
+NORMAS_NO_APLICAN_BOTICA = frozenset({
+    "RM-1053-2020",  # farmacovigilancia de droguerias, laboratorios y almacenes
+    "DS-21-2018",    # manufactura: laboratorios que fabrican productos farmaceuticos
+    "RM-779-2019",   # guia de inspeccion de manufactura
+    "DS-17-2018",    # laboratorios de control de calidad
+    "RM-506-2019",   # guia de inspeccion de laboratorios de control de calidad
+    "RM-203-2024",   # mezclas parenterales en establecimientos de salud del III nivel
+    "DS-21-2017",    # ensayos clinicos
+    "DS-5-2019",     # cannabis medicinal: solo quien tiene licencia para ese uso
+    "DS-26-2019",    # stock de genericos (arts. 18 a 23): su base, la 4a disposicion del DU 007-2019, vencio
+})
 
 
 def buscar_normas_reales(supabase, texto: str, limite: int = 8) -> list[dict]:
@@ -155,7 +165,7 @@ def buscar_normas_reales(supabase, texto: str, limite: int = 8) -> list[dict]:
         return []
 
     try:
-        filas = supabase.rpc("buscar_paginas_texto", {"query_texto": query, "limite": limite * 2}).execute().data or []
+        filas = supabase.rpc("buscar_paginas_texto", {"query_texto": query, "limite": limite * 4}).execute().data or []
     except Exception:
         logger.exception("buscar_paginas_texto fallo para POES")
         return []

@@ -403,8 +403,13 @@ function pintarArreglo() {
     : ["derogada", "proyecto", "suspendida"].includes(o.norma_estado)
       ? `<div class="nota ambar"><p><b>Comprueba esta norma.</b> En nuestra base figura como ${ESTADOS_NORMA[o.norma_estado].toLowerCase()}.</p></div>`
       : "";
+  const avisoMicro = o.microempresa === "exonerada"
+    ? `<div class="nota azul"><p><b>No le toca a tu botica.</b> En Mi cuenta indicaste que es microempresa, y esta obligación no las alcanza (Ley 29459, artículo 27.4). <a href="#cuenta">Cambiar</a></p></div>`
+    : o.microempresa
+      ? `<div class="nota ambar"><p><b>¿Tu botica es microempresa?</b> Si lo es, esta obligación no le toca. <a href="#cuenta">Indícalo en Mi cuenta</a></p></div>`
+      : "";
   caja.innerHTML = `<header><button class="cerrar" data-hacer="cerrar-arreglo">Volver a la lista</button><div class="marcas">${marca(`Prioridad ${prioridad.toLowerCase()}`, tono)}${cerrada ? marca(ESTADO_OBS[o.estado][0], TONO_OBS[o.estado]) : ""}<small>${esc([o.procedimiento, plazo.toLowerCase()].filter(Boolean).join(", "))}</small></div><b>${lugar >= 0 ? `${lugar + 1} de ${orden.length}` : ""}</b>${mover(-1, "Anterior", "atras")}${mover(1, "Siguiente", "")}</header>
-  <div class="cuerpo"><div class="hacer"><h2>${esc(o.descripcion)}</h2>${o.accion ? `<p>${esc(o.accion)}</p>` : ""}${avisoNorma}
+  <div class="cuerpo"><div class="hacer"><h2>${esc(o.descripcion)}</h2>${o.accion ? `<p>${esc(o.accion)}</p>` : ""}${avisoNorma}${avisoMicro}
     <section><h3>${reemplaza ? "Cambia este texto en tu manual" : "Agrega este texto a tu manual"}</h3>${
       reemplaza ? `<small>Dice</small><p class="dice">${esc(o.texto_actual)}</p>` : ""
     }<label for="texto">${reemplaza ? "Debe decir" : `Va al final ${final ? `de la página ${final}` : "del manual"}`}</label><textarea id="texto" rows="${Math.max(5, Math.ceil(escrito.length / 52))}" maxlength="4000">${esc(escrito)}</textarea>${
@@ -419,7 +424,7 @@ function pintarArreglo() {
     <div class="mesa"><div><span>Tu manual</span><span class="numero"></span></div><div class="hoja" tabindex="0" aria-label="Texto de la página"></div></div></div>
   <footer>${
     cerrada
-      ? `<button class="principal" data-hacer="siguiente">Seguir con la siguiente</button><button data-hacer="resolver" data-a="texto">Guardar el texto</button><button data-hacer="resolver" data-a="pendiente">Volver a pendiente</button>`
+      ? `<button class="principal" data-hacer="siguiente">Seguir con la siguiente</button><button data-hacer="resolver" data-a="texto">Guardar el texto</button>${o.microempresa === "exonerada" ? "" : `<button data-hacer="resolver" data-a="pendiente">Volver a pendiente</button>`}`
       : `<button class="principal" data-hacer="resolver" data-a="texto">Usar este texto y seguir</button><button data-hacer="resolver" data-a="levantada">Ya está resuelto</button><button data-hacer="resolver" data-a="por_confirmar">Por confirmar</button><button data-hacer="resolver" data-a="no_aplica">No aplica</button>`
   }</footer>`;
   cargarPagina();
@@ -738,6 +743,8 @@ const CAMPOS_PERFIL = [
   ["colegiatura", "N.º de colegiatura (CQFP)", 'inputmode="numeric" maxlength="12" pattern="[0-9]{3,12}" title="Solo números"'],
 ];
 
+const MICROEMPRESA = [["", "No lo sé"], ["si", "Sí, está calificada como microempresa"], ["no", "No"]];
+
 async function cuenta() {
   const c = await pedir("/cuenta");
   const porVerificar = c.pagos.find((p) => p.estado === "pendiente" && p.concepto.startsWith("Plan"));
@@ -746,7 +753,8 @@ async function cuenta() {
     const accion = porVerificar ? "" : `<a class="boton ${actual || !c.plan ? "principal" : ""}" href="#pagar/${clave}">${actual ? "Renovar 30 días" : c.plan ? "Cambiar a este plan" : "Pagar con Yape"}</a>`;
     return `<section class="tarjeta plan ${actual ? "actual" : ""}"><b>${nombre}${actual ? ` ${marca("Tu plan", "azul")}` : ""}</b><strong>S/ ${precio}</strong><p>${para}. ${incluye[0]}.</p>${accion}</section>`;
   }).join("");
-  const llenos = CAMPOS_PERFIL.filter(([k]) => c.perfil[k]).length;
+  const llenos = CAMPOS_PERFIL.filter(([k]) => c.perfil[k]).length + (c.perfil.microempresa ? 1 : 0);
+  const campos = CAMPOS_PERFIL.length + 1;
   const quedan = diasQueQuedan(c);
   const vencido = PLANES.find((p) => p.clave === c.plan_vencido);
   const vence = c.plan_vence
@@ -758,9 +766,11 @@ async function cuenta() {
     ? `<div class="acciones"><a class="boton ${quedan !== null && quedan <= 5 ? "principal" : ""}" href="#pagar/${esc(c.plan_clave)}">Renovar 30 días</a><a class="boton" href="#pagar/recarga">Recargar ${RECARGA.consultas} consultas</a></div>`
     : vencido ? `<a class="boton principal" href="#pagar/${vencido.clave}">Renovar plan ${vencido.nombre}</a>` : "";
   return cabecera("Mi cuenta", `${c.nombre ? `${esc(c.nombre)}. ` : ""}Los datos de tu botica salen en el manual corregido.`) +
-    `<div class="dos mi-cuenta"><section class="tarjeta"><header><h2>Datos de tu botica</h2>${marca(`${llenos} de ${CAMPOS_PERFIL.length} completos`, llenos === CAMPOS_PERFIL.length ? "verde" : "ambar")}</header><form id="perfil" class="relleno">${
+    `<div class="dos mi-cuenta"><section class="tarjeta"><header><h2>Datos de tu botica</h2>${marca(`${llenos} de ${campos} completos`, llenos === campos ? "verde" : "ambar")}</header><form id="perfil" class="relleno">${
       CAMPOS_PERFIL.map(([k, t, otros]) => `<label>${t}<input name="${k}" value="${esc(c.perfil[k])}" ${otros}></label>`).join("")
-    }<button class="principal">Guardar datos</button></form></section>
+    }<label class="ancho">¿Tu establecimiento es microempresa?<select name="microempresa">${
+      MICROEMPRESA.map(([k, t]) => `<option value="${k}" ${(c.perfil.microempresa ?? "") === k ? "selected" : ""}>${t}</option>`).join("")
+    }</select><small>A una microempresa no le toca tener disponible el 30 % en genéricos. Es microempresa si vende hasta 150 UIT al año; confírmalo con tu contador o en el REMYPE.</small></label><button class="principal">Guardar datos</button></form></section>
     <div class="pila"><section class="tarjeta"><header><h2>Tu plan</h2></header><div class="fila"><span class="cuadro azul">${icono("cuenta")}</span><span><b>${c.plan ? `Plan ${esc(c.plan)}` : "Sin plan activo"}</b><small>${esc(vence)}</small></span></div>${estadoPlan ? `<div class="relleno">${estadoPlan}</div>` : ""}</section>${
       c.administrador ? `<section class="tarjeta"><header><h2>Administración</h2></header><div class="relleno"><p>Verifica pagos y gestiona los planes de tus usuarios.</p><a class="boton principal" href="#admin">${icono("candado")}Abrir el panel</a></div></section>` : ""
     }

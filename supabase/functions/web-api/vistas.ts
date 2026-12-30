@@ -71,6 +71,16 @@ const NORMAS_AJENAS: Record<string, string> = {
   "DS-26-2019": "una obligación sobre genéricos cuya base legal ya venció",
 };
 
+/** Tener disponible el 30 % en genéricos no alcanza a las microempresas: Ley 29459, art. 27.4
+ * (Ley 32033), y DS 014-2011-SA, art. 32-A (DS 020-2024-SA). Ofrecer alternativas genéricas al
+ * dispensar (art. 49) sí les toca: si la observación habla de eso, no se toma como exonerada. */
+function exoneraMicroempresa(h: Fila): boolean {
+  if (!/^(DS-0?20-2024|DS-0?14-2011|LEY-29459|LEY-32033)\b/i.test(h.norma_ref ?? "")) return false;
+  const descripcion = String(h.descripcion ?? "");
+  if (/ofre(cer|zca|ce)|inducir|precios/i.test(descripcion)) return false;
+  return /\b(32\s?-\s?A|27\.4)\b/i.test(h.articulo ?? "") || (/\b30\s?%/.test(descripcion) && /gen[eé]ric/i.test(descripcion));
+}
+
 /** El análisis corta los textos muy largos y termina en puntos suspensivos. */
 export const textoCortado = (valor: string | null) => /(…|\.\.\.)\s*$/.test(valor ?? "");
 
@@ -82,14 +92,18 @@ function ultimaPagina(h: Fila, procedimientos: Fila[]): number | null {
 
 /** `i` es la posición en el reporte guardado: identifica la observación aunque aquí cambie el orden. */
 export function vistaObservaciones(
-  reporteIa: Fila | null | undefined, avance?: Fila | null, procedimientos: Fila[] = [], normas: Fila[] = [],
+  reporteIa: Fila | null | undefined, avance?: Fila | null, procedimientos: Fila[] = [], normas: Fila[] = [], microempresa: boolean | null = null,
 ) {
   const porClave = new Map(normas.map((n) => [n.document_key, n]));
   return lista(reporteIa?.hallazgos)
     .map((h) => h as Fila)
-    .map((h, i) => ({
+    .map((h) => ({ h, solo: microempresa !== false && exoneraMicroempresa(h) }))
+    .map(({ h, solo }, i) => ({
       i,
-      estado: ESTADOS_OBSERVACION.includes(avance?.web?.[i]) ? avance!.web[i] as string : "pendiente",
+      // Lo que la persona marcó manda sobre lo que dice su perfil.
+      estado: ESTADOS_OBSERVACION.includes(avance?.web?.[i]) ? avance!.web[i] as string : solo && microempresa ? "no_aplica" : "pendiente",
+      /** "exonerada": no le toca. "por_indicar": depende de un dato que falta en el perfil. */
+      microempresa: solo ? microempresa ? "exonerada" : "por_indicar" : null,
       procedimiento: texto(h.procedimiento),
       severidad: h.severidad in ORDEN_SEVERIDAD ? h.severidad as string : "baja",
       descripcion: texto(h.descripcion) ?? "Observación sin descripción",
@@ -119,8 +133,8 @@ export function vistaObservaciones(
 }
 
 /** Cuánto falta levantar. Cuenta lo respaldado por la norma; si no hay, lo demás. */
-export function resumenAvance(reporteIa: Fila | null | undefined, avance?: Fila | null) {
-  const todas = vistaObservaciones(reporteIa, avance);
+export function resumenAvance(reporteIa: Fila | null | undefined, avance?: Fila | null, microempresa: boolean | null = null) {
+  const todas = vistaObservaciones(reporteIa, avance, [], [], microempresa);
   const respaldadas = todas.filter((o) => o.respaldada);
   const cuentan = (respaldadas.length ? respaldadas : todas).filter((o) => o.estado !== "no_aplica");
   const levantadas = cuentan.filter((o) => o.estado === "levantada").length;
@@ -160,12 +174,12 @@ export function vistaDocumento(f: Fila) {
 }
 
 /** `anterior`: la versión previa revisada, o el documento al que este es igual. */
-export function vistaDetalle(f: Fila, anterior: Fila | null = null, normas: Fila[] = []) {
+export function vistaDetalle(f: Fila, anterior: Fila | null = null, normas: Fila[] = [], microempresa: boolean | null = null) {
   const m: Fila = f.reporte_mecanico ?? {};
   const revisado = f.estado === "revisado";
   const comparacion = revisado && anterior && !f.igual_a ? compararVersiones(f, anterior) : null;
   const observaciones = revisado
-    ? vistaObservaciones(f.reporte_ia, f.avance, lista(m.procedimientos) as Fila[], normas).map((o) => ({ ...o, comparacion: comparacion?.marcas[o.i] ?? null }))
+    ? vistaObservaciones(f.reporte_ia, f.avance, lista(m.procedimientos) as Fila[], normas, microempresa).map((o) => ({ ...o, comparacion: comparacion?.marcas[o.i] ?? null }))
     : [];
   return {
     ...vistaDocumento(f),
@@ -187,7 +201,7 @@ export function vistaDetalle(f: Fila, anterior: Fila | null = null, normas: Fila
       id: anterior.id,
       nombre: anterior.file_name,
       revisado: anterior.ultima_revision_ia_en ?? null,
-      ...(anterior.estado === "revisado" ? resumenAvance(anterior.reporte_ia, anterior.avance) : {}),
+      ...(anterior.estado === "revisado" ? resumenAvance(anterior.reporte_ia, anterior.avance, microempresa) : {}),
     },
     resueltas: comparacion?.resueltas ?? null,
     sin_revisar: revisado ? lista(f.reporte_ia?.errores).length : 0,

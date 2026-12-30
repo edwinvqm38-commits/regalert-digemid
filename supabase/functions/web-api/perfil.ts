@@ -14,8 +14,11 @@ export function rucValido(ruc: string): boolean {
   return (11 - (suma % 11)) % 10 === Number(ruc[10]);
 }
 
-export const vistaPerfil = (fila: Fila | null) =>
-  Object.fromEntries(Object.keys(LARGOS).map((campo) => [campo, fila?.[campo] ?? null]));
+export const vistaPerfil = (fila: Fila | null): Fila => ({
+  ...Object.fromEntries(Object.keys(LARGOS).map((campo) => [campo, fila?.[campo] ?? null])),
+  /** null: aún no lo indica. */
+  microempresa: fila?.microempresa === true ? "si" : fila?.microempresa === false ? "no" : null,
+});
 
 /** Lo que se guarda, o el mensaje de lo que hay que corregir. */
 export function leerPerfil(cuerpo: Fila | null): Fila | string {
@@ -28,5 +31,9 @@ export function leerPerfil(cuerpo: Fila | null): Fila | string {
   }
   if (perfil.ruc && !rucValido(perfil.ruc)) return "Ese RUC no es válido. Revisa los 11 números.";
   if (perfil.colegiatura && !/^\d{3,12}$/.test(perfil.colegiatura)) return "El número de colegiatura solo lleva números.";
+  // Una página abierta antes de este cambio no lo envía: se conserva lo guardado.
+  if (cuerpo.microempresa !== undefined) {
+    perfil.microempresa = cuerpo.microempresa === "si" ? true : cuerpo.microempresa === "no" ? false : null;
+  }
   return perfil;
 }

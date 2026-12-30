@@ -78,7 +78,7 @@ const NORMAS = [
   norma("RM 1753-2002-SA/DM", "2002-11-10", "derogada", "RM 116-2018", `${DIGEMID}webDigemid/normas-legales/2002/resolucion-ministerial-no-1753-2002-sa-dm/`),
 ];
 
-const PERFIL = { botica: "Botica de ejemplo", ruc: null, direccion: null, distrito: "Lima", director_tecnico: null, colegiatura: null };
+const PERFIL = { botica: "Botica de ejemplo", ruc: null, direccion: null, distrito: "Lima", director_tecnico: null, colegiatura: null, microempresa: null };
 const plano = (texto) => texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const lista = (nombre, filas) => ({ [nombre]: filas, total: filas.length, pagina: 1, por_pagina: 20 });
 

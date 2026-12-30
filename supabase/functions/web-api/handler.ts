@@ -171,7 +171,10 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       const nuevo = leerPerfil(await leerCuerpo(request));
       if (typeof nuevo === "string") return error(400, nuevo);
       await dep.datos.guardarPerfil(chatId, nuevo);
-      return responder(200, vistaPerfil(nuevo));
+      if (nuevo.microempresa !== undefined && nuevo.microempresa !== (perfil?.microempresa ?? null)) {
+        await recontar(dep, chatId, nuevo.microempresa);
+      }
+      return responder(200, vistaPerfil({ ...perfil, ...nuevo }));
     }
     if (enCuenta === "cerrar-sesiones") {
       await dep.datos.guardarPerfil(chatId, { sesiones_desde: new Date().toISOString() });
@@ -276,7 +279,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
             else if (cuerpo?.sin_texto === true) delete textos[i];
           }
           const avance = { ...actual.avance, web, textos };
-          const { total, levantadas } = resumenAvance(actual.reporte_ia, avance);
+          const { total, levantadas } = resumenAvance(actual.reporte_ia, avance, perfil?.microempresa ?? null);
           if (await dep.datos.guardarAvance(chatId, id, { ...avance, resumen: { total, levantadas } }, actual.avance_en ?? null)) {
             return responder(200, { cambios: usables.map((i) => ({ observacion: i, estado, texto: textos[i] ?? null })) });
           }
@@ -305,7 +308,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         const citadas = fila.estado === "revisado"
           ? [...new Set<string>((fila.reporte_ia?.hallazgos ?? []).map((h: Fila) => h.norma_ref).filter(Boolean))]
           : [];
-        const detalle = vistaDetalle(fila, anterior, citadas.length ? await dep.datos.vigencias(citadas) : []);
+        const detalle = vistaDetalle(fila, anterior, citadas.length ? await dep.datos.vigencias(citadas) : [], perfil?.microempresa ?? null);
         return responder(200, {
           ...detalle,
           pago_en_verificacion: porVerificar,
@@ -356,6 +359,18 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     // El detalle queda en los registros del servidor, sin datos del pedido.
     console.error("WEB_API_ERROR:", fallo instanceof Error ? fallo.message : "desconocido");
     return error(500, "Algo falló de nuestro lado. Intenta de nuevo en unos minutos.");
+  }
+}
+
+/** Lo que falta levantar cambia con el perfil: actualiza los totales que muestran las listas. */
+async function recontar(dep: Dependencias, chatId: string, microempresa: boolean | null): Promise<void> {
+  const empezados = (await dep.datos.documentos(chatId)).filter((d) => d.estado === "revisado" && d.resumen);
+  for (const { id } of empezados) {
+    const fila = await dep.datos.documento(chatId, id);
+    if (!fila) continue;
+    const { total, levantadas } = resumenAvance(fila.reporte_ia, fila.avance, microempresa);
+    // Si alguien guarda a la vez, ese cambio ya cuenta con el perfil nuevo.
+    await dep.datos.guardarAvance(chatId, id, { ...fila.avance, resumen: { total, levantadas } }, fila.avance_en ?? null);
   }
 }
 

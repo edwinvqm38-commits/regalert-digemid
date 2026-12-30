@@ -344,8 +344,9 @@ label.boton:has(:disabled) { opacity: .6; }
 .simple { max-height: 260px; margin: 0; padding: 0; overflow: auto; list-style: none; font-size: 15px; }
 .simple li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #perfil { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+#perfil .ancho { grid-column: 1 / -1; }
 #perfil label { display: grid; gap: 6px; align-content: end; font-size: 14px; color: var(--soft); }
-#perfil input { color: var(--ink); }
+#perfil input, #perfil select { color: var(--ink); }
 #perfil button { justify-self: start; }
 .corte { margin: 32px 0 14px; }
 .relleno .lista + button { margin-top: 16px; }

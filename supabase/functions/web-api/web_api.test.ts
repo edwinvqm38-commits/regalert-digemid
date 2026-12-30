@@ -653,6 +653,46 @@ Deno.test("los datos del establecimiento se validan y se guardan en la cuenta de
   assert.deepEqual(guardados, []);
 });
 
+Deno.test("a una microempresa no se le pide el 30 % de genéricos, y lo que marcó no se toca", async () => {
+  const h = (norma_ref: string, articulo: string | null, descripcion: string) => ({ norma_ref, articulo, descripcion, severidad: "media", cita: "x" });
+  const reporte = {
+    hallazgos: [
+      h("DS-20-2024", "Art. 32-A del DS 014-2011-SA", "No establece la disponibilidad mínima del 30 % de genéricos en DCI."),
+      h("LEY-32033", null, "Falta el 30% de su oferta en genéricos."),
+      h("DS-20-2024", "Art. 49 del DS 014-2011-SA", "No exige ofrecer alternativas de genéricos en DCI."),
+      h("DS-20-2024", "Art. 32-A", "Falta ofrecer genéricos y mantener el 30 %."),
+      h("DS-20-2024", "Art. 32-A", "No establece el 30 % de genéricos."),
+      h("RM-554-2022", null, "Humedad menor al 30 %, revisar genéricos"),
+    ],
+  };
+  const avance = { web: { 4: "levantada" } };
+  const ver = (micro: boolean | null) =>
+    vistaDetalle({ ...FILA, reporte_ia: reporte, avance }, null, [], micro).observaciones.sort((a, b) => a.i - b.i);
+  assert.deepEqual(ver(true).map((o) => o.estado), ["no_aplica", "no_aplica", "pendiente", "pendiente", "levantada", "pendiente"]);
+  assert.deepEqual(ver(null).map((o) => o.microempresa), ["por_indicar", "por_indicar", null, null, "por_indicar", null]);
+  assert.ok(ver(null).every((o) => o.estado !== "no_aplica"));
+  assert.ok(ver(false).every((o) => o.microempresa === null && o.estado !== "no_aplica"));
+
+  // Guardar el dato actualiza los totales de los manuales ya empezados, sin tocar las marcas.
+  const guardados: Record<string, unknown>[] = [];
+  const perfiles: Record<string, unknown>[] = [];
+  const d = dep({
+    datos: datos({
+      documentos: () => Promise.resolve([{ id: DOC, estado: "revisado", resumen: { total: 6, levantadas: 1 } }]),
+      documento: () => Promise.resolve({ ...FILA, reporte_ia: reporte, avance }),
+      guardarAvance: (_c, _i, a) => (guardados.push(a), Promise.resolve(true)),
+      guardarPerfil: (_c, p) => (perfiles.push(p), Promise.resolve()),
+    }),
+  });
+  const guardar = (cuerpo: unknown) => pedir("/cuenta/perfil", "100", d, { method: "POST", body: JSON.stringify(cuerpo) });
+  assert.equal((await guardar({ botica: "Sol", microempresa: "si" })).cuerpo.microempresa, "si");
+  assert.equal(perfiles[0].microempresa, true);
+  assert.deepEqual(guardados, [{ web: { 4: "levantada" }, resumen: { total: 4, levantadas: 1 } }]);
+  await guardar({ botica: "Sol" });
+  assert.equal("microempresa" in perfiles[1], false);
+  assert.equal(guardados.length, 1);
+});
+
 Deno.test("cerrar todas las sesiones anula las anteriores y no las nuevas", async () => {
   let desde: string | null = null;
   const d = () => dep({

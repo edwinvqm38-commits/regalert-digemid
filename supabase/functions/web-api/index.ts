@@ -82,15 +82,15 @@ const datos: Datos = {
   async documento(chatId, id) {
     return exigir(
       await supabase.from("digemid_poes")
-        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, procedimientos_meta, reporte_mecanico, reporte_ia, avance`)
+        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, procedimientos_meta, reporte_mecanico, reporte_ia, avance, avance_en`)
         .eq("chat_id", chatId).eq("id", id).maybeSingle(),
     );
   },
-  async guardarAvance(chatId, id, avance) {
-    exigir(
-      await supabase.from("digemid_poes").update({ avance, avance_en: new Date().toISOString() })
-        .eq("chat_id", chatId).eq("id", id),
-    );
+  async guardarAvance(chatId, id, avance, previo) {
+    const cambio = supabase.from("digemid_poes").update({ avance, avance_en: new Date().toISOString() })
+      .eq("chat_id", chatId).eq("id", id);
+    const filas = exigir(await (previo ? cambio.eq("avance_en", previo) : cambio.is("avance_en", null)).select("id"));
+    return Boolean(filas?.length);
   },
   async sustentos(chatId) {
     return exigir(

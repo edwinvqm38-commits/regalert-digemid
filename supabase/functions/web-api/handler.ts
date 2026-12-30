@@ -34,7 +34,8 @@ export interface Datos {
   pagos(chatId: string): Promise<Fila[]>;
   documentos(chatId: string): Promise<Fila[]>;
   documento(chatId: string, id: string): Promise<Fila | null>;
-  guardarAvance(chatId: string, id: string, avance: Fila): Promise<void>;
+  /** false si alguien guardó otro avance desde `previo` (avance_en): no se pisa. */
+  guardarAvance(chatId: string, id: string, avance: Fila, previo: string | null): Promise<boolean>;
   /** Todos los de la cuenta: hacen falta para el límite de espacio. */
   sustentos(chatId: string): Promise<Fila[]>;
   guardarSustento(fila: Fila, bytes: Uint8Array, mime: string): Promise<void>;
@@ -178,12 +179,17 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         const estado = cuerpo?.estado;
         if (!Number.isInteger(i) || !ESTADOS_OBSERVACION.includes(estado)) return error(400, "Pedido incompleto");
         if (fila.estado !== "revisado" || !fila.reporte_ia?.hallazgos?.[i]) return error(404, "No encontramos esa observación");
-        const { [i]: _anterior, ...resto } = fila.avance?.web ?? {};
-        await dep.datos.guardarAvance(chatId, id, {
-          ...fila.avance,
-          web: estado === "pendiente" ? resto : { ...resto, [i]: estado },
-        });
-        return responder(200, { observacion: i, estado });
+        // Con dos equipos a la vez se vuelve a leer, para no borrar lo que marcó el otro.
+        let actual: Fila | null = fila;
+        for (let intento = 0; actual && intento < 4; intento++) {
+          const { [i]: _anterior, ...resto } = actual.avance?.web ?? {};
+          const avance = { ...actual.avance, web: estado === "pendiente" ? resto : { ...resto, [i]: estado } };
+          if (await dep.datos.guardarAvance(chatId, id, avance, actual.avance_en ?? null)) {
+            return responder(200, { observacion: i, estado });
+          }
+          actual = await dep.datos.documento(chatId, id);
+        }
+        return error(409, "Tu avance cambió en otro equipo. Recarga la página e intenta de nuevo.");
       }
       if (sube) return await subirSustento(request, url, dep, chatId, fila, responder, error);
       if (sub === "sustentos" && ruta.length === 4) {

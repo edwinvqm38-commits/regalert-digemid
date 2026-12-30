@@ -292,12 +292,14 @@ let guardando = Promise.resolve();
 function guardarEstado(i, estado) {
   const { id, d } = doc;
   const o = buscarObservacion(i);
-  const anterior = o.estado;
+  // Lo último que confirmó el servidor: si falla, se vuelve a eso y no a otro cambio sin guardar.
+  o.guardado ??= o.estado;
   o.estado = estado;
-  const envio = guardando.then(() => pedir(`/documentos/${encodeURIComponent(id)}/avance`, { observacion: i, estado }));
+  const envio = guardando.then(() => pedir(`/documentos/${encodeURIComponent(id)}/avance`, { observacion: i, estado }))
+    .then(() => (o.guardado = estado));
   guardando = envio.catch(() => {});
   return envio.catch((error) => {
-    if (o.estado === estado) o.estado = anterior;
+    if (o.estado === estado) o.estado = o.guardado;
     if (doc?.d === d) pintarObservaciones();
     throw error;
   });

@@ -50,7 +50,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
       ]),
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
-    guardarAvance: () => Promise.resolve(),
+    guardarAvance: () => Promise.resolve(true),
     sustentos: () => Promise.resolve([]),
     guardarSustento: () => Promise.resolve(),
     quitarSustento: () => Promise.resolve(),
@@ -131,7 +131,7 @@ Deno.test("el estado de una observación se guarda por su posición y solo en el
       datos: datos({
         documento: (c, id) =>
           Promise.resolve(c === "100" && id === DOC ? { ...FILA, avance: { lev: ["A-01"], web: { 0: "no_aplica" } }, ...fila } : null),
-        guardarAvance: (c, id, avance) => (guardados.push([c, id, avance]), Promise.resolve()),
+        guardarAvance: (c, id, avance) => (guardados.push([c, id, avance]), Promise.resolve(true)),
       }),
     }), { method: "POST", body: JSON.stringify({ observacion, estado }) });
 
@@ -149,6 +149,33 @@ Deno.test("el estado de una observación se guarda por su posición y solo en el
 
   const vista = vistaDetalle({ ...FILA, avance: { web: { 1: "levantada" } } }).observaciones;
   assert.deepEqual(vista.map((o) => [o.i, o.estado]), [[1, "levantada"], [0, "pendiente"]]);
+});
+
+Deno.test("dos equipos a la vez no se borran el avance", async () => {
+  let avance: Record<string, unknown> = {};
+  let version = 0;
+  let cruce = true;
+  const d = dep({
+    datos: datos({
+      documento: () => Promise.resolve({ ...FILA, avance, avance_en: version ? String(version) : null }),
+      guardarAvance: (_c, _id, nuevo, previo) => {
+        if (cruce) { // otro equipo guarda entre la lectura y la escritura
+          cruce = false;
+          avance = { web: { 0: "no_aplica" } };
+          version++;
+        }
+        if (previo !== (version ? String(version) : null)) return Promise.resolve(false);
+        avance = nuevo;
+        version++;
+        return Promise.resolve(true);
+      },
+    }),
+  });
+  const cambio = { method: "POST", body: JSON.stringify({ observacion: 1, estado: "levantada" }) };
+  assert.equal((await pedir(`/documentos/${DOC}/avance`, "100", d, cambio)).estado, 200);
+  assert.deepEqual(avance, { web: { 0: "no_aplica", 1: "levantada" } });
+  const siempre = dep({ datos: datos({ guardarAvance: () => Promise.resolve(false) }) });
+  assert.equal((await pedir(`/documentos/${DOC}/avance`, "100", siempre, cambio)).estado, 409);
 });
 
 Deno.test("el sustento se guarda solo en una observación propia y según su contenido real", async () => {

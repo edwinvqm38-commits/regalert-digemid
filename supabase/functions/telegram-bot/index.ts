@@ -8764,6 +8764,13 @@ async function handleCallback(update: TelegramUpdate) {
     };
 
     if (!aprobar) {
+      // El próximo /pague corrige este mismo pago, también si se reportó desde la web.
+      const { error: retomarError } = await supabase
+        .from("digemid_bot_usuarios")
+        .update({ pago_pendiente_nivel: pago.nivel })
+        .eq("telegram_chat_id", pago.chat_id);
+      if (retomarError) console.error("PAGO_RECHAZADO_RETOMAR_ERROR:", retomarError.message);
+
       const nota = await avisarCliente(
         `⚠️ No pudimos verificar tu pago. Revisa el número de operación en Yape y envíalo con <code>/pague</code>, o ${textoSoporte()}.`,
       );

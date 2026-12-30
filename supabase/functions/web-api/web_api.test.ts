@@ -2,8 +2,15 @@ import { strict as assert } from "node:assert";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
 import { canjearCodigo, crearSesion, derivarSecretoSesion, EMISOR_TELEGRAM, idDeTelegram, leerSesion } from "./auth.ts";
 import { atender, type Datos, type Dependencias } from "./handler.ts";
-import { NIVEL_LIMITES_DIARIOS } from "../telegram-bot/suscripcion.ts";
-import { PLANES } from "../../../web/planes.js";
+import {
+  NIVEL_LIMITES_DIARIOS,
+  RECARGA_CONSULTAS,
+  RECARGA_PRECIO,
+  SEMANA_CONSULTAS,
+  VENTANA_CONSULTAS,
+  VENTANA_HORAS,
+} from "../telegram-bot/suscripcion.ts";
+import { PLANES, RECARGA } from "../../../web/planes.js";
 import { asuntoAlerta, limpiarBusqueda, urlSegura, vistaAlerta, vistaDetalle } from "./vistas.ts";
 
 const ORIGEN = "https://web.example";
@@ -29,7 +36,12 @@ function datos(cambios: Partial<Datos> = {}): Datos {
   return {
     usuario: (c) => Promise.resolve(["100", "200"].includes(c) ? { nombre: "Ana" } : null),
     suscripcion: () => Promise.resolve({ nivel: "basico", estado: "activo", fecha_fin: "2026-01-10" }),
-    pagos: () => Promise.resolve([{ nivel: "poes:abc", monto_esperado: "18.00", estado: "confirmado" }]),
+    pagos: () =>
+      Promise.resolve([
+        { nivel: "poes:abc", monto_esperado: "18.00", estado: "confirmado" },
+        { nivel: "recarga:50", monto_esperado: "10.00", estado: "pendiente" },
+        { nivel: "basico", monto_esperado: "29.00", estado: "confirmado" },
+      ]),
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
     textoPagina: (c, id, n) => Promise.resolve(propio(c, id) && n === 2 ? "texto de la página" : null),
@@ -116,6 +128,14 @@ Deno.test("sin configurar o con un secreto corto, no atiende", async () => {
 Deno.test("la cuenta muestra el plan solo mientras está vigente", async () => {
   assert.equal((await pedir("/cuenta", "100")).cuerpo.plan, "Básico");
   assert.equal((await pedir("/cuenta", "100", dep({ hoy: () => "2026-02-01" }))).cuerpo.plan, null);
+});
+
+Deno.test("cada pago dice qué se compró", async () => {
+  const { cuerpo } = await pedir("/cuenta", "100");
+  assert.deepEqual(
+    cuerpo.pagos.map((p: { concepto: string }) => p.concepto),
+    ["Revisión de POES", "Recarga de 50 consultas", "Plan Básico"],
+  );
 });
 
 Deno.test("un fallo de la base no expone el detalle", async () => {
@@ -219,12 +239,20 @@ Deno.test("el asunto de la alerta sale del texto oficial y define su tipo", () =
   assert.equal(vistaAlerta({ title: "ALERTA N°1", digemid_documento_paginas: [] }).titulo, "ALERTA N°1");
 });
 
-Deno.test("la web ofrece los mismos planes y precios que el bot", async () => {
+Deno.test("la web ofrece los mismos planes, precios y límites que el bot", async () => {
   const bot = await Deno.readTextFile(new URL("../telegram-bot/index.ts", import.meta.url));
   const pagados = Object.keys(NIVEL_LIMITES_DIARIOS).filter((nivel) => nivel !== "gratis");
   assert.deepEqual(PLANES.map((plan) => plan.clave).sort(), pagados.sort());
   for (const plan of PLANES) {
-    assert.equal(plan.sinLimite, NIVEL_LIMITES_DIARIOS[plan.clave] === null, plan.clave);
+    const limite = NIVEL_LIMITES_DIARIOS[plan.clave];
+    assert.equal(plan.porDia, limite, plan.clave);
+    assert.equal(
+      plan.incluye[0],
+      limite === null
+        ? `Hasta ${VENTANA_CONSULTAS} consultas con IA cada ${VENTANA_HORAS} horas y ${SEMANA_CONSULTAS} por semana`
+        : `${limite} consultas con IA al día`,
+    );
     assert.ok(bot.includes(`${plan.nombre} (S/${plan.precio})`), `El precio de ${plan.nombre} no coincide con el bot`);
   }
+  assert.deepEqual(RECARGA, { consultas: RECARGA_CONSULTAS, precio: RECARGA_PRECIO });
 });

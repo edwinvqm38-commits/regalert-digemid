@@ -3,7 +3,7 @@
 import { CONFIG } from "./config.js";
 import { envase, PORTADA } from "./dibujos.js";
 import { enBot, esc, icono, LOGO, marca } from "./piezas.js";
-import { PLANES } from "./planes.js";
+import { PLANES, RECARGA } from "./planes.js";
 
 const LOGO_INICIO = LOGO.replace("#inicio", "#");
 const punto = (texto) => `<li>${icono("ok")}<span>${texto}</span></li>`;
@@ -59,6 +59,7 @@ const PREGUNTAS = [
   ["¿Quién puede ver mis documentos?", "Solo se abren con la cuenta de Telegram que los envió. Cada archivo se abre con un enlace que vence a los pocos minutos."],
   ["¿Reemplaza al director técnico?", "No. La revisión es orientativa y muestra la norma que la sustenta. El director técnico decide qué se aplica."],
   ["¿De dónde salen las alertas y las normas?", "De publicaciones oficiales, y casi todas enlazan a su fuente. RegAlert no es una página de DIGEMID."],
+  ["¿Qué pasa si se me acaban las consultas?", `Esperas a que tu cupo se renueve o escribes /recargar en el bot: ${RECARGA.consultas} consultas más por S/ ${RECARGA.precio}, para cualquier plan activo. Se usan solo cuando se acaba tu cupo y no vencen mientras tu plan siga activo.`],
   ["¿Los planes se renuevan solos?", "No. Duran 30 días y los renuevas cuando quieras, con un nuevo Yape."],
 ];
 
@@ -89,9 +90,9 @@ export function portada(mensaje, lista) {
   }</tbody></table></section>
   <section class="franja" id="planes"><h2>Los mismos planes del bot</h2><p>Elige uno y mira cómo se pide en Telegram. Duran 30 días y no se renuevan solos.</p><div class="oferta"><div>${
     PLANES.map(({ nombre, precio, para, incluye }, i) =>
-      `<button class="opcion" data-hacer="plan" data-i="${i}" aria-pressed="${i === 0}"><span><b>${nombre}</b><small>${para}</small></span><strong>S/ ${precio}</strong><ul class="lista">${incluye.map(punto).join("")}</ul></button>`
+      `<button class="opcion" data-hacer="plan" data-i="${i}" aria-pressed="${i === 0}"><span><b>${nombre}</b><small>${incluye[0]}</small></span><strong>S/ ${precio}</strong><ul class="lista">${[para, ...incluye.slice(1)].map(punto).join("")}</ul></button>`
     ).join("")
-  }</div>${telefono(chatDelPlan(PLANES[0]), "chat-plan")}</div><p class="gratis">${marca("Gratis", "verde")} Las alertas de DIGEMID, las normas nuevas y el análisis inicial de tu manual. La revisión con IA de un manual se cotiza aparte, según sus páginas.</p></section>
+  }</div>${telefono(chatDelPlan(PLANES[0]), "chat-plan")}</div><p class="gratis">${marca("Recarga", "azul")} ${RECARGA.consultas} consultas más por S/ ${RECARGA.precio}, para cualquier plan activo. Se usan solo cuando se acaba tu cupo.</p><p class="gratis">${marca("Gratis", "verde")} Las alertas de DIGEMID, las normas nuevas y el análisis inicial de tu manual. La revisión con IA de un manual se cotiza aparte, según sus páginas.</p></section>
   <section class="franja clara par"><div><h2>Tus documentos son solo tuyos</h2><p>Un manual describe cómo trabaja tu negocio. Por eso la web se construyó cerrada desde el inicio.</p></div><ul class="lista seguros">${
     ["Entras con Telegram: no guardamos contraseñas", "Cada cuenta ve únicamente lo que envió", "Los archivos se abren con enlaces que vencen en 5 minutos", "La sesión se cierra sola a las 8 horas"].map((x) => `<li>${icono("candado")}<span>${x}</span></li>`).join("")
   }</ul></section>

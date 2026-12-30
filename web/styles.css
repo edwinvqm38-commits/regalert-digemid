@@ -238,7 +238,8 @@ q { quotes: "«" "»"; }
 .opcion .lista { display: none; grid-column: 1 / -1; padding-top: 14px; }
 .opcion[aria-pressed=true] { border-color: var(--btn); background: var(--sel); }
 .opcion[aria-pressed=true] .lista { display: grid; }
-.gratis { max-width: none; margin: 28px 0 0; color: var(--soft); }
+.gratis { max-width: none; margin: 14px 0 0; color: var(--soft); }
+.oferta + .gratis { margin-top: 28px; }
 .gratis .marca { margin-right: 6px; }
 .telefono { width: min(320px, 100%); margin-inline: auto; padding: 10px; border-radius: 40px; background: #070b26; box-shadow: 0 30px 60px -14px #060b3380; }
 .telefono > div { min-height: 480px; padding-bottom: 16px; border-radius: 31px; overflow: hidden; background: #cfdcff; color: #0e1433; }

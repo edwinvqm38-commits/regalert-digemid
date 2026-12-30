@@ -51,6 +51,13 @@ const NOMBRES_PLAN: Record<string, string> = {
   consultoria: "Consultoría",
   empresarial: "Empresarial",
 };
+/** El pago guarda un plan, "poes:<id>" o "recarga:<consultas>". */
+function conceptoPago(nivel: string): string {
+  if (nivel.startsWith("poes:")) return "Revisión de POES";
+  if (nivel.startsWith("recarga:")) return `Recarga de ${nivel.slice("recarga:".length)} consultas`;
+  return `Plan ${NOMBRES_PLAN[nivel] ?? nivel}`;
+}
+
 const MAX_CUERPO = 4096;
 const AVISO_PRUEBA = "La web está en prueba y todavía no está abierta para esta cuenta. El bot sigue funcionando igual.";
 
@@ -113,7 +120,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         plan_vence: vigente ? suscripcion!.fecha_fin : null,
         prueba: usuario.prueba_estado ?? null,
         pagos: pagos.map((p) => ({
-          concepto: String(p.nivel ?? "").startsWith("poes:") ? "Revisión de POES" : `Plan ${NOMBRES_PLAN[p.nivel] ?? p.nivel}`,
+          concepto: conceptoPago(String(p.nivel ?? "")),
           monto: Number(p.monto_esperado),
           operacion: p.codigo_operacion,
           estado: p.estado,

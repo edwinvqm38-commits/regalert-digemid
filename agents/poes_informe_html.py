@@ -101,7 +101,7 @@ def _corto(texto: str, limite: int) -> str:
 
 
 def _fragmento(texto: str, limite: int) -> str:
-    """Marca con […] los textos que llegaron cortados por el limite de longitud."""
+    """Marca con […] las citas cortadas por el limite. La redaccion propuesta no: llega completa."""
     texto = (texto or "").strip()
     return texto + " […]" if len(texto) >= limite and texto[-1] not in ".;:!?»)" else texto
 
@@ -812,10 +812,10 @@ def construir_informe_html(
                 if f.texto_actual:
                     donde_txt = f" (pág. {num})" if num else ""
                     hacer += (f'<p class="antes"><b>Texto actual en su POES{donde_txt}:</b> «{_e(f.texto_actual)}»</p>'
-                              f'<p class="sug"><b>Redacción propuesta (reemplaza el texto actual):</b> «{_e(_fragmento(f.texto_sugerido, 400))}»</p>')
+                              f'<p class="sug"><b>Redacción propuesta (reemplaza el texto actual):</b> «{_e(f.texto_sugerido)}»</p>')
                 else:
                     donde_txt = f" en la pág. {num}" if num else " en el procedimiento"
-                    hacer += f'<p class="sug"><b>Redacción propuesta (agregar{donde_txt}):</b> «{_e(_fragmento(f.texto_sugerido, 400))}»</p>'
+                    hacer += f'<p class="sug"><b>Redacción propuesta (agregar{donde_txt}):</b> «{_e(f.texto_sugerido)}»</p>'
                 hacer += '<p class="meta no-papel">Borrador de la IA: valídalo con el Director Técnico contra la norma antes de incorporarlo.</p>'
             bloques.append(f'<div class="o-bl o-full"><h4>Qué hacer</h4>{hacer}</div>')
             if f.evidencia:
@@ -847,7 +847,7 @@ def construir_informe_html(
         for f in filas_n2:
             cid = _e(f.codigo)
             pag = f' <span class="pag">{_e(f.pagina)}</span>' if f.pagina else ""
-            sug = f'<p class="sug"><b>Redacción propuesta:</b> «{_e(_fragmento(f.texto_sugerido, 400))}»</p>' if f.texto_sugerido else ""
+            sug = f'<p class="sug"><b>Redacción propuesta:</b> «{_e(f.texto_sugerido)}»</p>' if f.texto_sugerido else ""
             w(f'<details id="obs-{cid}" class="fila sev-{_e(f.sev)} compacta" data-sev="{_e(f.sev)}">'
               f'<summary><span class="cod">{cid}</span> <b>{_e(f.titulo)}</b>{pag} — <span class="no-papel">{_e(_corto(f.texto, 160))}</span>'
               f'<span class="solo-papel">{_e(f.texto)} <b>Sugerencia:</b> {_e(f.accion)}</span></summary>'

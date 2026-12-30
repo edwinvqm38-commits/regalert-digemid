@@ -6,7 +6,7 @@ on:
       limite:
         description: "Maximo de POES a procesar en esta corrida"
         required: false
-        default: "5"
+        default: "30"
         type: string
 
   # El usuario ya vio el precio y confirmo: solo entonces se gasta en IA.
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   revisar-confirmados:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
 
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -54,5 +54,5 @@ jobs:
 
       - name: Revisar POES confirmados con IA
         run: |
-          LIMITE="${{ github.event_name == 'schedule' && '5' || inputs.limite }}"
+          LIMITE="${{ github.event_name == 'schedule' && '30' || inputs.limite }}"
           python scripts/poes_revisar_confirmados.py --limite "$LIMITE"

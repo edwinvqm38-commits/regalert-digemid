@@ -2,6 +2,7 @@
  * para que un fallo de la web no afecte a Telegram. */
 import { createClient } from "@supabase/supabase-js";
 import { CLIENTE_GOOGLE, EN_PRUEBA, ORIGENES } from "./ajustes.ts";
+import { COLUMNAS_REPETIDO, dispararWorkflowPoes, elegirRepetido } from "../_shared/poes_entrada.ts";
 import { derivarSecretoSesion } from "./auth.ts";
 import { atender, type Datos } from "./handler.ts";
 
@@ -13,8 +14,9 @@ const supabase = createClient(
 );
 
 const BUCKET = "poes-usuarios";
+const BUCKET_SUSTENTOS = "poes-sustentos";
 const SEGUNDOS_ENLACE = 300;
-const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en";
+const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en, igual_a";
 const ALERTA = "id, document_key, title, published_date, file_url, detail_url, digemid_documento_paginas(text_content)";
 const NORMA = "document_key, titulo, anio, fecha_publicacion, estado_vigencia, vigencia_norma_fuente, " +
   "vigencia_observacion, source_url, pdf_url";
@@ -81,15 +83,57 @@ const datos: Datos = {
   async documento(chatId, id) {
     return exigir(
       await supabase.from("digemid_poes")
-        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, procedimientos_meta, reporte_mecanico, reporte_ia, avance`)
+        .select(`${LISTA_POES}, storage_path, informe_path, cotizacion, procedimientos_meta, reporte_mecanico, reporte_ia, avance, avance_en, anterior_id`)
         .eq("chat_id", chatId).eq("id", id).maybeSingle(),
     );
   },
-  async guardarAvance(chatId, id, avance) {
-    exigir(
-      await supabase.from("digemid_poes").update({ avance, avance_en: new Date().toISOString() })
-        .eq("chat_id", chatId).eq("id", id),
-    );
+  async repetido(chatId, huella) {
+    return elegirRepetido(exigir(
+      await supabase.from("digemid_poes").select(COLUMNAS_REPETIDO).eq("chat_id", chatId).eq("huella_archivo", huella),
+    ) ?? []);
+  },
+  async crearDocumento(chatId, nombre, pdf, huella, anterior) {
+    const archivos = supabase.storage.from(BUCKET);
+    const ruta = `${chatId}/${Date.now()}_${crypto.randomUUID()}.pdf`;
+    exigir(await archivos.upload(ruta, pdf, { contentType: "application/pdf" }));
+    const { data, error } = await supabase.from("digemid_poes")
+      .insert({
+        chat_id: chatId, file_name: nombre, storage_path: ruta, huella_archivo: huella, anterior_id: anterior,
+        estado: "pendiente_analisis",
+      }).select("id").single();
+    if (error) {
+      await archivos.remove([ruta]);
+      throw new Error(error.message);
+    }
+    // Si el aviso falla, el analizador igual lo recoge en su siguiente vuelta.
+    await dispararWorkflowPoes("digemid-poes-analizar-pendientes.yml");
+    return data.id;
+  },
+  async guardarAvance(chatId, id, avance, previo) {
+    const cambio = supabase.from("digemid_poes").update({ avance, avance_en: new Date().toISOString() })
+      .eq("chat_id", chatId).eq("id", id);
+    const filas = exigir(await (previo ? cambio.eq("avance_en", previo) : cambio.is("avance_en", null)).select("id"));
+    return Boolean(filas?.length);
+  },
+  async sustentos(chatId) {
+    return exigir(
+      await supabase.from("digemid_poes_sustentos").select("id, poes_id, observacion, nombre, ruta, bytes, creado_en")
+        .eq("chat_id", chatId).order("creado_en"),
+    ) ?? [];
+  },
+  async guardarSustento(fila, bytes, mime) {
+    const archivos = supabase.storage.from(BUCKET_SUSTENTOS);
+    exigir(await archivos.upload(fila.ruta, bytes, { contentType: mime }));
+    const { error } = await supabase.from("digemid_poes_sustentos").insert(fila);
+    if (error) {
+      await archivos.remove([fila.ruta]);
+      throw new Error(error.message);
+    }
+  },
+  async quitarSustento(chatId, fila) {
+    // Primero el archivo: si falla, la persona aún lo ve y puede volver a intentarlo.
+    exigir(await supabase.storage.from(BUCKET_SUSTENTOS).remove([fila.ruta]));
+    exigir(await supabase.from("digemid_poes_sustentos").delete().eq("chat_id", chatId).eq("id", fila.id));
   },
   async textoPagina(chatId, id, numero) {
     const fila = exigir(
@@ -98,8 +142,8 @@ const datos: Datos = {
     ) as { texto: string | null } | null;
     return fila?.texto ?? null;
   },
-  async enlaceArchivo(ruta) {
-    const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(ruta, SEGUNDOS_ENLACE);
+  async enlaceArchivo(ruta, bucket) {
+    const { data, error } = await supabase.storage.from(bucket ? BUCKET_SUSTENTOS : BUCKET).createSignedUrl(ruta, SEGUNDOS_ENLACE);
     if (error) console.error("WEB_ENLACE_ERROR:", error.message);
     return data?.signedUrl ?? null;
   },
@@ -156,6 +200,7 @@ const dependencias = {
   clienteGoogle: CLIENTE_GOOGLE,
   origenes: ORIGENES,
   soloCuentas: EN_PRUEBA ? administradores : null,
+  administradores,
   datos,
   hoy: () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date()),
 };

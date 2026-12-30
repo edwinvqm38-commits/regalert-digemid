@@ -12,6 +12,7 @@ import functools
 import logging
 import re
 import sys
+import time
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,6 +26,7 @@ from agents.poes_informe_html import construir_informe_html  # noqa: E402
 from agents.poes_revision_ia import IaSinServicio, formatear_reporte_ia, revisar_poes  # noqa: E402
 from scripts.poes_integracion import (  # noqa: E402
     avisar_admin,
+    boton_web,
     buscar_normas_reales,
     call_deepseek_poes,
     cargar_normas_detalle,
@@ -52,6 +54,9 @@ INTENTOS_SEGUIDOS = 3
 MAX_INTENTOS = 8
 ESPERA_REINTENTO = timedelta(hours=6)
 MARCA_EN_ESPERA = "EN ESPERA"
+# Una revision tarda unos 7 minutos. No se empieza otra cerca del limite del job:
+# cortarla a medias obligaria a pagar la IA dos veces.
+MINUTOS_POR_CORRIDA = 90
 
 
 def intentos_previos(error_mensaje: str | None) -> int:
@@ -277,6 +282,11 @@ def procesar_confirmado(supabase, fila: dict) -> bool:
         }).eq("id", poes_id).execute()
 
         _entregar_informe(supabase, fila, reporte_ia_texto)
+        teclado = boton_web(chat_id, poes_id)
+        if teclado:
+            enviar_mensaje_telegram_chat(
+                chat_id, "🌐 Tus observaciones ya están en la web, listas para levantarlas una por una.", teclado
+            )
         logger.info(
             "POES %s (%s) revisado con IA: %s hallazgo(s)", poes_id, chat_id, len(reporte_ia.hallazgos)
         )
@@ -314,7 +324,7 @@ def main() -> None:
 
     confirmados = (
         supabase.table(TABLE)
-        .select("id, chat_id, file_name, paginas_texto, procedimientos_meta, procedimiento_titulos, reporte_mecanico, error_mensaje, updated_at")
+        .select("id, chat_id, file_name, anterior_id, paginas_texto, procedimientos_meta, procedimiento_titulos, reporte_mecanico, error_mensaje, updated_at")
         .eq("estado", "confirmado_ia")
         .order("updated_at")
         .limit(100)
@@ -328,7 +338,11 @@ def main() -> None:
         logger.info("No hay POES confirmados pendientes de revision con IA.")
         return
 
+    limite = time.monotonic() + MINUTOS_POR_CORRIDA * 60
     for fila in confirmados:
+        if time.monotonic() > limite:
+            logger.warning("Se acabo el tiempo de esta corrida; el resto sigue en cola.")
+            break
         if not procesar_confirmado(supabase, fila):
             break
 

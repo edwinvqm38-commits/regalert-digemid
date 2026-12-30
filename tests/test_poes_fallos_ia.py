@@ -145,6 +145,21 @@ class AnalizarPendienteTests(unittest.TestCase):
         self.assertIn("ni se te cobrará", enviar.call_args.args[1])
 
 
+    def test_el_mismo_contenido_no_se_analiza_ni_se_cobra_otra_vez(self):
+        supabase = MagicMock()
+        with patch.object(analizar, "descargar_poes_pdf", return_value="/no/existe.pdf"), \
+                patch.object(analizar, "extract_pdf", return_value=[MagicMock(text="POE 1")]), \
+                patch.object(analizar, "buscar_mismo_contenido", return_value={"id": "viejo", "file_name": "a<b.pdf", "estado": "revisado"}), \
+                patch.object(analizar, "analizar_poes") as analisis, \
+                patch.object(analizar, "enviar_mensaje_telegram_chat") as enviar:
+            analizar.procesar_pendiente(supabase, {"id": "p", "chat_id": "7", "file_name": "b.pdf", "storage_path": "x"}, {})
+        analisis.assert_not_called()
+        guardado = supabase.table.return_value.update.call_args.args[0]
+        self.assertEqual((guardado["estado"], guardado["igual_a"]), ("cancelado", "viejo"))
+        self.assertNotIn("cotizacion", guardado)
+        self.assertIn("a&lt;b.pdf", enviar.call_args.args[1])
+
+
 class ProbarModeloTests(unittest.TestCase):
     def test_distingue_modelo_retirado_de_modelo_sano(self):
         mala = MagicMock(status_code=400, text="Model Not Exist")

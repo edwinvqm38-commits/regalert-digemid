@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
 import { crearSesion, crearVinculo, derivarSecretoSesion, idDeGoogle, leerSesion } from "./auth.ts";
 import { generarCodigoWeb, huellaCodigoWeb, mostrarCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
+import { elegirRepetido, huellaArchivo } from "../_shared/poes_entrada.ts";
 import { atender, type Datos, type Dependencias } from "./handler.ts";
 import {
   NIVEL_LIMITES_DIARIOS,
@@ -50,7 +51,12 @@ function datos(cambios: Partial<Datos> = {}): Datos {
       ]),
     documentos: (c) => Promise.resolve(c === "100" ? [FILA] : []),
     documento: (c, id) => Promise.resolve(propio(c, id) ? FILA : null),
-    guardarAvance: () => Promise.resolve(),
+    crearDocumento: () => Promise.resolve(DOC),
+    repetido: () => Promise.resolve(null),
+    guardarAvance: () => Promise.resolve(true),
+    sustentos: () => Promise.resolve([]),
+    guardarSustento: () => Promise.resolve(),
+    quitarSustento: () => Promise.resolve(),
     textoPagina: (c, id, n) => Promise.resolve(propio(c, id) && n === 2 ? "texto de la página" : null),
     enlaceArchivo: (ruta) => Promise.resolve(`https://firmado.example/${ruta}`),
     alertas: () => Promise.resolve({ filas: [], total: 0 }),
@@ -61,7 +67,7 @@ function datos(cambios: Partial<Datos> = {}): Datos {
 }
 
 const dep = (cambios: Partial<Dependencias> = {}): Dependencias => ({
-  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, ...cambios,
+  secretoSesion: SECRETO, clienteGoogle: "777", origenes: [ORIGEN], datos: datos(), hoy: () => "2026-01-05", soloCuentas: null, administradores: [], ...cambios,
 });
 
 async function pedir(ruta: string, chat: string | null, d = dep(), init: RequestInit = {}) {
@@ -128,7 +134,7 @@ Deno.test("el estado de una observación se guarda por su posición y solo en el
       datos: datos({
         documento: (c, id) =>
           Promise.resolve(c === "100" && id === DOC ? { ...FILA, avance: { lev: ["A-01"], web: { 0: "no_aplica" } }, ...fila } : null),
-        guardarAvance: (c, id, avance) => (guardados.push([c, id, avance]), Promise.resolve()),
+        guardarAvance: (c, id, avance) => (guardados.push([c, id, avance]), Promise.resolve(true)),
       }),
     }), { method: "POST", body: JSON.stringify({ observacion, estado }) });
 
@@ -148,6 +154,158 @@ Deno.test("el estado de una observación se guarda por su posición y solo en el
   assert.deepEqual(vista.map((o) => [o.i, o.estado]), [[1, "levantada"], [0, "pendiente"]]);
 });
 
+Deno.test("un POES se sube desde la web con los mismos límites que en el bot", async () => {
+  const creados: unknown[] = [];
+  const subir = (body: BodyInit, documentos: string[] = [], administradores: string[] = []) =>
+    pedir("/documentos?nombre=manual%20bot%C3%ADca.pdf", "100", dep({
+      administradores,
+      datos: datos({
+        documentos: () => Promise.resolve(documentos.map((created_at) => ({ created_at }))),
+        crearDocumento: (c, nombre, pdf) => (creados.push([c, nombre, pdf.length]), Promise.resolve(DOC)),
+      }),
+    }), { method: "POST", body });
+  const pdf = new TextEncoder().encode("%PDF-1.7");
+  assert.deepEqual((await subir(pdf)).cuerpo, { id: DOC, repetido: false });
+  assert.deepEqual(creados.pop(), ["100", "manual botíca.pdf", 8]);
+
+  assert.equal((await subir(new Uint8Array([0xff, 0xd8, 0xff]))).estado, 415);
+  assert.equal((await subir(new Uint8Array(15 * 1024 * 1024 + 1))).estado, 413);
+  const hoy = new Date().toISOString();
+  assert.equal((await subir(pdf, [hoy, hoy, hoy])).estado, 409);
+  assert.deepEqual(creados, []);
+  assert.equal((await subir(pdf, [hoy, hoy, "2020-01-01T00:00:00Z"])).estado, 200);
+  assert.equal((await subir(pdf, [hoy, hoy, hoy], ["100"])).estado, 200, "el administrador no tiene tope");
+});
+
+Deno.test("un PDF repetido abre el que ya existe, sin crear ni gastar cupo", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7");
+  const buscadas: unknown[] = [];
+  const hoy = new Date().toISOString();
+  const { cuerpo } = await pedir("/documentos?nombre=otro.pdf", "100", dep({
+    datos: datos({
+      documentos: () => Promise.resolve([hoy, hoy, hoy].map((created_at) => ({ created_at }))),
+      repetido: (c, h) => (buscadas.push([c, h]), Promise.resolve({ id: DOC })),
+      crearDocumento: () => Promise.reject(new Error("no debe crear")),
+    }),
+  }), { method: "POST", body: pdf });
+  assert.deepEqual(cuerpo, { id: DOC, repetido: true });
+  assert.deepEqual(buscadas, [["100", await huellaArchivo(pdf)]]);
+  assert.equal(await huellaArchivo(new TextEncoder().encode("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+});
+
+Deno.test("el manual corregido se enlaza solo con una revisión propia", async () => {
+  const enlazado = async (chat: string, corrige: string, fila = {}) => {
+    let anterior: unknown;
+    await pedir(`/documentos?corrige=${corrige}`, chat, dep({
+      datos: datos({
+        documento: (c, id) => Promise.resolve(c === "100" && id === DOC ? { ...FILA, ...fila } : null),
+        crearDocumento: (...x) => (anterior = x[4], Promise.resolve(DOC)),
+      }),
+    }), { method: "POST", body: "%PDF-1.7" });
+    return anterior;
+  };
+  assert.equal(await enlazado("100", DOC), DOC);
+  assert.equal(await enlazado("200", DOC), null);
+  assert.equal(await enlazado("100", "x"), null);
+  assert.equal(await enlazado("100", DOC, { estado: "cotizado" }), null);
+});
+
+Deno.test("solo evita repetir un análisis que sirve, y prefiere el más avanzado", () => {
+  const leido = [{}];
+  assert.equal(elegirRepetido([]), null);
+  for (const estado of ["error", "cancelado"]) assert.equal(elegirRepetido([{ estado, procedimientos_meta: leido }]), null);
+  for (const estado of ["cotizado", "revisado"]) assert.equal(elegirRepetido([{ estado, procedimientos_meta: [] }]), null);
+  assert.equal(elegirRepetido([{ estado: "pendiente_analisis", procedimientos_meta: null }])?.estado, "pendiente_analisis");
+  const filas = ["cotizado", "revisado", "confirmado_ia"].map((estado) => ({ estado, procedimientos_meta: leido }));
+  assert.equal(elegirRepetido(filas)?.estado, "revisado");
+});
+
+Deno.test("una versión nueva dice qué se resolvió, qué sigue y qué es nuevo", async () => {
+  const h = (numero: number, descripcion: string) => ({ numero, norma_ref: "N", tipo: "falta", severidad: "alta", descripcion, cita: "c" });
+  const anterior = {
+    ...FILA, id: "22222222-2222-4222-8222-222222222222", file_name: "v1.pdf",
+    reporte_ia: { hallazgos: [h(1, "uno"), h(2, "dos"), h(3, "tres")] }, avance: { web: { 1: "levantada" } },
+  };
+  const nueva = { ...FILA, anterior_id: anterior.id, reporte_ia: { hallazgos: [h(4, "cuatro"), h(2, "dos"), h(3, "tres")] } };
+  const ver = async (fila: Record<string, unknown>) =>
+    (await pedir(`/documentos/${DOC}`, "100", dep({
+      datos: datos({ documento: (c, id) => Promise.resolve(c !== "100" ? null : id === DOC ? fila : anterior) }),
+    }))).cuerpo;
+  const v = await ver(nueva);
+  assert.deepEqual(v.resueltas, ["uno"]);
+  assert.deepEqual(v.observaciones.map((o: Record<string, unknown>) => [o.i, o.comparacion]), [[0, "nueva"], [1, "reaparece"], [2, "sigue"]]);
+  assert.deepEqual([v.anterior.nombre, v.anterior.total, v.anterior.pendientes], ["v1.pdf", 3, 2]);
+
+  const igual = await ver({ ...FILA, estado: "cancelado", igual_a: anterior.id });
+  assert.deepEqual([igual.estado_texto, igual.anterior.pendientes, igual.resueltas], ["Repetido", 2, null]);
+});
+
+Deno.test("dos equipos a la vez no se borran el avance", async () => {
+  let avance: Record<string, unknown> = {};
+  let version = 0;
+  let cruce = true;
+  const d = dep({
+    datos: datos({
+      documento: () => Promise.resolve({ ...FILA, avance, avance_en: version ? String(version) : null }),
+      guardarAvance: (_c, _id, nuevo, previo) => {
+        if (cruce) { // otro equipo guarda entre la lectura y la escritura
+          cruce = false;
+          avance = { web: { 0: "no_aplica" } };
+          version++;
+        }
+        if (previo !== (version ? String(version) : null)) return Promise.resolve(false);
+        avance = nuevo;
+        version++;
+        return Promise.resolve(true);
+      },
+    }),
+  });
+  const cambio = { method: "POST", body: JSON.stringify({ observacion: 1, estado: "levantada" }) };
+  assert.equal((await pedir(`/documentos/${DOC}/avance`, "100", d, cambio)).estado, 200);
+  assert.deepEqual(avance, { web: { 0: "no_aplica", 1: "levantada" } });
+  const siempre = dep({ datos: datos({ guardarAvance: () => Promise.resolve(false) }) });
+  assert.equal((await pedir(`/documentos/${DOC}/avance`, "100", siempre, cambio)).estado, 409);
+});
+
+Deno.test("el sustento se guarda solo en una observación propia y según su contenido real", async () => {
+  // Base en memoria: 100 es dueña de DOC y 200 no tiene documentos.
+  let filas: Record<string, unknown>[] = [];
+  const d = dep({
+    datos: datos({
+      sustentos: (c) => Promise.resolve(filas.filter((f) => f.chat_id === c)),
+      guardarSustento: (f) => (filas.push(f), Promise.resolve()),
+      quitarSustento: (c, f) => (filas = filas.filter((x) => !(x.chat_id === c && x.id === f.id)), Promise.resolve()),
+    }),
+  });
+  const pdf = new TextEncoder().encode("%PDF-1.7 prueba");
+  const foto = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1]);
+  const base = `/documentos/${DOC}/sustentos`;
+  const subir = (chat: string, consulta: string, body: BodyInit) => pedir(`${base}?${consulta}`, chat, d, { method: "POST", body });
+
+  const { estado, cuerpo } = await subir("100", "observacion=1&nombre=../../acta%20firmada.pdf", pdf);
+  assert.equal(estado, 200);
+  assert.deepEqual([cuerpo.observacion, cuerpo.nombre, cuerpo.foto], [1, ".. .. acta firmada.pdf", false]);
+  assert.equal(filas[0].ruta, `100/${DOC}/${cuerpo.id}.pdf`);
+  assert.ok(!JSON.stringify(cuerpo).includes("ruta"));
+  assert.equal((await subir("100", "observacion=1", foto)).cuerpo.foto, true);
+
+  assert.equal((await subir("200", "observacion=1", pdf)).estado, 404);
+  for (const o of ["", "9", "-1", "1e0", "__proto__"]) assert.equal((await subir("100", `observacion=${o}`, pdf)).estado, 404, o);
+  assert.equal((await subir("100", "observacion=1&nombre=a.pdf", "<script>alert(1)</script>")).estado, 415);
+  assert.equal((await subir("100", "observacion=1", new Uint8Array(10 * 1024 * 1024 + 1))).estado, 413);
+
+  assert.equal((await pedir(`/documentos/${DOC}`, "100", d)).cuerpo.sustentos.length, 2);
+  assert.match((await pedir(`${base}/${cuerpo.id}`, "100", d)).cuerpo.enlace, /^https:/);
+  for (const method of ["GET", "DELETE"]) assert.equal((await pedir(`${base}/${cuerpo.id}`, "200", d, { method })).estado, 404, method);
+
+  for (let n = 0; n < 3; n++) assert.equal((await subir("100", "observacion=1", pdf)).estado, 200);
+  assert.equal((await subir("100", "observacion=1", pdf)).estado, 409, "cinco por observación");
+  assert.equal((await pedir(`${base}/${cuerpo.id}`, "100", d, { method: "DELETE" })).estado, 200);
+  assert.equal((await subir("100", "observacion=1", pdf)).estado, 200);
+  filas[0].bytes = 50 * 1024 * 1024;
+  assert.equal((await subir("100", "observacion=0", pdf)).estado, 409, "espacio de la cuenta");
+});
+
 Deno.test("solo se ofrece pagar una revisión posible y que no esté pagada", async () => {
   const ver = async (fila: Record<string, unknown>, pagos: Record<string, unknown>[] = []) =>
     (await pedir(`/documentos/${DOC}`, "100", dep({
@@ -165,7 +323,7 @@ Deno.test("solo se ofrece pagar una revisión posible y que no esté pagada", as
 
 Deno.test("fuera del avance no acepta cambios", async () => {
   for (const method of ["POST", "PUT", "DELETE"]) {
-    assert.equal((await pedir("/documentos", "100", dep(), { method, headers: { Origin: ORIGEN } })).estado, 405);
+    assert.equal((await pedir("/cuenta", "100", dep(), { method, headers: { Origin: ORIGEN } })).estado, 405);
   }
 });
 

@@ -1,11 +1,13 @@
 // Web de RegAlert: muestra lo que ya hay, deja levantar las observaciones de un
 // manual y envía al bot de Telegram para subir o pagar.
+import { prepararArchivo } from "./archivos.js";
 import { aro, envase, HOJA } from "./dibujos.js";
 import { enBot, esc, externo, icono, LOGO, marca } from "./piezas.js";
 import { PLANES } from "./planes.js";
 import { chatDelPlan, ingreso, portada, RECORRIDO } from "./portada.js";
 import {
   abrirDemo,
+  cambiarArchivo,
   cerrarSesion,
   configurada,
   enDemo,
@@ -59,6 +61,10 @@ const ficha = (pares) =>
   `<dl>${pares.filter(([, v]) => v).map(([t, v]) => `<div><dt>${esc(t)}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
 const vacio = (titulo, texto, accion = "") => `<div class="vacio"><h2>${esc(titulo)}</h2><p>${esc(texto)}</p>${accion}</div>`;
 
+/** Un manual entra por cualquiera de los dos lados y se sigue en ambos. */
+const subirPoes = (texto, clase = "", corrige = "") =>
+  `<label class="boton ${clase}">${icono("documentos")}<span>${esc(texto)}</span><input class="oculto" type="file" accept="application/pdf,.pdf" data-poes="${esc(corrige)}"></label>`;
+
 function filaDocumento(d) {
   const detalle = [d.paginas && plural(d.paginas, "página", "páginas"), `subido el ${fecha(d.subido)}`].filter(Boolean).join(", ");
   return `<a class="fila" href="#documentos/${esc(d.id)}">${HOJA}<span><b>${esc(titulo(d.nombre))}</b><small>${esc(detalle)}</small></span>${marca(d.estado_texto, TONO_ESTADO[d.estado])}</a>`;
@@ -87,7 +93,7 @@ async function inicio() {
     : documentos.length ? "Tus manuales están al día" : "Empieza con el manual que ya tienes";
   const texto = esperan
     ? `Lo primero: ${titulo(primera.nombre)}`
-    : documentos.length ? "No hay decisiones pendientes." : "Envía el PDF al bot. El análisis inicial es gratis y aparecerá aquí.";
+    : documentos.length ? "No hay decisiones pendientes." : "Sube el PDF aquí o envíalo al bot. El análisis inicial es gratis.";
   const cifras = [
     ["documentos", documentos.length, "Manuales enviados"],
     ["documentos", esperan, "Esperan tu decisión"],
@@ -98,13 +104,13 @@ async function inicio() {
     documentos.length ? aro(revisados, documentos.length, "manuales<br>revisados") : ""
   }<div class="acciones">${
     primera ? `<a class="boton claro" href="#documentos/${esc(primera.id)}">Abrir documento</a>` : ""
-  }${enBot("Subir un POES", primera ? "velo" : "claro", "poes")}</div></section>
+  }${subirPoes("Subir un POES", primera ? "velo" : "claro")}</div></section>
   <div class="cifras">${cifras.map(([ruta, n, t]) => `<a href="#${ruta}"><b>${n}</b><small>${t}</small></a>`).join("")}</div>
   <div class="dos"><section class="tarjeta"><header><h2>Qué hacer ahora</h2><a href="#documentos">Ver documentos</a></header>${
     tareas.map((d) => {
       const [tono, accion, motivo] = TAREAS[d.estado];
       return `<a class="fila" href="#documentos/${esc(d.id)}"><span class="cuadro ${tono}">${icono("documentos")}</span><span><b>${accion} ${esc(titulo(d.nombre))}</b><small>${motivo}</small></span>${icono("sigue")}</a>`;
-    }).join("") || vacio(documentos.length ? "Nada pendiente" : "Aún no tienes documentos", documentos.length ? "Te avisamos por Telegram cuando termine lo que está en proceso." : "Envía el PDF de tu manual al bot y aparecerá aquí.")
+    }).join("") || vacio(documentos.length ? "Nada pendiente" : "Aún no tienes documentos", documentos.length ? "Te avisamos por Telegram cuando termine lo que está en proceso." : "Sube el PDF de tu manual aquí o envíalo al bot.")
   }</section>
     <section class="tarjeta"><header><h2>Últimas alertas</h2><a href="#alertas">Ver todas</a></header>${
     alertas.slice(0, 5).map((a) => filaAlerta(a, false)).join("")
@@ -114,9 +120,9 @@ async function inicio() {
 async function documentos(id) {
   if (id) return await documento(id);
   const { documentos: lista } = await pedir("/documentos");
-  return cabecera("Documentos", "Los manuales de procedimientos que enviaste a RegAlert.", enBot("Subir un POES en Telegram", "principal", "poes")) +
+  return cabecera("Documentos", "Sube tu manual aquí o por Telegram: lo ves y lo continúas en los dos. PDF de hasta 15 MB.", subirPoes("Subir un POES", "principal") + enBot("Subir por Telegram", "", "poes")) +
     `<section class="tarjeta">${
-      lista.map(filaDocumento).join("") || vacio("Aún no tienes documentos", "Envía el PDF de tu manual al bot y aparecerá aquí.")
+      lista.map(filaDocumento).join("") || vacio("Aún no tienes documentos", "Sube el PDF de tu manual aquí o envíalo al bot.")
     }</section>`;
 }
 
@@ -130,7 +136,8 @@ async function documento(id) {
   const conRespaldo = d.observaciones.some((o) => o.respaldada);
   const abierto = { d, id, origen: conRespaldo ? "respaldo" : "ia", estado: "pendiente", severidad: "", limite: OBSERVACIONES_POR_TANDA, abierta: -1 };
   const acciones = `<button data-hacer="abrir" data-que="archivo">Abrir mi PDF</button>` +
-    (d.informe ? `<button class="principal" data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "");
+    (d.informe ? `<button class="principal" data-hacer="abrir" data-que="informe">Abrir el informe</button>` : "") +
+    (d.estado === "revisado" ? subirPoes("Subir manual corregido", "", id) : "");
   const datos = `<section class="tarjeta"><header><h2>Datos del documento</h2></header><div class="relleno">${
     ficha([
       ["Estado", marca(d.estado_texto, TONO_ESTADO[d.estado])],
@@ -143,9 +150,15 @@ async function documento(id) {
     ])
   }</div></section>`;
   const orden = avisosDeEstructura(d.analisis);
+  const aviso = recienRepetido === id
+    ? `<div class="nota azul"><p><b>Es el mismo PDF que ya tenías.</b> No lo analizamos ni lo cobramos otra vez.${
+      d.estado === "revisado" ? " Sigue con lo que falta levantar y, cuando corrijas el manual, toca «Subir manual corregido»." : ""
+    }</p></div>`
+    : "";
+  recienRepetido = "";
 
   if (d.estado !== "revisado") {
-    const html = VOLVER + cabecera(titulo(d.nombre), "", acciones) + notaDeEstado(d) + `<div class="dos"><div class="pila">${orden}</div>${datos}</div>`;
+    const html = VOLVER + cabecera(titulo(d.nombre), "", acciones) + aviso + (d.igual_a ? "" : versionAnterior(d)) + notaDeEstado(d) + `<div class="dos"><div class="pila">${orden}</div>${datos}</div>`;
     return { html, abierto };
   }
   const informe = d.informe ? "" : `<div class="nota azul"><p>El informe en PDF de esta revisión está en tu chat de Telegram.</p></div>`;
@@ -153,24 +166,47 @@ async function documento(id) {
     ? `<div class="nota ambar"><p>${plural(d.sin_revisar, "parte del manual no se pudo revisar", "partes del manual no se pudieron revisar")}. Que no tenga observaciones no significa que esté conforme.</p></div>`
     : "";
   const html = VOLVER + cabecera(titulo(d.nombre), "Revisión asistida por IA. El Director Técnico confirma cada observación antes de aplicarla.", acciones) +
-    informe + sinRevisar + `<div id="observaciones"></div><div class="dos seccion"><div class="pila">${orden}</div>${datos}</div>`;
+    aviso + versionAnterior(d) + informe + sinRevisar + `<div id="observaciones"></div><div class="dos seccion"><div class="pila">${orden}</div>${datos}</div>`;
   return { html, abierto };
 }
 
+const enlaceDocumento = (a) => `<a href="#documentos/${esc(a.id)}">${esc(titulo(a.nombre))}</a>`;
+
+/** Qué pasó con lo observado en la versión anterior del mismo manual. */
+function versionAnterior(d) {
+  const a = d.anterior;
+  if (!a) return "";
+  if (!d.resueltas) {
+    return `<div class="nota"><p>Es una versión nueva de ${enlaceDocumento(a)}, revisado el ${fecha(a.revisado)}${
+      a.pendientes ? `, donde ${a.pendientes === 1 ? "queda" : "quedan"} ${plural(a.pendientes, "observación", "observaciones")} sin marcar como ${a.pendientes === 1 ? "levantada" : "levantadas"}` : ""
+    }.</p></div>`;
+  }
+  const cuantas = (...tipos) => d.observaciones.filter((o) => tipos.includes(o.comparacion)).length;
+  return `<section class="tarjeta version"><header><h2>Cambios frente a la versión anterior</h2></header><div class="relleno"><p>Comparado con ${enlaceDocumento(a)}, revisado el ${fecha(a.revisado)}.</p><div class="cambios"><span class="verde"><b>${d.resueltas.length}</b>ya no aparecen</span><span class="ambar"><b>${cuantas("sigue", "reaparece")}</b>siguen</span><span class="azul"><b>${cuantas("nueva")}</b>nuevas</span></div>${
+    d.resueltas.length ? `<details><summary>Ver las que ya no aparecen</summary><ul>${d.resueltas.map((r) => `<li>${esc(r)}</li>`).join("")}</ul></details>` : ""
+  }</div></section>`;
+}
+
 function notaDeEstado(d) {
+  if (d.igual_a) {
+    const a = d.anterior;
+    return `<div class="nota azul"><p><b>Tiene el mismo contenido que un manual que ya tenías.</b> No lo analizamos ni lo cobramos otra vez.${
+      a?.pendientes ? ` En ese manual ${a.pendientes === 1 ? "falta" : "faltan"} ${plural(a.pendientes, "observación", "observaciones")} por levantar.` : ""
+    }</p>${a ? `<a class="boton principal" href="#documentos/${esc(a.id)}">Ir a ${esc(titulo(a.nombre))}</a>` : ""}</div>`;
+  }
   if (d.estado === "cotizado" && d.revisable && !d.pago_en_verificacion) return pagoDeRevision(d);
   const textos = {
-    pendiente_analisis: ["azul", "Estamos leyendo tu documento. Te avisaremos por Telegram cuando termine."],
+    pendiente_analisis: ["azul", "Estamos leyendo tu documento. Suele tardar unos minutos. El resultado aparecerá aquí y en tu chat de Telegram."],
     cotizado: d.pago_en_verificacion
       ? ["azul", "Recibimos tu pago. Cuando lo verifiquemos empieza la revisión y tus observaciones aparecerán en esta página."]
-      : ["ambar", "En este análisis no reconocimos los procedimientos de tu manual, así que no te cobraremos la revisión. Envía el PDF otra vez: el análisis inicial es gratis."],
+      : ["ambar", "En este análisis no reconocimos los procedimientos de tu manual, así que no te cobraremos la revisión. Sube el PDF otra vez: el análisis inicial es gratis."],
     confirmado_ia: ["azul", "La revisión está en curso. Cuando termine te avisamos por Telegram y tus observaciones aparecerán en esta página."],
     cancelado: ["", "Cancelaste la revisión de este documento."],
-    error: ["rojo", "No pudimos procesar este archivo. Vuelve a enviarlo por Telegram; si es un escaneo, prueba con uno más nítido."],
+    error: ["rojo", "No pudimos procesar este archivo. Vuelve a subirlo; si es un escaneo, prueba con uno más nítido."],
   };
   const [tono, texto] = textos[d.estado] ?? ["azul", "El documento está en proceso."];
   const reenviar = d.estado === "error" || (d.estado === "cotizado" && !d.pago_en_verificacion);
-  return `<div class="nota ${tono}"><p>${esc(texto)}</p>${reenviar ? enBot("Enviar el PDF otra vez", "", "poes") : ""}</div>`;
+  return `<div class="nota ${tono}"><p>${esc(texto)}</p>${reenviar ? `<div class="acciones">${subirPoes("Subir el PDF otra vez")}${enBot("Enviarlo por Telegram", "", "poes")}</div>` : ""}</div>`;
 }
 
 const pagoDeRevision = (d) =>
@@ -237,7 +273,9 @@ function pintarObservaciones() {
 function observacion(o) {
   const [nombre, tono, plazo] = SEVERIDAD[o.severidad];
   const abierta = o.i === doc.abierta;
-  const lugar = [o.procedimiento, o.pagina && `página ${o.pagina}`].filter(Boolean).join(", ");
+  const archivos = sustentosDe(o.i).length;
+  const cambio = { nueva: "nueva en esta versión", sigue: "ya estaba en la versión anterior", reaparece: "la marcaste como levantada y sigue apareciendo" }[o.comparacion];
+  const lugar = [o.procedimiento, o.pagina && `página ${o.pagina}`, archivos && plural(archivos, "archivo de sustento", "archivos de sustento"), cambio].filter(Boolean).join(", ");
   const norma = [o.norma, o.articulo].filter(Boolean).join(", ");
   const detalle = !abierta ? "" : `<div class="detalle">${
     ficha([
@@ -249,7 +287,7 @@ function observacion(o) {
       ["Evidencia que debes tener", o.evidencia.length && `<ul>${o.evidencia.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`],
       ["Plazo sugerido", plazo],
     ])
-  }${o.pagina ? mesa() : ""}${
+  }${o.pagina ? mesa() : ""}${sustento(o.i)}${
     o.estado === "levantada" ? "" : `<button class="principal" data-hacer="levantar">Marcar levantada y seguir</button>`
   }</div>`;
   return `<div class="obs ${abierta ? "abierta" : ""}">${marca(nombre, tono)}<button data-hacer="observacion" data-i="${o.i}" aria-expanded="${abierta}">${esc(o.descripcion)}<small>${esc(lugar)}</small></button><select class="${o.estado}" data-estado="${o.i}" aria-label="Estado de: ${esc(o.descripcion)}">${
@@ -257,17 +295,69 @@ function observacion(o) {
   }</select>${detalle}</div>`;
 }
 
+const sustentosDe = (i) => doc.d.sustentos.filter((s) => s.observacion === i);
+const sustento = (i) =>
+  `<div class="sustento"><h3>Tu sustento</h3>${
+    sustentosDe(i).map((s) =>
+      `<div>${icono("clip")}<span>${esc(s.nombre)}<small>Subido el ${fecha(s.subido)}</small></span><button data-hacer="abrir" data-que="sustentos/${esc(s.id)}">Abrir</button><button data-hacer="quitar-sustento" data-id="${esc(s.id)}" aria-label="Quitar ${esc(s.nombre)}">Quitar</button></div>`
+    ).join("")
+  }<label class="boton">${icono("clip")}<span>Subir PDF o foto</span><input class="oculto" type="file" accept="application/pdf,image/*" multiple data-sustento="${i}"></label><small>Hasta 5 archivos de 10 MB. Que la hoja salga completa, derecha y con buena luz. Tapa los datos de pacientes.</small></div>`;
+
+/** Documento al que se llegó por subir un PDF que ya estaba. */
+let recienRepetido = "";
+
+async function subirDocumento(campo) {
+  const [pdf] = campo.files;
+  const texto = campo.previousElementSibling;
+  const antes = texto.textContent;
+  try {
+    if (pdf.size > 15 * 1024 * 1024) throw Object.assign(new Error("El PDF pesa más de 15 MB. Sube uno más liviano."), { estado: 0 });
+    campo.disabled = true;
+    texto.textContent = "Subiendo…";
+    const { id, repetido } = await cambiarArchivo("POST", `/documentos?${new URLSearchParams({ nombre: pdf.name, corrige: campo.dataset.poes })}`, pdf);
+    recienRepetido = repetido ? id : "";
+    // Si la persona ya abrió otra página, no se la quita de enfrente.
+    if (campo.isConnected) location.hash === `#documentos/${id}` ? pintar() : (location.hash = `documentos/${id}`);
+    avisar(repetido ? "Ya tenías este manual" : "Recibimos tu manual");
+  } finally {
+    campo.disabled = false;
+    campo.value = "";
+    texto.textContent = antes;
+  }
+}
+
+async function subirSustentos(campo) {
+  const { d, id } = doc;
+  const i = Number(campo.dataset.sustento);
+  const elegidos = [...campo.files];
+  campo.disabled = true;
+  try {
+    for (const [n, elegido] of elegidos.entries()) {
+      campo.previousElementSibling.textContent = elegidos.length > 1 ? `Subiendo ${n + 1} de ${elegidos.length}…` : "Subiendo…";
+      const { archivo, nombre } = await prepararArchivo(elegido).catch((error) => {
+        throw Object.assign(error, { estado: 0 });
+      });
+      d.sustentos.push(await cambiarArchivo("POST", `/documentos/${encodeURIComponent(id)}/sustentos?${new URLSearchParams({ observacion: i, nombre })}`, archivo));
+    }
+    avisar(plural(elegidos.length, "archivo guardado", "archivos guardados"));
+  } finally {
+    if (doc?.d === d) pintarObservaciones();
+  }
+}
+
 /** Los cambios se guardan de uno en uno, en orden: dos toques seguidos no se pisan. */
 let guardando = Promise.resolve();
 function guardarEstado(i, estado) {
   const { id, d } = doc;
   const o = buscarObservacion(i);
-  const anterior = o.estado;
+  // Lo último que confirmó el servidor: si falla, se vuelve a eso y no a otro cambio sin guardar.
+  o.guardado ??= o.estado;
   o.estado = estado;
-  const envio = guardando.then(() => pedir(`/documentos/${encodeURIComponent(id)}/avance`, { observacion: i, estado }));
+  const envio = guardando.then(() => pedir(`/documentos/${encodeURIComponent(id)}/avance`, { observacion: i, estado }))
+    .then(() => (o.guardado = estado));
   guardando = envio.catch(() => {});
   return envio.catch((error) => {
-    if (o.estado === estado) o.estado = anterior;
+    if (o.estado === estado) o.estado = o.guardado;
     if (doc?.d === d) pintarObservaciones();
     throw error;
   });
@@ -447,6 +537,7 @@ async function pintar() {
 
 function fallo(error) {
   if (error.estado === 401) {
+    if (doc) destino = `documentos/${doc.id}`;
     cerrarSesion();
     return configurada() ? pintarIngreso(error.message) : pintarEntrada(error.message);
   }
@@ -472,10 +563,16 @@ function pintarEntrada(mensaje = "") {
   $("#raiz").innerHTML = portada(mensaje, configurada());
 }
 
+/** Página que se abre al entrar. */
+let destino = "inicio";
+
 /** El enlace del bot trae el código ya escrito; la persona solo confirma. */
 function pintarIngreso(mensaje = "") {
   document.title = "Entrar | RegAlert";
-  const codigo = leerRuta().filtros.codigo ?? $("#codigo")?.value ?? "";
+  const { filtros } = leerRuta();
+  const codigo = filtros.codigo ?? $("#codigo")?.value ?? "";
+  // Desde un mensaje del bot se entra directo a ese documento.
+  if (/^[0-9a-f-]{36}$/.test(filtros.poes ?? "")) destino = `documentos/${filtros.poes}`;
   history.replaceState(null, "", "/#entrar");
   $("#raiz").innerHTML = ingreso(mensaje, codigo, faltaVincular());
   scrollTo(0, 0);
@@ -542,6 +639,18 @@ const ACCIONES = {
     await guardado;
     avisar("Marcada como levantada");
   },
+  "quitar-sustento": async (b) => {
+    if (!confirm("¿Quitar este archivo? Se borrará de RegAlert.")) return;
+    const { d, id } = doc;
+    b.disabled = true;
+    try {
+      await cambiarArchivo("DELETE", `/documentos/${encodeURIComponent(id)}/sustentos/${b.dataset.id}`);
+      d.sustentos = d.sustentos.filter((s) => s.id !== b.dataset.id);
+      avisar("Archivo quitado");
+    } finally {
+      if (doc?.d === d) pintarObservaciones();
+    }
+  },
   copiar: async () => {
     await navigator.clipboard.writeText(buscarObservacion(doc.abierta).texto_propuesto);
     avisar("Texto copiado");
@@ -578,7 +687,8 @@ document.addEventListener("submit", async (evento) => {
   boton.disabled = true;
   try {
     await entrarConCodigo(evento.target.codigo.value);
-    history.replaceState(null, "", "/#inicio");
+    history.replaceState(null, "", `/#${destino}`);
+    destino = "inicio";
     await pintar();
   } catch (error) {
     pintarIngreso(error.message);
@@ -598,6 +708,8 @@ document.addEventListener("input", ({ target }) => {
 });
 document.addEventListener("change", ({ target }) => {
   if (target.id === "estado") irConFiltros({ estado: target.value });
+  if (target.dataset.poes !== undefined && target.files.length) intentar(() => subirDocumento(target));
+  if (target.dataset.sustento && target.files.length) intentar(() => subirSustentos(target));
   if (target.dataset.estado) {
     intentar(async () => {
       const guardado = guardarEstado(Number(target.dataset.estado), target.value);
@@ -613,14 +725,17 @@ document.addEventListener("change", ({ target }) => {
   }
 });
 addEventListener("hashchange", pintar);
-// Al volver de Telegram, el documento muestra el pago o la revisión sin tener que recargar.
-document.addEventListener("visibilitychange", async () => {
+// El documento muestra el análisis, el pago o la revisión sin tener que recargar:
+// al volver de Telegram y, si la página está a la vista, cada 20 segundos.
+async function actualizarEstado() {
   if (document.hidden || !doc || !["pendiente_analisis", "cotizado", "confirmado_ia"].includes(doc.d.estado)) return;
   const actual = doc;
   const nuevo = await pedir(`/documentos/${encodeURIComponent(doc.id)}`).catch(() => null);
   const cambio = nuevo && (nuevo.estado !== actual.d.estado || nuevo.pago_en_verificacion !== actual.d.pago_en_verificacion);
   if (cambio && doc === actual) pintar();
-});
+}
+document.addEventListener("visibilitychange", actualizarEstado);
+setInterval(actualizarEstado, 20000);
 
 try {
   await volverDeGoogle();

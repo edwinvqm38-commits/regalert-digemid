@@ -36,6 +36,8 @@ async function llamar(ruta, opciones) {
   return cuerpo;
 }
 
+const autorizacion = () => ({ Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` });
+
 /** Con `cuerpo` guarda un cambio; sin él, solo consulta. */
 export async function pedir(ruta, cuerpo) {
   if (enDemo()) {
@@ -44,10 +46,16 @@ export async function pedir(ruta, cuerpo) {
     if (!respuesta) throw new ErrorApi(404, "Esto no está en la demostración.");
     return respuesta;
   }
-  const headers = { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` };
+  const headers = autorizacion();
   return await llamar(ruta, cuerpo
     ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) }
     : { headers });
+}
+
+/** Sube un archivo (Blob) o, con DELETE, quita uno. */
+export async function cambiarArchivo(method, ruta, archivo) {
+  if (enDemo()) throw new ErrorApi(0, "En la demostración no se guardan archivos. Entra con tu cuenta para subirlos.");
+  return await llamar(ruta, { method, headers: autorizacion(), body: archivo });
 }
 
 const enviar = (ruta, cuerpo) =>
@@ -106,5 +114,5 @@ export async function volverDeGoogle() {
 }
 
 export async function quitarGoogle() {
-  await llamar("/google", { method: "DELETE", headers: { Authorization: `Bearer ${sessionStorage.getItem(TOKEN)}` } });
+  await llamar("/google", { method: "DELETE", headers: autorizacion() });
 }

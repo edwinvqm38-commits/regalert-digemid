@@ -6,7 +6,7 @@ on:
       limite:
         description: "Maximo de POES a procesar en esta corrida"
         required: false
-        default: "5"
+        default: "30"
         type: string
 
   # Corre seguido: el usuario ya subio el PDF y espera el analisis mecanico
@@ -21,12 +21,13 @@ concurrency:
 jobs:
   analizar-pendientes:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
 
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
     steps:
       - name: Descargar repositorio
@@ -45,5 +46,5 @@ jobs:
 
       - name: Analizar y cotizar POES pendientes
         run: |
-          LIMITE="${{ github.event_name == 'schedule' && '5' || inputs.limite }}"
+          LIMITE="${{ github.event_name == 'schedule' && '30' || inputs.limite }}"
           python scripts/poes_analizar_pendientes.py --limite "$LIMITE"

@@ -312,6 +312,29 @@ label.boton:has(:disabled) { opacity: .6; }
 .fila q { font-size: 14px; }
 .fijas > div { padding: 18px 20px; }
 .fijas > div + div { border-left: 1px solid var(--line); }
+.con-boton { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; }
+.con-boton > p { flex: 1 1 260px; }
+.con-boton > .boton { margin: 0 !important; }
+.plan > b .marca { margin-left: 6px; vertical-align: 2px; }
+.pago h1 { margin: 0; font-size: clamp(26px, 3vw, 34px); }
+.pago .lista { margin-top: 16px; }
+.pestanas { display: flex; gap: 6px; margin-bottom: 20px; overflow-x: auto; }
+.pestanas a { padding: 9px 16px; border-radius: 99px; color: var(--soft); font-weight: 600; text-decoration: none; }
+.pestanas a:hover { background: var(--fill); }
+.pestanas [aria-current] { background: var(--sel); color: var(--blue); }
+.puerta { display: grid; gap: 14px; justify-items: start; max-width: 520px; padding: clamp(22px, 4vw, 34px); }
+.puerta > * { margin: 0; }
+.puerta > .icono { width: 40px; height: 40px; color: var(--blue); }
+.puerta small, .en-linea + small { color: var(--soft); }
+.cobro { padding: 18px 20px; }
+.cobro + .cobro { border-top: 1px solid var(--line); }
+.cobro > div:first-child { display: flex; justify-content: space-between; gap: 16px; font-size: 18px; }
+.cobro b { font-weight: 600; }
+.cobro dl { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); margin: 10px 0 14px; }
+.en-linea { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.en-linea button { grid-column: 1 / -1; }
+.en-linea + small { display: block; }
+.en-linea ~ button { margin-top: 14px; }
 .deslizable { overflow-x: auto; }
 .datos { width: 100%; border-collapse: collapse; font-size: 15px; }
 .datos th, .datos td { padding: 12px 14px; border-top: 1px solid var(--line); text-align: right; }
@@ -419,6 +442,7 @@ details p { padding-bottom: 12px; color: var(--soft); }
   .prioridades { order: 9; flex: 1 0 100%; }
 }
 @media (max-width: 1080px) {
+  .mi-cuenta > .pila { order: -1; }
   .dos, .taller { grid-template-columns: minmax(0, 1fr); }
   .vista select { font-size: 16px; }
   .grupos { overflow: visible; }

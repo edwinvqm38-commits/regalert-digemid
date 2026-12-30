@@ -24,7 +24,7 @@ export class ErrorApi extends Error {
   }
 }
 
-async function llamar(ruta, opciones) {
+export async function llamar(ruta, opciones) {
   let respuesta;
   try {
     respuesta = await fetch(CONFIG.api + ruta, opciones);

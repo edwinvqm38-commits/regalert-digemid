@@ -1,10 +1,12 @@
 // Web de RegAlert: muestra lo que ya hay, deja levantar las observaciones de un
 // manual y envía al bot de Telegram para subir o pagar.
+import { accionesPanel, darPlan, panel } from "./admin.js";
 import { prepararArchivo } from "./archivos.js";
 import { manualEnWord, patronDe } from "./exportar.js";
 import { aro, envase, HOJA } from "./dibujos.js";
 import { enBot, esc, externo, icono, LOGO, marca } from "./piezas.js";
-import { PLANES } from "./planes.js";
+import { cerrarPanel, panelAbierto } from "./llave.js";
+import { PLANES, RECARGA } from "./planes.js";
 import { chatDelPlan, ingreso, portada, RECORRIDO } from "./portada.js";
 import {
   abrirDemo,
@@ -33,6 +35,9 @@ function fecha(valor) {
     day: "numeric", month: "short", year: "numeric", timeZone: soloDia ? "UTC" : "America/Lima",
   });
 }
+
+const momento = (valor) =>
+  new Date(valor).toLocaleString("es-PE", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "America/Lima" });
 
 const MENU = [["inicio", "Inicio"], ["documentos", "Documentos"], ["alertas", "Alertas"], ["normas", "Normas"], ["cuenta", "Mi cuenta"]];
 
@@ -87,8 +92,20 @@ const TAREAS = {
   revisado: ["azul", "Levantar las observaciones de", "Revisión terminada"],
 };
 
+/** Lo más urgente de la cuenta: el plan que vence, el que venció o los datos que faltan. */
+function avisoDeCuenta(c) {
+  if (c.pagos.some((p) => p.estado === "pendiente")) return "";
+  const nota = (tono, texto, ruta, boton) => `<div class="nota ${tono} con-boton"><p>${esc(texto)}</p><a class="boton" href="#${ruta}">${boton}</a></div>`;
+  const quedan = diasQueQuedan(c);
+  if (quedan !== null && quedan <= 5) {
+    return nota("ambar", `Tu plan ${c.plan} vence ${quedan ? `en ${plural(quedan, "día", "días")}` : "hoy"}. Si renuevas ahora, los días se suman.`, `pagar/${c.plan_clave}`, "Renovar");
+  }
+  if (c.plan_vencido) return nota("rojo", `Tu plan venció el ${fecha(c.vencio)}. Tus alertas siguen llegando gratis.`, `pagar/${c.plan_vencido}`, "Renovar");
+  return c.perfil.botica ? "" : nota("azul", "Completa los datos de tu botica. Saldrán en tu manual corregido.", "cuenta", "Completar");
+}
+
 async function inicio() {
-  const [{ documentos }, { alertas, total }] = await Promise.all([pedir("/documentos"), pedir("/alertas")]);
+  const [{ documentos }, { alertas, total }, c] = await Promise.all([pedir("/documentos"), pedir("/alertas"), pedir("/cuenta")]);
   const contar = (...estados) => documentos.filter((d) => estados.includes(d.estado)).length;
   const esperan = contar("cotizado", "error");
   const revisados = contar("revisado");
@@ -112,7 +129,7 @@ async function inicio() {
   }<div class="acciones">${
     primera ? `<a class="boton claro" href="#documentos/${esc(primera.id)}">Abrir documento</a>` : ""
   }${subirPoes("Subir un POES", primera ? "velo" : "claro")}</div></section>
-  <div class="cifras">${cifras.map(([ruta, n, t]) => `<a href="#${ruta}"><b>${n}</b><small>${t}</small></a>`).join("")}</div>
+  ${avisoDeCuenta(c)}<div class="cifras">${cifras.map(([ruta, n, t]) => `<a href="#${ruta}"><b>${n}</b><small>${t}</small></a>`).join("")}</div>
   <div class="dos"><section class="tarjeta"><header><h2>Qué hacer ahora</h2><a href="#documentos">Ver documentos</a></header>${
     tareas.map((d) => {
       const [tono, accion, motivo] = TAREAS[d.estado];
@@ -224,6 +241,11 @@ function notaDeEstado(d) {
   return `<div class="nota ${tono}"><p>${esc(texto)}</p>${reenviar ? `<div class="acciones">${subirPoes("Subir el PDF otra vez")}${enBot("Enviarlo por Telegram", "", "poes")}</div>` : ""}</div>`;
 }
 
+/** Los dos pasos de un pago. `concepto` dice qué plan es; en un documento no hace falta. */
+const pasosYape = (yape, monto, ruta, concepto = "") =>
+  `<li>Yapea <b>${soles(monto)}</b> a este número:<div class="yape"><b>${esc(yape.numero)}</b><button data-hacer="copiar-yape" data-numero="${esc(yape.numero.replace(/\s/g, ""))}">Copiar</button>${yape.titular ? `<small>A nombre de ${esc(yape.titular)}</small>` : ""}</div></li>
+  <li><label for="operacion">Escribe el número de operación que te muestra Yape:</label><form id="pago" data-ruta="${esc(ruta)}" data-concepto="${esc(concepto)}"><input id="operacion" name="operacion" inputmode="numeric" autocomplete="off" maxlength="30" placeholder="000123456" required><button class="principal">Enviar pago</button></form></li>`;
+
 const pagoDeRevision = (d) =>
   `<section class="tarjeta pago"><div>${
     d.pago_rechazado ? `<div class="nota rojo"><p>No pudimos verificar tu pago anterior. Revisa el número de operación y envíalo otra vez.</p></div>` : ""
@@ -231,8 +253,7 @@ const pagoDeRevision = (d) =>
     d.yape ? "" : enBot(d.precio ? `Pagar ${soles(d.precio)} en Telegram` : "Pagar en Telegram", "principal", `poes_${d.id}`)
   }</div><ol>${
     d.yape
-      ? `<li>Yapea <b>${soles(d.precio)}</b> a este número:<div class="yape"><b>${esc(d.yape.numero)}</b><button data-hacer="copiar-yape">Copiar</button>${d.yape.titular ? `<small>A nombre de ${esc(d.yape.titular)}</small>` : ""}</div></li>
-      <li><label for="operacion">Escribe el número de operación que te muestra Yape:</label><form id="pago"><input id="operacion" name="operacion" inputmode="numeric" autocomplete="off" maxlength="30" placeholder="000123456" required><button class="principal">Enviar pago</button></form></li>`
+      ? pasosYape(d.yape, d.precio, `/documentos/${d.id}/pago`)
       : "<li>El bot te da el número de Yape y el monto.</li><li>Paga y envíale el número de operación.</li>"
   }<li>Verificamos el pago y empieza la revisión.</li><li>Tus observaciones aparecen aquí para levantarlas una por una.</li></ol>${
     d.yape ? enBot("Prefiero pagar en Telegram", "", `poes_${d.id}`) : ""
@@ -719,30 +740,77 @@ const CAMPOS_PERFIL = [
 
 async function cuenta() {
   const c = await pedir("/cuenta");
-  const planes = PLANES.map(({ nombre, precio, para, incluye }) =>
-    `<section class="tarjeta plan ${c.plan === nombre ? "actual" : ""}"><b>${nombre}</b><strong>S/ ${precio}</strong><p>${para}. ${incluye[0]}.</p>${
-      c.plan === nombre ? marca("Tu plan actual", "azul") : enBot("Pedir en Telegram")
-    }</section>`
-  ).join("");
+  const porVerificar = c.pagos.find((p) => p.estado === "pendiente" && p.concepto.startsWith("Plan"));
+  const planes = PLANES.map(({ clave, nombre, precio, para, incluye }) => {
+    const actual = c.plan_clave === clave;
+    const accion = porVerificar ? "" : `<a class="boton ${actual || !c.plan ? "principal" : ""}" href="#pagar/${clave}">${actual ? "Renovar 30 días" : c.plan ? "Cambiar a este plan" : "Pagar con Yape"}</a>`;
+    return `<section class="tarjeta plan ${actual ? "actual" : ""}"><b>${nombre}${actual ? ` ${marca("Tu plan", "azul")}` : ""}</b><strong>S/ ${precio}</strong><p>${para}. ${incluye[0]}.</p>${accion}</section>`;
+  }).join("");
   const llenos = CAMPOS_PERFIL.filter(([k]) => c.perfil[k]).length;
-  const vence = c.plan_vence ? `Vence el ${fecha(c.plan_vence)}` : "Elige uno abajo";
+  const quedan = diasQueQuedan(c);
+  const vencido = PLANES.find((p) => p.clave === c.plan_vencido);
+  const vence = c.plan_vence
+    ? `Vence el ${fecha(c.plan_vence)}${quedan <= 5 ? `, ${quedan ? `en ${plural(quedan, "día", "días")}` : "hoy"}` : ""}`
+    : vencido ? `Tu plan ${vencido.nombre} venció el ${fecha(c.vencio)}. Tus alertas y documentos siguen aquí.` : "Las alertas son gratis. Con un plan consultas las normas con IA.";
+  const estadoPlan = porVerificar
+    ? `<div class="nota ambar"><p>Estamos verificando tu pago de ${soles(porVerificar.monto)}. Te avisamos por Telegram.</p></div>`
+    : c.plan
+    ? `<div class="acciones"><a class="boton ${quedan !== null && quedan <= 5 ? "principal" : ""}" href="#pagar/${esc(c.plan_clave)}">Renovar 30 días</a><a class="boton" href="#pagar/recarga">Recargar ${RECARGA.consultas} consultas</a></div>`
+    : vencido ? `<a class="boton principal" href="#pagar/${vencido.clave}">Renovar plan ${vencido.nombre}</a>` : "";
   return cabecera("Mi cuenta", `${c.nombre ? `${esc(c.nombre)}. ` : ""}Los datos de tu botica salen en el manual corregido.`) +
-    `<div class="dos"><section class="tarjeta"><header><h2>Datos de tu botica</h2>${marca(`${llenos} de ${CAMPOS_PERFIL.length} completos`, llenos === CAMPOS_PERFIL.length ? "verde" : "ambar")}</header><form id="perfil" class="relleno">${
+    `<div class="dos mi-cuenta"><section class="tarjeta"><header><h2>Datos de tu botica</h2>${marca(`${llenos} de ${CAMPOS_PERFIL.length} completos`, llenos === CAMPOS_PERFIL.length ? "verde" : "ambar")}</header><form id="perfil" class="relleno">${
       CAMPOS_PERFIL.map(([k, t, otros]) => `<label>${t}<input name="${k}" value="${esc(c.perfil[k])}" ${otros}></label>`).join("")
     }<button class="principal">Guardar datos</button></form></section>
-    <div class="pila"><section class="tarjeta"><header><h2>Tu plan</h2></header><div class="fila"><span class="cuadro azul">${icono("cuenta")}</span><span><b>${c.plan ? `Plan ${esc(c.plan)}` : "Sin plan activo"}</b><small>${vence}</small></span></div></section>
+    <div class="pila"><section class="tarjeta"><header><h2>Tu plan</h2></header><div class="fila"><span class="cuadro azul">${icono("cuenta")}</span><span><b>${c.plan ? `Plan ${esc(c.plan)}` : "Sin plan activo"}</b><small>${esc(vence)}</small></span></div>${estadoPlan ? `<div class="relleno">${estadoPlan}</div>` : ""}</section>${
+      c.administrador ? `<section class="tarjeta"><header><h2>Administración</h2></header><div class="relleno"><p>Verifica pagos y gestiona los planes de tus usuarios.</p><a class="boton principal" href="#admin">${icono("candado")}Abrir el panel</a></div></section>` : ""
+    }
     <section class="tarjeta"><header><h2>Seguridad</h2></header><div class="fila"><span class="cuadro azul">${icono("telegram")}</span><span><b>Unida a tu Telegram${c.telefono ? `, teléfono ${esc(c.telefono)}` : ""}</b><small>Solo entra quien recibe el código en ese chat.</small></span></div>${
       c.google ? `<div class="fila"><span class="cuadro azul">${icono("candado")}</span><span><b>También entras con Google</b><small>No guardamos tu correo.</small></span><button data-hacer="quitar-google">Quitar</button></div>` : ""
     }<div class="relleno"><ul class="lista"><li>${icono("ok")}<span>Cada código sirve una vez y vence en 10 minutos.</span></li><li>${icono("ok")}<span>La sesión se cierra sola a las 8 horas.</span></li><li>${icono("ok")}<span>El bot te avisa cada vez que alguien entra.</span></li><li>${icono("ok")}<span>Activa la verificación en dos pasos en los ajustes de Telegram.</span></li></ul><button data-hacer="cerrar-sesiones">${icono("salir")}Cerrar en todos los equipos</button></div></section></div></div>
-    <h2 class="corte">Planes</h2><div class="planes">${planes}</div><section class="tarjeta"><header><h2>Pagos</h2></header>${
+    <h2 class="corte" id="planes">Planes por 30 días</h2><div class="planes">${planes}</div><section class="tarjeta"><header><h2>Pagos</h2></header>${
       c.pagos.map((p) => `<div class="fila"><span><b>${esc(p.concepto)}</b><small>${fecha(p.fecha)}${p.operacion ? `, operación ${esc(p.operacion)}` : ""}</small></span>${marca(p.estado === "confirmado" ? "Confirmado" : p.estado === "rechazado" ? "Rechazado" : "Por verificar", p.estado === "confirmado" ? "verde" : p.estado === "rechazado" ? "rojo" : "ambar")}<strong>${soles(p.monto)}</strong></div>`).join("") ||
       vacio("Sin pagos", "Cuando pagues un plan o una revisión, aparecerá aquí.")
     }</section>`;
 }
 
+const hoyLima = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date());
+const diasQueQuedan = (c) => c.plan_vence ? Math.round((Date.parse(c.plan_vence) - Date.parse(hoyLima())) / 86400000) : null;
+
+/** Pago de un plan o de una recarga. */
+async function pagar(clave) {
+  const c = await pedir("/cuenta");
+  const plan = PLANES.find((p) => p.clave === clave);
+  const recarga = clave === "recarga";
+  if (!plan && !recarga) return `<section class="tarjeta">${vacio("Ese plan no existe", "Elige uno en tu cuenta.", `<a class="boton" href="#cuenta">Ver planes</a>`)}</section>`;
+  if (recarga && !c.plan) return `<section class="tarjeta">${vacio("Primero necesitas un plan", "Las recargas suman consultas a un plan activo.", `<a class="boton" href="#cuenta">Ver planes</a>`)}</section>`;
+  const monto = recarga ? RECARGA.precio : plan.precio;
+  const nombre = recarga ? `${RECARGA.consultas} consultas más` : `Plan ${plan.nombre}`;
+  const renueva = plan && c.plan_clave === clave;
+  const cambia = plan && c.plan && !renueva;
+  const explica = recarga
+    ? "Se usan solo cuando se acaba el cupo de tu plan. No vencen mientras tu plan siga activo."
+    : renueva ? `Tu plan vence el ${fecha(c.plan_vence)}. Los 30 días se suman a los que te quedan.`
+    : "Dura 30 días desde que verificamos el pago. No se renueva solo ni te cobramos después.";
+  return `<a class="volver" href="#cuenta">Volver a mi cuenta</a>
+    <section class="tarjeta pago"><div>${
+      cambia ? `<div class="nota ambar"><p>Hoy tienes el plan ${esc(c.plan)} hasta el ${fecha(c.plan_vence)}. El nuevo plan empieza al verificar el pago y reemplaza los días que te quedan.</p></div>` : ""
+    }<h1>${nombre}: ${soles(monto)}</h1><p>${explica}</p>${
+      plan ? `<ul class="lista">${plan.incluye.map((x) => `<li>${icono("ok")}<span>${x}</span></li>`).join("")}</ul>` : ""
+    }</div>${
+      c.yape
+        ? `<ol>${pasosYape(c.yape, monto, "/cuenta/pago", clave)}<li>Verificamos el pago y te avisamos por Telegram.</li></ol>`
+        : `<div><p>Por ahora este pago se coordina en Telegram.</p>${enBot("Pedir en Telegram", "principal")}</div>`
+    }</section>`;
+}
+
+const ayudas = { cabecera, vacio, ficha, fecha, momento, soles, plural, buscador, paginador };
+const admin = (parte, filtros) => panel(parte, filtros, ayudas);
+
 // --- Navegación ---
 
-const PAGINAS = { inicio, documentos, alertas, normas, cuenta, base };
+const PAGINAS = { inicio, documentos, alertas, normas, cuenta, base, pagar, admin };
+/** Páginas sin lugar propio en el menú: la que se marca y su título. */
+const DENTRO_DE = { base: ["normas", "Base legal"], pagar: ["cuenta", "Pagar"], admin: ["cuenta", "Administrar"] };
 
 function leerRuta() {
   const [camino, consulta = ""] = location.hash.slice(1).split("?");
@@ -759,9 +827,9 @@ async function pintar() {
   const mio = ++turno;
   if (!$("#app")) pintarMarco();
   document.querySelectorAll("nav a, .barra a").forEach((a) =>
-    a.getAttribute("href") === `#${nombre === "base" ? "normas" : nombre}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")
+    a.getAttribute("href") === `#${DENTRO_DE[nombre]?.[0] ?? nombre}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")
   );
-  document.title = `${nombre === "base" ? "Base legal" : MENU.find(([k]) => k === nombre)[1]} | RegAlert`;
+  document.title = `${DENTRO_DE[nombre]?.[1] ?? MENU.find(([k]) => k === nombre)[1]} | RegAlert`;
   const main = $("main");
   const buscando = document.activeElement?.id === "buscar";
   main.setAttribute("aria-busy", "true");
@@ -792,12 +860,16 @@ async function pintar() {
   }
 }
 
+const panelVencido = (error) => error.estado === 403 && leerRuta().nombre === "admin" && !panelAbierto();
+
 function fallo(error) {
   if (error.estado === 401) {
     if (doc) destino = `documentos/${doc.id}`;
     cerrarSesion();
     return configurada() ? pintarIngreso(error.message) : pintarEntrada(error.message);
   }
+  // Venció el panel: se vuelve a pedir la llave en la misma página.
+  if (panelVencido(error)) return void pintar().then(() => avisar(error.message));
   if (error.estado === undefined) console.error(error);
   const texto = error.estado === undefined ? "Algo falló al mostrar esta página." : error.message;
   $("main").innerHTML = `<section class="tarjeta">${vacio("No pudimos mostrar esto", texto, `<button data-hacer="reintentar">Intentar de nuevo</button>`)}</section>`;
@@ -844,6 +916,7 @@ function avisar(texto) {
 }
 
 const ACCIONES = {
+  ...accionesPanel(() => pintar(), (texto) => avisar(texto)),
   entrar: () => (location.hash = "entrar"),
   google: irAGoogle,
   "quitar-google": async () => {
@@ -853,6 +926,7 @@ const ACCIONES = {
   },
   salir: () => {
     cerrarSesion();
+    cerrarPanel();
     turno++;
     doc = null;
     history.replaceState(null, "", "/");
@@ -913,8 +987,8 @@ const ACCIONES = {
     location.hash = "entrar";
     avisar("Cerramos todas tus sesiones");
   },
-  "copiar-yape": async () => {
-    await navigator.clipboard.writeText(doc.d.yape.numero.replace(/\s/g, ""));
+  "copiar-yape": async (b) => {
+    await navigator.clipboard.writeText(b.dataset.numero);
     avisar("Número copiado");
   },
   // La pestaña se abre antes de pedir el enlace; si no, el navegador la bloquea.
@@ -936,7 +1010,7 @@ async function intentar(accion) {
   try {
     await accion();
   } catch (error) {
-    error.estado === 401 ? fallo(error) : avisar(error.estado === undefined ? "No se pudo completar. Intenta de nuevo." : error.message);
+    error.estado === 401 || panelVencido(error) ? fallo(error) : avisar(error.estado === undefined ? "No se pudo completar. Intenta de nuevo." : error.message);
   }
 }
 document.addEventListener("click", ({ target }) => {
@@ -955,11 +1029,18 @@ document.addEventListener("submit", async (evento) => {
     boton.disabled = false;
     return;
   }
+  if (evento.target.id === "dar-plan") {
+    await intentar(() => darPlan(evento.target, pintar, avisar));
+    boton.disabled = false;
+    return;
+  }
   if (evento.target.id === "pago") {
     await intentar(async () => {
-      await pedir(`/documentos/${encodeURIComponent(doc.id)}/pago`, { operacion: evento.target.operacion.value });
-      await pintar();
-      avisar("Recibimos tu pago");
+      const { ruta, concepto } = evento.target.dataset;
+      await pedir(ruta, { operacion: evento.target.operacion.value, ...(concepto && { concepto }) });
+      if (concepto) location.hash = "cuenta";
+      else await pintar();
+      avisar("Recibimos tu pago. Te avisaremos por Telegram cuando lo verifiquemos.");
     });
     boton.disabled = false;
     return;
@@ -974,9 +1055,9 @@ document.addEventListener("submit", async (evento) => {
   }
 });
 const irConFiltros = (cambios) => {
-  const { nombre, filtros } = leerRuta();
+  const { nombre, parte, filtros } = leerRuta();
   const nuevos = Object.entries({ ...filtros, ...cambios, pagina: "" }).filter(([, v]) => v);
-  history.replaceState(null, "", `#${nombre}${nuevos.length ? `?${new URLSearchParams(nuevos)}` : ""}`);
+  history.replaceState(null, "", `#${nombre}${parte && `/${parte}`}${nuevos.length ? `?${new URLSearchParams(nuevos)}` : ""}`);
   return pintar();
 };
 let relojBusqueda;

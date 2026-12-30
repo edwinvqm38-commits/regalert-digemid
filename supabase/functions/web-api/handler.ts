@@ -12,7 +12,19 @@ import {
   leerVinculo,
 } from "./auth.ts";
 import { type Administracion, atenderAdmin } from "./admin.ts";
-import { conceptoPago, type Fila, leerCuerpo, NOMBRES_PLAN, type Pagina, POR_PAGINA, type Rechazar, type Responder } from "./comun.ts";
+import {
+  conceptoPago,
+  type Fila,
+  leerCuerpo,
+  NOMBRES_PLAN,
+  type Pagina,
+  POR_PAGINA,
+  type Rechazar,
+  type Responder,
+  leerArchivo,
+  leerCaptura,
+  type Origen,
+} from "./comun.ts";
 import { huellaArchivo, POES_MAX_BYTES, POES_MAX_POR_DIA } from "../_shared/poes_entrada.ts";
 import { limpiarNombre, MAX_ARCHIVO, MAX_POR_CUENTA, MAX_POR_OBSERVACION, tipoDeArchivo } from "./sustentos.ts";
 import { huellaCodigoWeb, normalizarCodigoWeb } from "../_shared/codigo_web.ts";
@@ -75,6 +87,9 @@ export interface Datos {
   baseLegal(): Promise<Fila[]>;
   normasFaltantes(): Promise<Fila[]>;
   enlaceArchivo(ruta: string, bucket?: "sustentos"): Promise<string | null>;
+  /** Reemplaza la que hubiera de ese mismo origen. */
+  guardarCaptura(pagoId: string, origen: Origen, bytes: Uint8Array): Promise<void>;
+  enlaceCaptura(pagoId: string, origen: Origen): Promise<string | null>;
   alertas(busqueda: string, desde: number, hasta: number): Promise<Pagina>;
   alerta(clave: string): Promise<{ fila: Fila; texto: string } | null>;
   normas(busqueda: string, estado: string, desde: number, hasta: number): Promise<Pagina>;
@@ -155,7 +170,8 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
     const quita = request.method === "DELETE" && enSustentos && ruta.length === 4;
     const enCuenta = request.method === "POST" && ruta.length === 2 && ruta[0] === "cuenta" ? ruta[1] : "";
     const cuentaValida = ["perfil", "cerrar-sesiones", "pago"].includes(enCuenta);
-    if (request.method !== "GET" && !cuentaValida && !quitaGoogle && !marca && !sube && !quita && !nuevo && !paga) return error(405, "Método no permitido");
+    const captura = request.method === "POST" && ruta.length === 4 && ruta[0] === "cuenta" && ruta[1] === "pago" && ruta[3] === "captura";
+    if (request.method !== "GET" && !cuentaValida && !quitaGoogle && !marca && !sube && !quita && !nuevo && !paga && !captura) return error(405, "Método no permitido");
 
     const sesion = await leerSesion(request.headers.get("Authorization"), dep.secretoSesion);
     if (!sesion) return error(401, "Tu sesión terminó. Vuelve a entrar.");
@@ -181,6 +197,16 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
       return responder(200, { cerradas: true });
     }
     if (enCuenta === "pago") return await pagarPlan(request, dep, chatId, usuario, responder, error);
+    if (captura) {
+      // Solo de un pago propio que aún se esté verificando.
+      const pago = (await dep.datos.pagos(chatId)).find((p) => p.id === ruta[2]);
+      if (!pago) return error(404, "No encontramos ese pago.");
+      if (pago.estado !== "pendiente") return error(409, "Ese pago ya fue revisado.");
+      const bytes = await leerCaptura(request, error);
+      if (bytes instanceof Response) return bytes;
+      await dep.datos.guardarCaptura(pago.id, "cliente", bytes);
+      return responder(200, { captura: true });
+    }
     if (quitaGoogle) {
       await dep.datos.quitarGoogle(chatId);
       return responder(200, { google: false });
@@ -214,6 +240,8 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         plan_vence: vigente ? suscripcion!.fecha_fin : null,
         prueba: usuario.prueba_estado ?? null,
         pagos: pagos.map((p) => ({
+          id: p.id,
+          captura: Boolean(p.captura_cliente),
           concepto: conceptoPago(String(p.nivel ?? "")),
           monto: Number(p.monto_esperado),
           operacion: p.codigo_operacion,
@@ -400,7 +428,7 @@ async function reportarPago(
   }
   const aviso = avisoDePago({ id, chatId, codigo }, usuario, `${descripcionPoes(fila.file_name, precio)}\nReportado desde la web`);
   await dep.avisarAdministradores(aviso.texto, aviso.teclado);
-  return responder(200, { pago_en_verificacion: true });
+  return responder(200, { pago_en_verificacion: true, pago: id });
 }
 
 /** true con un plan de pago sin vencer. El nivel "gratis" no cuenta: el bot no le usa recargas. */
@@ -434,14 +462,7 @@ async function pagarPlan(
   }
   const aviso = avisoDePago({ id, chatId, codigo }, usuario, `<b>${conceptoPago(concepto)}</b> (S/${monto})\nReportado desde la web`);
   await dep.avisarAdministradores(aviso.texto, aviso.teclado);
-  return responder(200, { pago_en_verificacion: true });
-}
-
-/** null si pasa del máximo. El tamaño declarado evita leer entero lo que se va a rechazar. */
-async function leerArchivo(request: Request, maximo: number): Promise<Uint8Array | null> {
-  if (Number(request.headers.get("Content-Length") ?? 0) > maximo) return null;
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  return bytes.length > maximo ? null : bytes;
+  return responder(200, { pago_en_verificacion: true, pago: id });
 }
 
 async function subirDocumento(

@@ -51,6 +51,7 @@ jobs:
           deno test supabase/functions/_shared/confianza_test.ts
           deno test supabase/functions/_shared/vigencia_test.ts
           deno test supabase/functions/_shared/pagos_test.ts
+          deno test supabase/functions/_shared/consulta-ia_test.ts
           deno test supabase/functions/telegram-bot/requisitos_chatgpt.test.ts
           deno test supabase/functions/telegram-bot/zip_simple.test.ts
           deno test --allow-read supabase/functions/web-api/web_api.test.ts

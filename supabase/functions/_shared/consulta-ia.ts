@@ -15,6 +15,7 @@
 import { type ConfianzaRespuesta, evaluarConfianza } from "./confianza.ts";
 import { advertenciaVigencia, encabezadoNoRige } from "./vigencia.ts";
 import { getLatestNormativa, tipoNormativa } from "./digemid-datos.ts";
+import { MODELO_DEEPSEEK } from "./deepseek.ts";
 
 // deno-lint-ignore no-explicit-any
 export type SupabaseLike = any;

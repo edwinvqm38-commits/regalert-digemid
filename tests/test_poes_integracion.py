@@ -177,5 +177,21 @@ class MismoContenidoTest(unittest.TestCase):
                 self.assertEqual(len(boton_web("8", "p")), 1)
 
 
+class NormasDeOtrosEstablecimientosTest(unittest.TestCase):
+    def test_no_usa_normas_de_laboratorio_al_revisar_una_botica(self):
+        from scripts.poes_integracion import buscar_normas_reales
+
+        claves = ["DS-21-2018", "RM-506-2019", "DS-26-2019", "DS-014-2011-SA"]
+        supabase = MagicMock()
+        supabase.rpc.return_value.execute.return_value.data = [
+            {"document_key": c, "title": c, "text_content": "texto"} for c in claves
+        ]
+        supabase.table.return_value.select.return_value.in_.return_value.execute.return_value.data = [
+            {"document_key": "DS-014-2011-SA", "estado_vigencia": "derogada_parcialmente"}
+        ]
+
+        self.assertEqual([n["document_key"] for n in buscar_normas_reales(supabase, "registros")], ["DS-014-2011-SA"])
+
+
 if __name__ == "__main__":
     unittest.main()

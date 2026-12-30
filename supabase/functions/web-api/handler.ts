@@ -194,7 +194,7 @@ export async function atender(request: Request, dep: Dependencias): Promise<Resp
         dep.datos.pagos(chatId),
         dep.datos.tieneGoogle(chatId),
       ]);
-      const vigente = suscripcionVigente(suscripcion as never, dep.hoy());
+      const vigente = planPagado(suscripcion, dep.hoy());
       return responder(200, {
         nombre: usuario.nombre ?? null,
         // Solo el final: basta para reconocer la cuenta.
@@ -384,6 +384,10 @@ async function reportarPago(
   return responder(200, { pago_en_verificacion: true });
 }
 
+/** true con un plan de pago sin vencer. El nivel "gratis" no cuenta: el bot no le usa recargas. */
+const planPagado = (suscripcion: Fila | null, hoy: string) =>
+  Object.hasOwn(NOMBRES_PLAN, suscripcion?.nivel ?? "") && suscripcionVigente(suscripcion as never, hoy);
+
 /** Un plan por 30 días o una recarga. Igual que /suscribirme y /recargar en el bot. */
 async function pagarPlan(
   request: Request, dep: Dependencias, chatId: string, usuario: Fila, responder: Responder, error: Rechazar,
@@ -394,7 +398,7 @@ async function pagarPlan(
   if (!recarga && !Object.hasOwn(NOMBRES_PLAN, que)) return error(400, "Elige un plan de la lista.");
   const codigo = normalizarCodigoOperacion(String(cuerpo?.operacion ?? ""));
   if (!codigo) return error(400, "Escribe el número de operación que te muestra Yape. Solo números, de 6 a 20 cifras.");
-  if (recarga && !suscripcionVigente(await dep.datos.suscripcion(chatId) as never, dep.hoy())) {
+  if (recarga && !planPagado(await dep.datos.suscripcion(chatId), dep.hoy())) {
     return error(409, "Las recargas son para quienes tienen un plan activo.");
   }
   const concepto = recarga ? conceptoRecarga(RECARGA_CONSULTAS) : que;

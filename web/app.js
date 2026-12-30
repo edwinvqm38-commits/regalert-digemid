@@ -783,6 +783,11 @@ async function pagar(clave) {
   const recarga = clave === "recarga";
   if (!plan && !recarga) return `<section class="tarjeta">${vacio("Ese plan no existe", "Elige uno en tu cuenta.", `<a class="boton" href="#cuenta">Ver planes</a>`)}</section>`;
   if (recarga && !c.plan) return `<section class="tarjeta">${vacio("Primero necesitas un plan", "Las recargas suman consultas a un plan activo.", `<a class="boton" href="#cuenta">Ver planes</a>`)}</section>`;
+  // Sin esto, quien vuelve a esta página podría yapear dos veces.
+  const enCurso = c.pagos.find((p) => p.estado === "pendiente" && p.concepto.startsWith(recarga ? "Recarga" : "Plan"));
+  if (enCurso) {
+    return `<section class="tarjeta">${vacio("Ya recibimos tu pago", `Estamos verificando ${soles(enCurso.monto)}, operación ${enCurso.operacion}. No pagues de nuevo: te avisaremos por Telegram.`, `<a class="boton" href="#cuenta">Ver mi cuenta</a>`)}</section>`;
+  }
   const monto = recarga ? RECARGA.precio : plan.precio;
   const nombre = recarga ? `${RECARGA.consultas} consultas más` : `Plan ${plan.nombre}`;
   const renueva = plan && c.plan_clave === clave;

@@ -809,6 +809,9 @@ Deno.test("el pago de un plan usa el precio del servidor y no se duplica", async
 
   assert.equal((await pagar({ concepto: "basico", operacion: "123456" }, [{ nivel: "consultoria", estado: "pendiente" }])).estado, 409);
   assert.equal((await pagar({ concepto: "recarga", operacion: "123456" }, [], { suscripcion: () => Promise.resolve(null) })).estado, 409);
+  const gratis = () => Promise.resolve({ nivel: "gratis", estado: "activo", fecha_fin: null });
+  assert.equal((await pagar({ concepto: "recarga", operacion: "123456" }, [], { suscripcion: gratis })).estado, 409);
+  assert.equal((await pedir("/cuenta", "100", dep({ datos: datos({ suscripcion: gratis }) }))).cuerpo.plan, null);
   for (const cuerpo of [{ concepto: "gratis", operacion: "123456" }, { concepto: "poes:abc", operacion: "123456" }, { concepto: "basico", operacion: "12" }]) {
     assert.equal((await pagar(cuerpo)).estado, 400);
   }

@@ -16,10 +16,10 @@ const supabase = createClient(
 const BUCKET = "poes-usuarios";
 const BUCKET_SUSTENTOS = "poes-sustentos";
 const SEGUNDOS_ENLACE = 300;
-const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en, igual_a";
+const LISTA_POES = "id, file_name, estado, total_paginas, created_at, ultima_revision_ia_en, igual_a, resumen:avance->resumen";
 const ALERTA = "id, document_key, title, published_date, file_url, detail_url, digemid_documento_paginas(text_content)";
 const NORMA = "document_key, titulo, anio, fecha_publicacion, estado_vigencia, vigencia_norma_fuente, " +
-  "vigencia_observacion, source_url, pdf_url";
+  "vigencia_observacion, vigencia_cita, vigencia_fuente_url, source_url, pdf_url";
 
 // deno-lint-ignore no-explicit-any
 function exigir<T>(respuesta: { data: T; error: any }): T {
@@ -150,6 +150,45 @@ const datos: Datos = {
     ) as { texto: string | null } | null;
     return fila?.texto ?? null;
   },
+  async textoCompleto(chatId, id) {
+    const fila = exigir(
+      await supabase.from("digemid_poes").select("paginas_texto").eq("chat_id", chatId).eq("id", id).maybeSingle(),
+    );
+    return Array.isArray(fila?.paginas_texto) ? fila.paginas_texto.map((p: unknown) => String(p ?? "")) : null;
+  },
+  async perfil(chatId) {
+    return exigir(await supabase.from("digemid_web_perfil").select("*").eq("telegram_chat_id", chatId).maybeSingle());
+  },
+  async guardarPerfil(chatId, cambios) {
+    exigir(
+      await supabase.from("digemid_web_perfil")
+        .upsert({ telegram_chat_id: chatId, ...cambios, actualizado_en: new Date().toISOString() }),
+    );
+  },
+  async vigencias(claves) {
+    return exigir(
+      await supabase.from("digemid_normas").select("document_key, estado_vigencia, source_url, pdf_url").in("document_key", claves),
+    ) ?? [];
+  },
+  async baseLegal() {
+    // La base entrega hasta 1000 filas por pedido.
+    const filas: Record<string, unknown>[] = [];
+    for (let desde = 0;; desde += 1000) {
+      const parte = exigir(
+        await supabase.from("digemid_normas")
+          .select("titulo, tipo_norma, estado_vigencia, file_storage_path, process_status, source_url, pdf_url, vigencia_comprobada_en")
+          .order("document_key").range(desde, desde + 999),
+      ) ?? [];
+      filas.push(...parte);
+      if (parte.length < 1000) return filas;
+    }
+  },
+  async normasFaltantes() {
+    return exigir(
+      await supabase.from("digemid_normas_faltantes").select("etiqueta, estado, veces_citada")
+        .order("veces_citada", { ascending: false }).limit(500),
+    ) ?? [];
+  },
   async enlaceArchivo(ruta, bucket) {
     const { data, error } = await supabase.storage.from(bucket ? BUCKET_SUSTENTOS : BUCKET).createSignedUrl(ruta, SEGUNDOS_ENLACE);
     if (error) console.error("WEB_ENLACE_ERROR:", error.message);
@@ -205,21 +244,24 @@ const administradores = (Deno.env.get("ADMIN_CHAT_IDS") ?? "").split(",").map((i
 
 const yapeNumero = Deno.env.get("YAPE_NUMERO") ?? "";
 
-async function avisarAdministradores(texto: string, teclado?: Record<string, unknown>): Promise<void> {
-  for (const chat_id of administradores) {
-    try {
-      const r = await fetch(`https://api.telegram.org/bot${Deno.env.get("TELEGRAM_BOT_TOKEN") ?? ""}/sendMessage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id, text: texto, parse_mode: "HTML", reply_markup: teclado }),
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!r.ok) console.error("WEB_AVISO_ADMIN_ERROR:", r.status);
-    } catch (fallo) {
-      // Sin el mensaje del error: puede traer la dirección, que lleva la clave del bot.
-      console.error("WEB_AVISO_ADMIN_ERROR:", fallo instanceof Error ? fallo.name : "desconocido");
-    }
+/** Un aviso que no llega no debe impedir lo que la persona vino a hacer. */
+async function avisar(chat_id: string, texto: string, teclado?: Record<string, unknown>): Promise<void> {
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${Deno.env.get("TELEGRAM_BOT_TOKEN") ?? ""}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id, text: texto, parse_mode: "HTML", reply_markup: teclado }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) console.error("WEB_AVISO_ERROR:", r.status);
+  } catch (fallo) {
+    // Sin el mensaje del error: puede traer la dirección, que lleva la clave del bot.
+    console.error("WEB_AVISO_ERROR:", fallo instanceof Error ? fallo.name : "desconocido");
   }
+}
+
+async function avisarAdministradores(texto: string, teclado?: Record<string, unknown>): Promise<void> {
+  for (const id of administradores) await avisar(id, texto, teclado);
 }
 
 const dependencias = {
@@ -230,6 +272,7 @@ const dependencias = {
   administradores,
   yape: yapeNumero ? { numero: yapeNumero, titular: Deno.env.get("YAPE_TITULAR") ?? "" } : null,
   avisarAdministradores,
+  avisarPersona: avisar,
   datos,
   hoy: () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima" }).format(new Date()),
 };

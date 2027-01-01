@@ -3999,15 +3999,21 @@ async function manejarPdfManual(
       throw errorFirma ?? new Error("No se pudo generar la URL firmada del PDF.");
     }
 
-    await supabase
+    // process_status es NOT NULL: con null el UPDATE fallaba en silencio y el
+    // bot respondia "PDF recibido" sin guardar nada. "inventory_imported" es
+    // el estado que la extraccion horaria (extract_normativa_text_simple.py)
+    // toma como pendiente.
+    const { error: errorActualizar } = await supabase
       .from("digemid_normas")
       .update({
         pdf_url: firmada.signedUrl,
         file_storage_path: rutaObjeto,
-        process_status: null,
+        process_status: "inventory_imported",
         updated_at: new Date().toISOString(),
       })
       .eq("id", norma.id);
+
+    if (errorActualizar) throw errorActualizar;
 
     await sendMessage(
       chatId,

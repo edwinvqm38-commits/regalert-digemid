@@ -4015,19 +4015,13 @@ async function manejarPdfManual(
 
     if (errorActualizar) throw errorActualizar;
 
-    // La corrida horaria esta desactivada en GitHub, asi que se lanza la
-    // extraccion de esta norma de inmediato (mode=apply, solo esta clave).
-    const disparado = await dispararWorkflowPoes("digemid-normativa-text-simple.yml", {
-      mode: "apply",
-      document_key: documentKey,
-    });
-
+    // La extraccion automatica esta pausada a proposito (auditoria de
+    // fidelidad F-01, ver el workflow digemid-normativa-text-simple.yml): el
+    // PDF queda guardado y la extraccion se lanza a mano, por norma.
     await sendMessage(
       chatId,
-      `✅ PDF recibido para <b>${escapeHtml(documentKey)}</b>. ` +
-        (disparado
-          ? "Ya lancé la extracción del texto; tarda unos minutos y te avisará si detecta tablas o baja calidad."
-          : "Quedó en cola, pero no pude lanzar la extracción automática: pide que la lancen a mano."),
+      `✅ PDF recibido para <b>${escapeHtml(documentKey)}</b>. Quedó guardado y pendiente de extracción. ` +
+        "La extracción automática está pausada: el administrador la lanza a mano para esta norma.",
     );
   } catch (error) {
     console.error("NORMAPDF_UPLOAD_ERROR:", error);
